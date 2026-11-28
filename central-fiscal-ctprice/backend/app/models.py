@@ -140,6 +140,9 @@ class Issuer(TimestampMixin, Base):
     op_simples_nacional: Mapped[str] = mapped_column(String(1), nullable=False, default="1")
     reg_ap_trib_sn: Mapped[str | None] = mapped_column(String(1))
     reg_especial_trib: Mapped[str] = mapped_column(String(1), nullable=False, default="0")
+    # % aproximado dos tributos do Simples Nacional (pTotTribSN). Exigido para ME/EPP (opSimpNac=3): a SEFIN
+    # rejeita indTotTrib para ME/EPP (E0712). Informado pelo responsável fiscal, nunca calculado.
+    p_tot_trib_sn: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
     enquadramento: Mapped[str | None] = mapped_column(String(120))  # descrição livre p/ conferência
     ambiente: Mapped[str] = mapped_column(String(12), nullable=False, default="simulado")
     producao_autorizada: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

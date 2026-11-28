@@ -5,7 +5,7 @@ export const ABAS: { path: string; rotulo: string; icone: string; alias?: string
   { path: '/painel', rotulo: 'Painel', icone: 'painel' },
   { path: '/cadastros', rotulo: 'Cadastros', icone: 'cadastros' },
   { path: '/nfse', rotulo: 'NFS-e', icone: 'recorrencia', alias: ['/emissoes', '/recorrencias'] },
-  { path: '/dfe', rotulo: 'NF-e · CT-e · MDF-e', icone: 'emissao' },
+  { path: '/dfe', rotulo: 'NF-e / NFC-e', icone: 'emissao' },
   { path: '/relatorios', rotulo: 'Relatórios', icone: 'relatorio' },
   { path: '/administracao', rotulo: 'Administração', icone: 'admin' },
 ]

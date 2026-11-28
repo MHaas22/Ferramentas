@@ -27,9 +27,8 @@ from .models import AMBIENTES, JSONType, PK, TimestampMixin, _in
 DFE_STATUS = (
     "rascunho", "aguardando_aprovacao", "pendente", "transmitindo", "aguardando_retorno", "resultado_incerto",
     "contingencia_offline", "autorizado", "rejeitado", "denegado", "bloqueado", "cancelado", "descartado",
-    "encerrado",  # MDF-e encerrado por evento 110112
 )
-MODELOS_DFE = ("55", "65", "57", "67", "58")
+MODELOS_DFE = ("55", "65")
 
 
 def _fk_issuer():
@@ -264,9 +263,6 @@ class DfeDocument(TimestampMixin, Base):
     destinatario: Mapped[dict | None] = mapped_column(JSONType)   # snapshot
     emitente: Mapped[dict] = mapped_column(JSONType, nullable=False)  # snapshot
     totais: Mapped[dict] = mapped_column(JSONType, default=dict, nullable=False)
-    # CT-e / CT-e OS / MDF-e: dados do documento de transporte (app/fiscal/transporte/xml.py)
-    dados_transporte: Mapped[dict | None] = mapped_column(JSONType)
-    encerrado_em: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     valor_total: Mapped[Decimal] = mapped_column(Numeric(15, 2), nullable=False, default=0)
     info_adicional: Mapped[str | None] = mapped_column(String(2000))
     revisao_fiscal_exigida: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)

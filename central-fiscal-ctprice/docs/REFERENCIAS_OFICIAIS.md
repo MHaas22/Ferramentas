@@ -2,6 +2,17 @@
 
 ## Conferência de 28/11/2026
 
+### Atualização (tarde) — prioridade NFS-e
+
+| Item | Fonte | Resultado |
+|---|---|---|
+| Leiaute da DPS em homologação | Portal gov.br › Documentação Técnica (Homologação/testes): `esquemas-xsd-producao-restrita-20261124.zip` (NT 009 v1.01) | **Corrigido**: `indDest` agora é filho obrigatório de `infDPS` (após `toma`), não do grupo IBSCBS. A DPS valida contra o XSD de 24/11 |
+| Série da DPS | `TSSerieDPS` do XSD de 24/11 | Séries 90000–99999 passam a ser recusadas: bloqueado no cadastro |
+| ME/EPP do Simples Nacional | Teste empírico citado abaixo (E0712) | `indTotTrib` é rejeitado para opSimpNac=3: a DPS passa a levar `pTotTribSN` (novo campo do emissor, informado pelo contador) e `regApTribSN` passa a ser exigido |
+| Data do novo leiaute em produção | t3wv/nfse PR #76 e comunicado CGNFS-e de 29/10/2026 | Produção passa a exigir o leiaute NT 009 em **01/12/2026** (releases 1 a 3) — confirmar no portal |
+| DANFSe e parâmetros municipais | Swagger SEFIN | Movidos para o ADN (`/danfse/{chave}` e `/parametrizacao`); o download do DANFSe já usa o ADN |
+
+
 Desta vez parte das fontes oficiais pôde ser lida (por serviço de leitura de páginas; o servidor de desenvolvimento
 continua sem acesso direto aos portais). Resultado:
 
@@ -11,8 +22,8 @@ continua sem acesso direto aos portais). Resultado:
 | Leiaute da DPS | XSD DPS v1.01 (cópia de referência em `xsd/referencia/nfse`) | **Corrigido**: `finNFSe` obrigatório; `cNBS` antes de `xDescServ`; `pAliq` depois de `tpRetISSQN`; `versao="1.01"`. Retenções federais (`tribFed`) e grupo `IBSCBS` agora serializados quando cadastrados |
 | Pedido de evento NFS-e | XSD pedRegEvento v1.01 | **Corrigido**: Id = "PRE" + chave (50) + tipo do evento (6), sem `nPedRegEvento`; `versao="1.01"` |
 | Rotas da API SEFIN | Manual de Contribuintes – API Emissor Público v1.0 (17/03/2025) | **Confirmadas**: `POST /nfse`, `GET /nfse/{chave}`, `GET/HEAD /dps/{id}`, `POST/GET /nfse/{chave}/eventos`. Há também `GET /parametros_municipais/...` (ainda não usado) |
-| URL base SEFIN produção restrita | Swagger exige certificado (HTTP 403) | **Pendente**: a especificação usa `.../API/SefinNacional`; a biblioteca nfse-php usa `https://sefin.producaorestrita.nfse.gov.br/SefinNacional`. Configurável no `.env` |
-| Algoritmo de assinatura NFS-e | não localizado nos manuais lidos | **Pendente**: bibliotecas de mercado usam RSA-SHA1 por padrão. Configurável: `NFSE_ASSINATURA_ALGORITMO=sha256|sha1` |
+| URL base SEFIN produção restrita | Swagger oficial da SEFIN (cópia em OwnerPro-Software/nfsen-php-sdk): `basePath /SefinNacional/`; integrações que emitem na produção restrita usam `https://sefin.producaorestrita.nfse.gov.br/SefinNacional` | **Ajustado** em 28/11: padrão `.../SefinNacional` (o `/API/SefinNacional` do portal é o caminho da página de documentação). Confirmar no 1º envio |
+| Perfil de assinatura NFS-e | Teste empírico na produção restrita (github.com/cassao29/nfse-br, `PRODREST_EMPIRICAL_PROBE.md`, 14/10/2026, validador SefinNacional_1.6.0) | **Corrigido**: C14N **exclusiva** é obrigatória (a inclusiva, que usávamos, é rejeitada com E0714); RSA-SHA256/SHA-256; transforms enveloped + exc-c14n; KeyInfo só com o certificado final; Signature sem prefixo, após infDPS/infPedReg. Não há manual oficial que descreva isso |
 | DANFSe | NT 008 SE/CGNFS-e (05/05/2026), citada pela nfse-php | A NT define leiaute do DANFSe que pode ser gerado localmente — **avaliar** (hoje só baixamos do ADN) |
 | Pacote NF-e/NFC-e vigente | Portal NF-e (via nfelib) | PL_010f (31/08/2026). NF-e e NFC-e geradas **validam** contra ele (`tests/test_xsd_referencia.py`) |
 | QR Code NFC-e offline | XSD PL_010f | **Corrigido**: DigestValue em hexadecimal = caracteres base64 convertidos (56 dígitos), não o resumo binário (40) |
