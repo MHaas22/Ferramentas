@@ -163,3 +163,20 @@ def test_previa_de_cadastro_nao_confirma_pela_rota_antiga(client, db, cenario):
     r = _previa(client, h, "tomadores", _xlsx([["cpf_cnpj", "razao_social"], ["52998224725", "Fulano"]]),
                 issuer_id=cenario["issuer"].id, consultar_receita=False).json()
     assert client.post(f"/api/importacoes/{r['id']}/confirmar", headers=h, json={}).status_code == 409
+
+
+def test_emissor_proximo_numero_dps_pela_planilha(client, db, cenario):
+    """28/11/2026: E0014 porque a empresa já tinha usado a série 1 nº 1 no Emissor Nacional."""
+    from app.services.emission import numeracao_dps
+    h = _h(client, db, cenario)
+    arq = _xlsx([["cnpj", "razao_social", "municipio_ibge", "uf", "op_simples_nacional", "reg_especial_trib",
+                  "proximo_numero_dps"],
+                 ["45997418000153", "MEI FICTICIO", "5002704", "MS", "2", "0", "15"],
+                 ["11444777000161", "OUTRO FICTICIO", "5002704", "MS", "2", "0", "abc"]])
+    r = _previa(client, h, "emissores", arq, consultar_receita=False).json()
+    assert r["linhas"][0]["erros"] == [] and r["linhas"][0]["proximo_numero_dps"] == 15
+    assert any("proximo_numero_dps" in x for x in r["linhas"][1]["erros"])
+    c = client.post(f"/api/importacoes/cadastros/{r['id']}/confirmar", headers=h, json={"ignorar_invalidas": True})
+    assert c.status_code == 200, c.text
+    i = db.query(Issuer).filter(Issuer.cnpj == "45997418000153").one()
+    assert numeracao_dps(db, i, "producao")["proximo"] == 15
