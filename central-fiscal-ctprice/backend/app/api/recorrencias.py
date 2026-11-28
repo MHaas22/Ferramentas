@@ -244,14 +244,18 @@ def previa(ano: int = Query(ge=2020, le=2100), mes: int = Query(ge=1, le=12), is
         if oc is None:
             continue
         job = db.scalar(select(EmissionJob).where(EmissionJob.rule_id == r.id, EmissionJob.competencia == oc.competencia,
-                                                  EmissionJob.ambiente == issuer.ambiente))
+                                                  EmissionJob.ambiente == issuer.ambiente)
+                        .order_by(EmissionJob.liberado, EmissionJob.created_at.desc()).limit(1))
         itens.append({
             "rule_id": str(r.id), "external_id": r.external_id, "emissor": issuer.razao_social,
             "ambiente": issuer.ambiente, "tomador": r.customer.razao_social, "servico": r.service.nome,
             "data": oc.data.isoformat(), "hora": oc.quando_local.strftime("%H:%M"),
             "competencia": oc.competencia.isoformat(), "valor": str(oc.valor), "pulada": oc.pulada,
             "modo": r.modo, "excecao": bool(oc.descricao_extra) or oc.pulada,
-            "job_status": job.status if job else None, "job_id": str(job.id) if job else None,
+            "job_status": (None if job and job.liberado else job.status) if job else None,
+            "job_id": str(job.id) if job and not job.liberado else None,
+            "descartada": bool(job and not job.liberado and job.status == "cancelado"
+                               and (job.status_motivo or "").startswith("Descartado")),
         })
         if not oc.pulada:
             total += oc.valor

@@ -173,7 +173,8 @@ const POL: Record<string, string> = { emitir: 'Emite mesmo sem expediente', ante
                 <td>{{ dataBR(it.data) }}</td><td>{{ it.hora }}</td><td>{{ it.tomador }} <span v-if="it.excecao" class="ct-chip ml-1">exceção</span></td>
                 <td>{{ it.emissor }}</td><td>{{ competenciaBR(it.competencia) }}</td><td class="n">{{ brl(it.valor) }}</td>
                 <td>{{ it.modo === 'automatico' ? 'Automática' : 'Aprovação' }}</td>
-                <td><StatusChip v-if="it.job_status" :status="it.job_status" /><span v-else style="color:var(--ct-muted)">programada</span></td>
+                <td><StatusChip v-if="it.job_status" :status="it.job_status" /><span v-else style="color:var(--ct-muted)">programada</span>
+                  <div v-if="it.descartada" class="text-xs" style="color:var(--ct-bad)">Descartada: não será emitida. Para emitir, use Reprogramar na nota em Emissões.</div></td>
               </tr>
               <tr v-if="!previa.itens.length"><td colspan="8" class="vazio">Nenhuma emissão neste mês.</td></tr>
             </tbody>
