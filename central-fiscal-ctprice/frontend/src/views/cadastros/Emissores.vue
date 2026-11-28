@@ -17,7 +17,7 @@ const { emissores, carregarEmissores } = useEmissores()
 const vazio = () => ({ id: '', cnpj: '', razao_social: '', nome_fantasia: '', inscricao_municipal: '', municipio_ibge: '', municipio_nome: '', uf: 'MS', inscricao_estadual: '', crt: '', cnae: '',
   cep: '', logradouro: '', numero: '', complemento: '', bairro: '', telefone: '', email: '', op_simples_nacional: '',
   reg_ap_trib_sn: '', reg_especial_trib: '0', enquadramento: '', serie_dps: '1', ambiente: 'simulado', p_tot_trib_sn: '',
-  emissao_api_confirmada: false, ativo: true })
+  emissao_api_confirmada: false, enviar_im_prestador: false, ativo: true })
 const form = reactive<any>(vazio())
 const aberto = ref(false)
 const cert = reactive({ emissor: null as any, arquivo: null as File | null, senha: '' })
@@ -167,7 +167,10 @@ watch([emissores, () => rota.query.editar], () => {
             <template v-if="cartao.dados.optante_simples !== null"> · Simples: {{ cartao.dados.optante_mei ? 'MEI' : cartao.dados.optante_simples ? 'optante' : 'não optante' }}</template>.
             Fonte: {{ cartao.dados.fonte }}. Inscrição municipal, IE e regime tributário não constam do cartão: confira com o contador.
           </Aviso></div>
-        <div class="ct-field"><label>Inscrição municipal</label><input v-model="form.inscricao_municipal" class="ct-input"></div>
+        <div class="ct-field"><label>Inscrição municipal</label><input v-model="form.inscricao_municipal" class="ct-input">
+          <label class="ct-check mt-1"><input v-model="form.enviar_im_prestador" type="checkbox" :disabled="!form.inscricao_municipal">
+            Enviar a IM na nota</label>
+          <span class="ajuda">Marque só se a IM estiver nas informações complementares do CNC NFS-e do município. Sem isso a SEFIN rejeita com E0120.</span></div>
         <div class="ct-field"><label>Município (código IBGE)</label><input v-model="form.municipio_ibge" class="ct-input" required pattern="\d{7}" title="7 dígitos" placeholder="5002704"></div>
         <div class="ct-field"><label>Nome do município</label><input v-model="form.municipio_nome" class="ct-input" placeholder="CAMPO GRANDE"></div>
         <div class="ct-field"><label>UF</label><input v-model="form.uf" class="ct-input" required maxlength="2"></div>

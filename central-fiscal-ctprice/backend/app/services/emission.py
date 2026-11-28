@@ -52,7 +52,7 @@ def tz() -> ZoneInfo:
 def _dict_issuer(i: Issuer) -> dict:
     return {k: getattr(i, k) for k in (
         "cnpj", "razao_social", "inscricao_municipal", "municipio_ibge", "uf", "telefone", "email",
-        "op_simples_nacional", "reg_ap_trib_sn", "reg_especial_trib")} | {
+        "op_simples_nacional", "reg_ap_trib_sn", "reg_especial_trib", "enviar_im_prestador")} | {
         "p_tot_trib_sn": str(i.p_tot_trib_sn) if i.p_tot_trib_sn is not None else None}
 
 
@@ -719,7 +719,15 @@ def reprocessar(db: Session, job: EmissionJob) -> dict:
     histórico e o job segue como o bloqueado sem documento; a nova DPS recebe o próximo número."""
     if job.status not in ("bloqueado", "rejeitado"):
         raise AcaoInvalida("Somente notas bloqueadas ou rejeitadas podem ser reprocessadas")
+    correcao_emissor: list[str] = []
     if job.status == "rejeitado":
+        issuer_rej = db.get(Issuer, job.issuer_id)
+        if "E0120" in (job.status_motivo or "") and issuer_rej.enviar_im_prestador:
+            issuer_rej.enviar_im_prestador = False
+            correcao_emissor.append("Envio da IM do prestador desligado no emissor: a SEFIN rejeitou com E0120 "
+                                    "(IM sem informações complementares no CNC NFS-e do município)")
+            audit.registrar(db, "emissor.corrigido_automaticamente", tenant_id=issuer_rej.tenant_id, entidade="issuer",
+                            entidade_id=issuer_rej.id, detalhes={"correcoes": correcao_emissor})
         job.document_id = None  # o documento rejeitado continua no banco (status rejeitado) para auditoria
     elif job.document_id:
         job.status, job.status_motivo = "resultado_incerto", "Reprocessamento manual: consultar situação"
@@ -727,7 +735,7 @@ def reprocessar(db: Session, job: EmissionJob) -> dict:
         job.next_attempt_at = utcnow()
         return {"correcoes": [], "pendencias": []}
     issuer, cust, serv, valor, desc, data_em = _dados_atuais(db, job)
-    correcoes = corrigir_cadastro(db, issuer, serv)
+    correcoes = correcao_emissor + corrigir_cadastro(db, issuer, serv)
     db.flush()
     job.snapshot = montar_snapshot(issuer, cust, serv, valor, job.competencia, data_em, desc)
     job.valor = Decimal(valor)

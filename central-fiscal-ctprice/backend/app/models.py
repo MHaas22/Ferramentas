@@ -150,6 +150,8 @@ class Issuer(TimestampMixin, Base):
     producao_autorizada_em: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     serie_dps: Mapped[str] = mapped_column(String(5), nullable=False, default="1")
     emissao_api_confirmada: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # IM do prestador na DPS: só quando o município tem informações complementares no CNC NFS-e (senão E0120)
+    enviar_im_prestador: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     ativo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 

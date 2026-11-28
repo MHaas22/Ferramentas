@@ -502,3 +502,29 @@ def test_email_interrompido_nao_reenvia_automaticamente(db, cenario):
     email_svc.processar_um(db, t)
     assert t.enviados == []
     assert db.scalar(select(EmailJob.status)) == "falhou"
+
+
+def test_im_do_prestador_so_vai_na_dps_quando_o_emissor_marca(db, cenario):
+    """E0120 (produção, 28/11/2026): IM sem informações complementares no CNC NFS-e é rejeitada."""
+    from .test_xsd_referencia import _dps_direto, assert_valido
+    ns = "{http://www.sped.fazenda.gov.br/nfse}"
+    cenario["issuer"].inscricao_municipal = "123456"
+    db.commit()
+    el = _dps_direto(cenario, "v101")
+    assert el.find(f".//{ns}prest/{ns}IM") is None
+    assert_valido(el, "nfse-producao/DPS_v1.01.xsd")
+    cenario["issuer"].enviar_im_prestador = True
+    db.commit()
+    assert _dps_direto(cenario, "v101").find(f".//{ns}prest/{ns}IM").text == "123456"
+
+
+def test_reprocessar_rejeitada_por_e0120_desliga_envio_da_im(db, cenario):
+    cenario["issuer"].inscricao_municipal, cenario["issuer"].enviar_im_prestador = "123456", True
+    db.commit()
+    emission.agendar(db, AGORA)
+    j = emission.processar_um(db, fabrica("rejeitar"), agora=AGORA)
+    j.status_motivo = "E0120: IM do prestador não deve ser informado"
+    db.commit()
+    r = emission.reprocessar(db, j)
+    assert cenario["issuer"].enviar_im_prestador is False and "E0120" in r["correcoes"][0]
+    assert j.status == "aguardando_aprovacao" and j.snapshot["issuer"]["enviar_im_prestador"] is False

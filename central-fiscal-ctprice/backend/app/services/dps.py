@@ -132,7 +132,8 @@ def montar_dps(snapshot: dict, *, ambiente: str, serie: str, numero: int, dh_emi
 
     prest = _sub(inf, "prest")
     _sub(prest, "CNPJ", em["cnpj"])
-    _opt(prest, "IM", em.get("inscricao_municipal"))
+    if em.get("enviar_im_prestador"):  # E0120: IM só quando há informações complementares no CNC NFS-e
+        _opt(prest, "IM", em.get("inscricao_municipal"))
     _opt(prest, "fone", em.get("telefone"))
     _opt(prest, "email", em.get("email"))
     reg = _sub(prest, "regTrib")
