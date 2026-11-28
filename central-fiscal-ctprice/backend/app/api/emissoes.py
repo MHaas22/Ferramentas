@@ -266,6 +266,31 @@ def cancelar_nfse(jid: uuid.UUID, body: CancelIn, ctx: Ctx = Depends(tenant_ctx(
 
 
 # ------------------------------------------------------------------ downloads (com autorização)
+def _obter_danfse(db: Session, doc: FiscalDocument) -> str:
+    """Busca o DANFSe oficial no ADN sob demanda e guarda (nunca gera PDF próprio)."""
+    from ..services.emission import CertificadoInvalido, cliente_padrao, material_certificado
+    if doc.status != "autorizado" or not doc.chave_acesso:
+        raise HTTPException(409, "DANFSe só existe para NFS-e autorizada")
+    if doc.ambiente == "simulado":
+        raise HTTPException(404, "Ambiente simulado não tem DANFSe oficial")
+    issuer = db.get(Issuer, doc.issuer_id)
+    try:
+        pdf = cliente_padrao(db, doc.ambiente, material_certificado(db, issuer, doc.ambiente)).baixar_danfse(doc.chave_acesso)
+    except CertificadoInvalido as e:
+        raise HTTPException(409, f"Certificado do emissor: {e}") from None
+    except Exception as e:
+        raise HTTPException(502, f"O ADN não entregou o DANFSe agora ({str(e)[:200]}). Tente de novo em alguns "
+                                 "minutos.") from None
+    if not pdf:
+        raise HTTPException(502, "O ADN não entregou o DANFSe agora. Tente de novo em alguns minutos.")
+    base = doc.xml_dps_path.rsplit("/", 1)[0]
+    doc.danfse_path = storage.write_new_version(f"{base}/{doc.chave_acesso}-danfse.pdf", pdf)
+    audit.registrar(db, "documento.danfse_obtido", tenant_id=doc.tenant_id, entidade="fiscal_document", entidade_id=doc.id)
+    db.commit()
+    return doc.danfse_path
+
+
+
 @router.get("/documentos/{did}/{tipo}")
 def baixar(did: uuid.UUID, tipo: str, ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
     doc = owned(db, FiscalDocument, did, ctx.tenant_id)
@@ -274,8 +299,10 @@ def baixar(did: uuid.UUID, tipo: str, ctx: Ctx = Depends(tenant_ctx()), db: Sess
         "nfse": (doc.xml_nfse_path, "application/xml", f"NFSe-{doc.chave_acesso}.xml"),
         "danfse": (doc.danfse_path, "application/pdf", f"DANFSe-{doc.chave_acesso}.pdf"),
     }.get(tipo, (None, None, None))
+    if tipo == "danfse" and not (caminho and storage.exists(caminho)):
+        caminho = _obter_danfse(db, doc)  # não veio na autorização: busca no ADN agora
     if not caminho or not storage.exists(caminho):
-        raise HTTPException(404, "Arquivo indisponível" + (" (DANFSe oficial ainda não obtido)" if tipo == "danfse" else ""))
+        raise HTTPException(404, "Arquivo indisponível")
     audit.registrar(db, "documento.download", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="fiscal_document",
                     entidade_id=doc.id, detalhes={"tipo": tipo}, ip=ctx.ip)
     db.commit()
