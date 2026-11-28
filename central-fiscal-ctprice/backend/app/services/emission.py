@@ -35,7 +35,10 @@ from ..models import (
 from ..security import decrypt
 from . import audit, storage
 from .certs import CertificadoInvalido, CertMaterial, assinar, carregar_pfx, material_simulacao, verificar_assinatura, verificar_uso
-from .dps import NS, DpsInvalida, leiaute, montar_dps, serializar, validar_snapshot, validar_xsd, xsd_dir_nfse, xsd_disponivel
+from .dps import (
+    NS, DpsInvalida, leiaute, montar_dps, serializar, texto_livre, validar_snapshot, validar_xsd, validar_xsd_evento,
+    xsd_dir_nfse, xsd_disponivel,
+)
 from .scheduling import data_competencia_dps, mes_anterior, ocorrencia_no_mes
 
 log = logging.getLogger("ctprice.emissao")
@@ -568,7 +571,8 @@ def montar_pedido_cancelamento(doc: FiscalDocument, issuer: Issuer, cod_motivo: 
     ev = etree.SubElement(inf, f"{{{NS}}}e{COD_EVENTO_CANCELAMENTO}")
     etree.SubElement(ev, f"{{{NS}}}xDesc").text = "Cancelamento de NFS-e"
     etree.SubElement(ev, f"{{{NS}}}cMotivo").text = cod_motivo
-    etree.SubElement(ev, f"{{{NS}}}xMotivo").text = motivo[:255]
+    # TSMotivo (TSString, 15–255): espaço no fim foi rejeitado em produção com E1235 (28/11/2026)
+    etree.SubElement(ev, f"{{{NS}}}xMotivo").text = texto_livre(texto_livre(motivo)[:255])
     return root, ident
 
 
@@ -606,7 +610,13 @@ def processar_evento(db: Session, client_factory: ClientFactory | None = None,
             assinado = storage.read(ev.xml_pedido_path)  # reenvio: o mesmo pedido, nunca um segundo pedido
         else:
             xml, ident = montar_pedido_cancelamento(doc, issuer, ev.codigo_motivo or "9", ev.motivo)
-            assinado = serializar(assinar(xml, ident, mat))
+            el_assinado = assinar(xml, ident, mat)
+            erros = validar_xsd_evento(el_assinado, assinado=True, ambiente=doc.ambiente)
+            if erros:  # não transmite pedido fora do leiaute
+                ev.status, ev.resposta = "rejeitado", {"erro": "Pedido inválido no XSD (não enviado): " + "; ".join(erros[:5])}
+                db.commit()
+                return ev
+            assinado = serializar(el_assinado)
             ev.xml_pedido_path = storage.write_once(f"{base}/{doc.chave_acesso}-ped-canc-{ev.id.hex[:8]}.xml", assinado)
     except Exception as e:
         ev.status, ev.resposta = "rejeitado", {"erro": str(e)[:300]}

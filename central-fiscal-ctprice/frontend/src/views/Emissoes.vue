@@ -39,6 +39,8 @@ async function carregar() {
 }
 let t: number | undefined, auto: number | undefined
 watch(filtro, () => { clearTimeout(t); t = window.setTimeout(carregar, 250) }, { deep: true, immediate: true })
+const cancResultado = ref<{ tipo: 'aguardando' | 'ok' | 'erro'; texto: string } | null>(null)
+let cancTimer: number | undefined
 // aviso "Abrir a nota" (qualquer tela): /emissoes?abrir=<job>
 watch(() => route.query.abrir, (id) => {
   if (typeof id !== 'string' || !id) return
@@ -46,7 +48,7 @@ watch(() => route.query.abrir, (id) => {
   router.replace({ query: { ...route.query, abrir: undefined } })
 }, { immediate: true })
 onMounted(() => { auto = window.setInterval(() => sub.value === 'fila' && !det.value && carregar(), 30000) })
-onBeforeUnmount(() => clearInterval(auto))
+onBeforeUnmount(() => { clearInterval(auto); clearTimeout(cancTimer) })
 const aprovaveis = computed(() => jobs.value.filter(j => j.status === 'aguardando_aprovacao'))
 function alternarSel(id: string) { const s = new Set(sel.value); s.has(id) ? s.delete(id) : s.add(id); sel.value = s }
 // Barra de processamento: notas encaminhadas (aprovadas) acompanhadas até o fim; sobrevive a recarregar a página
@@ -70,7 +72,7 @@ async function aprovarLote() {
 const det = ref<any>(null)
 const canc = reactive({ aberto: false, codigo_motivo: '1', motivo: '' })
 watch(sub, () => { det.value = null; canc.aberto = false })
-async function abrir(j: any) { if (det.value?.id !== j.id) repro.value = null; try { det.value = await api.get(`/api/emissoes/${j.id}`) } catch (e) { falha(e) } }
+async function abrir(j: any) { if (det.value?.id !== j.id) { repro.value = null; cancResultado.value = null }; try { det.value = await api.get(`/api/emissoes/${j.id}`) } catch (e) { falha(e) } }
 const repro = ref<{ correcoes: string[]; pendencias: any[] } | null>(null)
 const ROTA_CADASTRO: Record<string, string> = { emissor: 'emissores', tomador: 'tomadores', servico: 'servicos' }
 function irCorrigir(p: any) {
@@ -89,10 +91,24 @@ async function acao(nome: string, msg: string) {
     await abrir(det.value); carregar()
   } catch (e) { falha(e) }
 }
+// Resultado do pedido de cancelamento: o envio é feito pelo worker, então a tela acompanha até a SEFIN responder.
+async function acompanharCancelamento(jobId: string, eventoId: string, tentativa = 0) {
+  clearTimeout(cancTimer)
+  if (det.value?.id !== jobId) return
+  await abrir(det.value)
+  const ev = (det.value?.eventos || []).find((e: any) => e.id === eventoId)
+  if (ev?.status === 'registrado') { cancResultado.value = { tipo: 'ok', texto: 'Cancelamento homologado: a NFS-e está cancelada.' }; return }
+  if (ev?.status === 'rejeitado') { cancResultado.value = { tipo: 'erro', texto: 'Cancelamento recusado: ' + retornoEvento(ev) }; return }
+  if (ev?.status === 'resultado_incerto') { cancResultado.value = { tipo: 'erro', texto: 'Sem resposta da SEFIN: a Central vai consultar de novo. Confira na Consulta Pública.' }; return }
+  if (tentativa < 24) cancTimer = window.setTimeout(() => acompanharCancelamento(jobId, eventoId, tentativa + 1), 5000)
+  else cancResultado.value = { tipo: 'erro', texto: 'O pedido ainda não foi enviado. Verifique se o worker está ativo (Painel).' }
+}
 async function cancelar() {
   try {
-    await api.post(`/api/emissoes/${det.value.id}/cancelar-nfse`, { codigo_motivo: canc.codigo_motivo, motivo: canc.motivo })
-    avisar('Pedido de cancelamento registrado. O worker transmitirá o evento.'); canc.aberto = false; canc.motivo = ''; abrir(det.value)
+    const ev = await api.post(`/api/emissoes/${det.value.id}/cancelar-nfse`, { codigo_motivo: canc.codigo_motivo, motivo: canc.motivo })
+    cancResultado.value = { tipo: 'aguardando', texto: 'Pedido de cancelamento enviado para a SEFIN. Aguardando a resposta…' }
+    canc.aberto = false; canc.motivo = ''
+    acompanharCancelamento(det.value.id, ev.id)
   } catch (e) { falha(e) }
 }
 const baixandoDanfse = ref(false)
@@ -331,6 +347,8 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
               title="Gera de novo a nota desta competência com a configuração atual da programação (dia, hora e valor). Se o horário já passou, ela entra em Aguardando aprovação."
               @click="acao('reprogramar', 'Competência reprogramada: a nota será gerada de novo pela programação.')">Reprogramar</button>
     </div>
+    <div v-if="cancResultado" class="mt-4" :class="cancResultado.tipo === 'ok' ? 'ct-info' : cancResultado.tipo === 'erro' ? 'ct-alert' : 'ct-warn'"
+         role="status" style="font-weight:600">{{ cancResultado.texto }}</div>
     <div v-if="canc.aberto" class="mt-4">
       <Aviso tipo="warn">O cancelamento é um <b>evento fiscal</b> transmitido ao Sistema Nacional, sujeito a prazos e regras do município. Não é exclusão local.</Aviso>
       <div class="ct-fields mt-3">
@@ -338,7 +356,7 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
           <span class="ajuda">Conferir códigos no leiaute de eventos vigente.</span></div>
         <div class="ct-field span-2"><label>Justificativa (mín. 15 caracteres)</label><input v-model="canc.motivo" class="ct-input" maxlength="255"></div>
       </div>
-      <div class="ct-actions"><button class="ct-btn perigo" :disabled="canc.motivo.length < 15" @click="cancelar">Solicitar cancelamento</button></div>
+      <div class="ct-actions"><button class="ct-btn perigo" :disabled="canc.motivo.trim().replace(/\s+/g, ' ').length < 15" @click="cancelar">Solicitar cancelamento</button></div>
     </div>
     <details class="mt-4"><summary class="cursor-pointer text-sm" style="color:var(--ct-muted)">Estados possíveis</summary>
       <p class="text-sm mt-2" style="color:var(--ct-muted)">{{ Object.values(STATUS).map(s => s.rotulo).join(' · ') }}</p></details>
