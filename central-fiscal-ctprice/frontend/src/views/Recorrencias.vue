@@ -213,7 +213,6 @@ const POL: Record<string, string> = { emitir: 'Emite mesmo sem expediente', ante
         <div class="ct-field"><label>Situação</label><select v-model="form.status" class="ct-select">
           <option value="ativa">Ativa</option><option value="pausada">Pausada</option><option value="encerrada">Encerrada</option></select></div>
         <div class="ct-field span-2"><label>Complemento da descrição</label><input v-model="form.descricao_complementar" class="ct-input" maxlength="1000"></div>
-        <label class="ct-check"><input v-model="form.enviar_email" type="checkbox"> Enviar e-mail após autorização</label>
       </div>
       <div class="ct-actions"><button class="ct-btn ct-btn--primary">Salvar</button><button type="button" class="ct-btn" @click="aberto = false">Cancelar</button></div>
     </form>

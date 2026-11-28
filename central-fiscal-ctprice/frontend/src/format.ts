@@ -61,3 +61,8 @@ export const MEIOS_PAG: [string, string][] = [
   ['01', '01 — Dinheiro'], ['02', '02 — Cheque'], ['03', '03 — Cartão de crédito'], ['04', '04 — Cartão de débito'],
   ['05', '05 — Crédito loja'], ['15', '15 — Boleto'], ['17', '17 — PIX'], ['90', '90 — Sem pagamento'], ['99', '99 — Outros'],
 ]
+
+/** Consulta Pública da NFS-e com a chave preenchida: o mesmo endereço do QR Code do DANFSe (NT 008/2026). */
+export function consultaPublicaUrl(chave: string | null | undefined): string {
+  return `https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave=${encodeURIComponent((chave || '').replace(/\D/g, ''))}`
+}

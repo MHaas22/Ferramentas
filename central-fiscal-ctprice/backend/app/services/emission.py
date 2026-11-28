@@ -471,23 +471,47 @@ def _autorizar(db: Session, job: EmissionJob, doc: FiscalDocument, chave: str, x
     job.lease_owner = job.lease_until = None
     audit.registrar(db, "job.autorizado", tenant_id=job.tenant_id, entidade="emission_job", entidade_id=job.id,
                     detalhes={"chave": chave, "ambiente": job.ambiente})
-    rule = db.get(RecurrenceRule, job.rule_id) if job.rule_id else None
-    if rule is None or rule.enviar_email:
-        enfileirar_email(db, doc, job.snapshot["customer"])
+    # e-mail ao tomador só quando o usuário clica em "Enviar por e-mail" (Michael, 28/11/2026)
     db.commit()
 
 
-def enfileirar_email(db: Session, doc: FiscalDocument, cust: dict) -> None:
-    """Somente após autorização. Idempotente pela chave (documento, tipo)."""
+class DanfseIndisponivel(Exception):
+    """O ADN não entregou o DANFSe oficial agora (ainda não gerado, fora do ar etc.)."""
+
+
+def obter_danfse(db: Session, doc: FiscalDocument) -> str:
+    """Busca o DANFSe oficial no ADN e guarda (nunca gera PDF próprio). Devolve o caminho no storage.
+    Levanta CertificadoInvalido ou DanfseIndisponivel; não faz commit."""
+    if doc.danfse_path and storage.exists(doc.danfse_path):
+        return doc.danfse_path
+    issuer = db.get(Issuer, doc.issuer_id)
+    try:
+        pdf = cliente_padrao(db, doc.ambiente, material_certificado(db, issuer, doc.ambiente)).baixar_danfse(doc.chave_acesso)
+    except CertificadoInvalido:
+        raise
+    except Exception as e:  # noqa: BLE001 — rede/ADN
+        raise DanfseIndisponivel(str(e)[:200]) from None
+    if not pdf:
+        raise DanfseIndisponivel("resposta vazia")
+    base = doc.xml_dps_path.rsplit("/", 1)[0]
+    doc.danfse_path = storage.write_new_version(f"{base}/{doc.chave_acesso}-danfse.pdf", pdf)
+    audit.registrar(db, "documento.danfse_obtido", tenant_id=doc.tenant_id, entidade="fiscal_document", entidade_id=doc.id)
+    return doc.danfse_path
+
+
+def enfileirar_email(db: Session, doc: FiscalDocument, cust: dict, envio: str = "1") -> bool:
+    """Somente para nota autorizada, a pedido do usuário. Idempotente pela chave (documento, envio):
+    o mesmo clique repetido não duplica; um novo envio explícito usa outro número."""
     if doc.status != "autorizado":
-        return
+        return False
     dest = [e.strip() for e in ([cust.get("email")] + (cust.get("emails_copia") or "").split(",")) if e and e.strip()]
     if not dest:
-        return
+        return False
     db.execute(pg_insert(EmailJob).values(
         id=uuid.uuid4(), tenant_id=doc.tenant_id, document_id=doc.id, destinatarios=",".join(dest)[:800],
-        idempotency_key=f"{doc.id}:autorizacao", status="pendente", next_attempt_at=utcnow(),
+        idempotency_key=f"{doc.id}:envio:{envio}", status="pendente", next_attempt_at=utcnow(),
     ).on_conflict_do_nothing(index_elements=["idempotency_key"]))
+    return True
 
 
 def resolver_incerto(db: Session, client_factory: ClientFactory | None = None, worker: str = WORKER_ID,

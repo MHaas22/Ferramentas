@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, baixar, qs } from '../api'
+import { consultaPublicaUrl } from '../format'
 import CtCard from '../components/CtCard.vue'
 import Modal from '../components/Modal.vue'
 import Aviso from '../components/Aviso.vue'
@@ -89,10 +90,16 @@ async function cancelar() {
   } catch (e) { falha(e) }
 }
 const baixandoDanfse = ref(false)
+const danfseFalhou = ref('')  // chave da nota cujo DANFSe não veio: mostra a Consulta Pública
 async function baixarDanfse() {
   baixandoDanfse.value = true
-  try { await baixar(`/api/documentos/${det.value.documento.id}/danfse`, `DANFSe-${det.value.documento.chave_acesso}.pdf`); await abrir(det.value) }
-  catch (e) { falha(e) } finally { baixandoDanfse.value = false }
+  const chave = det.value.documento.chave_acesso
+  try { await baixar(`/api/documentos/${det.value.documento.id}/danfse`, `DANFSe-${chave}.pdf`); await abrir(det.value) }
+  catch (e) { danfseFalhou.value = chave; falha(e) } finally { baixandoDanfse.value = false }
+}
+async function copiarChave() {
+  try { await navigator.clipboard.writeText(det.value.documento.chave_acesso); avisar('Chave de acesso copiada.') }
+  catch { avisar('Não foi possível copiar: selecione a chave na tela.', 'erro') }
 }
 function download(tipo: string) {
   const d = det.value.documento
@@ -276,6 +283,13 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
         <button class="ct-btn sm" :disabled="det.status !== 'autorizado' || det.ambiente === 'simulado' || baixandoDanfse"
                 :title="det.documento.tem_danfse ? '' : 'Busca o DANFSe oficial no ADN agora'" @click="baixarDanfse"><Icon nome="importar" />{{ baixandoDanfse ? 'Buscando no ADN…' : 'DANFSe oficial' }}</button>
       </div>
+      <div v-if="danfseFalhou && danfseFalhou === det.documento.chave_acesso" class="mt-3">
+        <Aviso tipo="warn">O DANFSe não veio agora. Confira e imprima a nota na Consulta Pública do portal nacional, com a chave já preenchida.</Aviso>
+        <div class="ct-actions mt-2">
+          <a class="ct-btn ct-btn--primary sm" :href="consultaPublicaUrl(det.documento.chave_acesso)" target="_blank" rel="noopener noreferrer"><Icon nome="olho" />Abrir na Consulta Pública</a>
+          <button class="ct-btn sm" @click="copiarChave"><Icon nome="check" />Copiar chave</button>
+        </div>
+      </div>
       <div v-if="det.eventos?.length" class="ct-table-wrap mt-4"><table class="ct-table"><thead><tr><th>Evento</th><th>Situação</th><th>Motivo</th><th>Data</th></tr></thead>
         <tbody><tr v-for="e in det.eventos" :key="e.id"><td>{{ e.tipo }}</td><td>{{ e.status }}</td><td>{{ e.motivo }}</td><td>{{ dataHoraBR(e.created_at) }}</td></tr></tbody></table></div>
       <div v-if="det.emails?.length" class="ct-table-wrap mt-4"><table class="ct-table"><thead><tr><th>E-mail</th><th>Situação</th><th>Tentativas</th><th>Enviado</th></tr></thead>
@@ -290,7 +304,9 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
               @click="acao('reprocessar', 'Reprocessada. Confira e aprove.')">Reprocessar</button>
       <button v-if="det.status === 'bloqueado' && det.document_id && pode.admin()" class="ct-btn sm perigo"
               title="Somente após confirmar no portal que a DPS NÃO foi registrada" @click="acao('reenviar-mesma-dps', 'Reenvio da mesma DPS autorizado.')">Reenviar a mesma DPS</button>
-      <button v-if="det.status === 'autorizado'" class="ct-btn sm" @click="acao('reenviar-email', 'E-mail reenfileirado.')">Reenviar e-mail</button>
+      <button v-if="det.status === 'autorizado'" class="ct-btn sm" :disabled="det.emails?.some((e: any) => ['pendente', 'enviando'].includes(e.status))"
+              title="Envia ao tomador o XML e o DANFSe oficial da NFS-e"
+              @click="acao('enviar-email', 'E-mail na fila de envio ao tomador.')"><Icon nome="exportar" />{{ det.emails?.some((e: any) => e.status === 'enviado') ? 'Enviar de novo por e-mail' : 'Enviar por e-mail' }}</button>
       <button v-if="det.status === 'autorizado'" class="ct-btn sm perigo" @click="canc.aberto = true">Cancelar NFS-e</button>
       <button v-if="det.status === 'rejeitado' || (['rascunho', 'aguardando_aprovacao', 'bloqueado'].includes(det.status) && !det.documento?.transmitido_em)"
               class="ct-btn sm perigo" @click="acao('descartar', 'Descartada (sem efeito fiscal).')">Descartar</button>

@@ -475,27 +475,55 @@ def test_email_somente_apos_autorizacao_e_sem_duplicidade(db, cenario):
     assert db.scalar(select(func.count()).select_from(EmailJob)) == 0  # rejeitada: sem e-mail
 
 
-def test_email_duplicado_nao_reenvia(db, cenario):
+def test_autorizacao_nao_envia_email_sozinha(db, cenario):
+    """Michael (28/11/2026): o e-mail ao tomador só sai quando ele clicar em Enviar por e-mail."""
+    _autorizado(db)
+    assert db.scalar(select(func.count()).select_from(EmailJob)) == 0
+
+
+def test_email_sem_smtp_fica_na_fila_sem_gastar_tentativa(db, cenario, monkeypatch):
+    j = _autorizado(db)
+    emission.enfileirar_email(db, db.get(FiscalDocument, j.document_id), j.snapshot["customer"])
+    db.commit()
+    monkeypatch.setattr(email_svc, "get_settings", lambda: type("S", (), {"smtp_host": ""})())
+    ej = email_svc.processar_um(db)
+    assert ej.status == "pendente" and ej.tentativas == 0 and "SMTP não configurado" in ej.ultimo_erro
+
+
+def test_email_em_producao_anexa_danfse_quando_ha_e_senao_leva_a_consulta_publica(db, cenario, monkeypatch):
     j = _autorizado(db)
     doc = db.get(FiscalDocument, j.document_id)
-    emission.enfileirar_email(db, doc, j.snapshot["customer"])
-    emission.enfileirar_email(db, doc, j.snapshot["customer"])
-    db.commit()
-    assert db.scalar(select(func.count()).select_from(EmailJob)) == 1
+    doc.ambiente = "producao"
+    pdf = {"v": None}
+
+    class ClienteFalso:
+        def baixar_danfse(self, chave):
+            if not pdf["v"]:
+                raise RuntimeError("HTTP 503")  # API nacional do DANFSe desligada (NT 008/2026)
+            return pdf["v"]
+    monkeypatch.setattr(emission, "material_certificado", lambda db, i, a: object())
+    monkeypatch.setattr(emission, "cliente_padrao", lambda db, a, m: ClienteFalso())
     t = TransporteFake()
-    while email_svc.processar_um(db, t):
-        pass
-    while email_svc.processar_um(db, t):
-        pass
-    assert len(t.enviados) == 1
+    emission.enfileirar_email(db, doc, j.snapshot["customer"], envio="1")
+    db.commit()
+    ej = email_svc.processar_um(db, t)  # sem PDF: sai na hora, com XML e link da Consulta Pública
+    assert ej.status == "enviado" and ej.tentativas == 1
     msg = t.enviados[0]
-    assert "[SIMULAÇÃO]" in msg["Subject"]
     nomes = [p.get_filename() for p in msg.iter_attachments()]
-    assert any(n.endswith(".xml") for n in nomes) and not any(n.endswith(".pdf") for n in nomes)  # sem PDF falso
+    assert any(n.endswith(".xml") for n in nomes) and not any(n.endswith(".pdf") for n in nomes)
+    corpo = msg.get_body(("plain",)).get_content()
+    assert f"https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave={doc.chave_acesso}" in corpo
+    pdf["v"] = b"%PDF-1.7 oficial"
+    emission.enfileirar_email(db, doc, j.snapshot["customer"], envio="2")
+    db.commit()
+    assert email_svc.processar_um(db, t).status == "enviado"
+    assert any(p.get_filename().startswith("DANFSe-") for p in t.enviados[1].iter_attachments())
 
 
 def test_email_interrompido_nao_reenvia_automaticamente(db, cenario):
     j = _autorizado(db)
+    emission.enfileirar_email(db, db.get(FiscalDocument, j.document_id), j.snapshot["customer"])
+    db.commit()
     db.execute(text("update email_jobs set status='enviando', lease_until = now() - interval '1 hour'"))
     db.commit()
     t = TransporteFake()

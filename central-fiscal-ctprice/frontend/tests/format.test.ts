@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { brl, competenciaBR, documentoBR, paraDecimal } from '../src/format'
+import { brl, competenciaBR, consultaPublicaUrl, documentoBR, paraDecimal } from '../src/format'
 
 describe('formatação pt-BR', () => {
   it('converte valores digitados sem usar float', () => {
@@ -14,5 +14,13 @@ describe('formatação pt-BR', () => {
     expect(competenciaBR('2027-02-01')).toBe('02/2027')
     expect(documentoBR('01234567890')).toBe('012.345.678-90')
     expect(documentoBR('11222333000181')).toBe('11.222.333/0001-81')
+  })
+})
+
+describe('Consulta Pública da NFS-e', () => {
+  it('abre o portal nacional com a chave de acesso preenchida (endereço do QR Code do DANFSe)', () => {
+    const chave = '50027040200000000000000000000000000000000000000001'
+    expect(consultaPublicaUrl(chave)).toBe(`https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave=${chave}`)
+    expect(consultaPublicaUrl(' 5002 7040 ')).toBe('https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave=50027040')
   })
 })
