@@ -179,7 +179,8 @@ def montar_dps(snapshot: dict, *, ambiente: str, serie: str, numero: int, dh_emi
     tm = _sub(trib, "tribMun")
     _sub(tm, "tribISSQN", sv.get("trib_issqn") or "1")
     _sub(tm, "tpRetISSQN", "2" if sv.get("iss_retido") else "1")
-    if sv.get("aliquota_iss") not in (None, ""):
+    from ..fiscal.regras_dps import aliquota_permitida
+    if sv.get("aliquota_iss") not in (None, "") and aliquota_permitida(em, sv, get_settings().nfse_convenio_municipal_ativo):
         _sub(tm, "pAliq", str(Decimal(sv["aliquota_iss"]).quantize(Decimal("0.01"))))
     _trib_federal(trib, sv.get("retencoes") or {})
     tot = _sub(trib, "totTrib")
@@ -270,6 +271,8 @@ def validar_snapshot(sn: dict, *, leiaute_dps: str = "nt009") -> list[str]:
         from ..fiscal import amarracao  # cTribNac é a base: NBS e cTribMun têm de bater com ele
         e += amarracao.verificar(sv.get("codigo_trib_nacional"), ctm or None, sv.get("nbs") or None,
                                  sv.get("codigos_municipais"))
+    from ..fiscal import regras_dps  # regras de negócio do Anexo I que dependem do regime e das partes
+    e += regras_dps.verificar(sn, convenio_ativo=get_settings().nfse_convenio_municipal_ativo)
     cod = sv.get("codigo_trib_nacional") or ""
     if not (cod.isdigit() and len(cod) == 6):
         e.append("Código de tributação nacional (cTribNac) deve ter 6 dígitos — preencha no perfil de serviço")

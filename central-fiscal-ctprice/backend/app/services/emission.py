@@ -654,11 +654,13 @@ ONDE = {
 
 def _onde(msg: str) -> str:
     m = msg.lower()
+    if "perfil de serviço" in m:
+        return "servico"
     if "tomador" in m:
         return "tomador"
     if "valor do serviço" in m:
         return "nota"
-    if "emissor" in m and "perfil de serviço" not in m or "simples nacional" in m or "me/epp" in m:
+    if "emissor" in m or "simples nacional" in m or "me/epp" in m:
         return "emissor"
     return "servico"
 
@@ -697,6 +699,13 @@ def corrigir_cadastro(db: Session, issuer: Issuer, serv: ServiceProfile) -> list
             elif ctm and not validos:
                 serv.codigo_trib_municipal = None
                 feitas.append(f"Código municipal {ctm} retirado: o município não tem desdobro para o cTribNac {ctn} (ADN)")
+    if issuer.op_simples_nacional == "2":  # MEI: regras E0583, E0600 e E0676 têm uma única resposta
+        if serv.iss_retido:
+            serv.iss_retido = False
+            feitas.append("Retenção do ISS desmarcada no serviço: emissor MEI não pode ter ISS retido (E0583)")
+        if serv.retencoes:
+            serv.retencoes = {}
+            feitas.append("Retenções federais apagadas do serviço: emissor MEI não informa tributos federais (E0676)")
     if ctn and lista_servicos.servico(ctn):
         nbs = [n["codigo"] for n in lista_servicos.nbs_correlatas(ctn)]
         if len(nbs) == 1 and serv.nbs != nbs[0]:

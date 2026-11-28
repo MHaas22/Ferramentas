@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     # e programação autorizada por administrador.
     nfse_homologacao_habilitada: bool = False
     nfse_producao_habilitada: bool = False
+    # Convênio do município de incidência "Ativo" no Sistema Nacional: decide as regras de alíquota (E0617, E0625…)
+    nfse_convenio_municipal_ativo: bool = True
 
     # URLs base — CONFIRMAR na documentação oficial vigente antes de habilitar.
     sefin_url_homologacao: str = "https://sefin.producaorestrita.nfse.gov.br/SefinNacional"

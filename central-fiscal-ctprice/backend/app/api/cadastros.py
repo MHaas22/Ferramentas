@@ -304,6 +304,10 @@ def _amarracao(db: Session, body: "ServiceIn", em: Issuer) -> None:
             raise HTTPException(422, "Emissor MEI não informa código de tributação municipal (a SEFIN rejeita com "
                                      "E0313): deixe o campo em branco")
         erros = amarracao.verificar(body.codigo_trib_nacional, None, body.nbs, None)
+        if body.iss_retido:
+            erros.append("Emissor MEI não pode ter retenção do ISS (a SEFIN rejeita com E0583)")
+        if body.retencoes:
+            erros.append("Emissor MEI não informa retenções federais (a SEFIN rejeita com E0676)")
         if erros:
             raise HTTPException(422, "; ".join(erros))
         return
