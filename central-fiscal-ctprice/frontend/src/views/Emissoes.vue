@@ -325,7 +325,7 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
               @click="acao('enviar-email', 'E-mail na fila de envio ao tomador.')"><Icon nome="exportar" />{{ det.emails?.some((e: any) => e.status === 'enviado') ? 'Enviar de novo por e-mail' : 'Enviar por e-mail' }}</button>
       <button v-if="det.status === 'autorizado'" class="ct-btn sm perigo" @click="canc.aberto = true">Cancelar NFS-e</button>
       <button v-if="det.status === 'rejeitado' || (['rascunho', 'aguardando_aprovacao', 'bloqueado'].includes(det.status) && !det.documento?.transmitido_em)"
-              class="ct-btn sm perigo" :title="det.rule_id ? 'A programação não gera esta competência de novo sozinha; para voltar a emitir, use Reprogramar depois' : ''"
+              class="ct-btn sm perigo" :title="det.rule_id ? 'A programação não gera esta competência de novo sozinha; para voltar a emitir, use Reprogramar (aba Canceladas ou Prévia do mês)' : ''"
               @click="acao('descartar', 'Descartada (sem efeito fiscal).')">Descartar</button>
       <button v-if="det.rule_id && det.status === 'cancelado' && !det.liberado && (det.status_motivo || '').startsWith('Descartado')" class="ct-btn sm"
               title="Gera de novo a nota desta competência com a configuração atual da programação (dia, hora e valor). Se o horário já passou, ela entra em Aguardando aprovação."

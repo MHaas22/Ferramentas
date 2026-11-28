@@ -282,6 +282,8 @@ class RecurrenceRule(TimestampMixin, Base):
     producao_autorizada_por: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
     producao_autorizada_em: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     enviar_email: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # Exclusão pelo usuário quando já há notas da programação: some das telas, fica encerrada e o histórico é mantido.
+    excluida_em: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     customer: Mapped[Customer] = relationship(
         primaryjoin="and_(RecurrenceRule.customer_id==Customer.id, RecurrenceRule.tenant_id==Customer.tenant_id)",
