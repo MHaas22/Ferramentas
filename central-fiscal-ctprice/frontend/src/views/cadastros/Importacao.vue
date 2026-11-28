@@ -4,11 +4,13 @@ import { api, baixar } from '../../api'
 import CtCard from '../../components/CtCard.vue'
 import Aviso from '../../components/Aviso.vue'
 import Icon from '../../components/Icon.vue'
+import ImportarCadastro from '../../components/ImportarCadastro.vue'
 import { useEmissores } from '../../comum'
 import { brl, documentoBR } from '../../format'
 import { avisar, falha, pode } from '../../store'
 
 const { emissores } = useEmissores()
+const oque = ref<'emissores' | 'tomadores' | 'carteira'>('emissores')
 const arquivo = ref<File | null>(null)
 const emissor = ref('')
 const mapa = reactive<Record<string, string>>({})
@@ -39,6 +41,13 @@ const linhas = computed(() => (res.value?.linhas || []).filter((l: any) => so.va
 </script>
 
 <template>
+  <div class="sub-abas mb-4" role="tablist" aria-label="O que importar">
+    <button class="sub-aba" :aria-selected="oque === 'emissores'" @click="oque = 'emissores'">Emissores</button>
+    <button class="sub-aba" :aria-selected="oque === 'tomadores'" @click="oque = 'tomadores'">Tomadores</button>
+    <button class="sub-aba" :aria-selected="oque === 'carteira'" @click="oque = 'carteira'">Carteira com programações</button>
+  </div>
+  <ImportarCadastro v-if="oque !== 'carteira'" :tipo="oque" />
+  <template v-else>
   <section class="ct-grid">
     <CtCard titulo="Importar carteira" sub="CSV (UTF-8) ou Excel .xlsx com tomadores e programações mensais." icone="importar">
       <div class="ct-fields" style="grid-template-columns:1fr">
@@ -98,4 +107,5 @@ const linhas = computed(() => (res.value?.linhas || []).filter((l: any) => so.va
       </div>
     </CtCard>
   </section>
+  </template>
 </template>

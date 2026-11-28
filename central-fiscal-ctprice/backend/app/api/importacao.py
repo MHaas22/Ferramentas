@@ -60,6 +60,8 @@ class ConfirmIn(BaseModel):
 @router.post("/{bid}/confirmar")
 def confirmar_lote(bid: uuid.UUID, body: ConfirmIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
     b = owned(db, ImportBatch, bid, ctx.tenant_id)
+    if (b.mapeamento or {}).get("tipo") in ("emissores", "tomadores"):
+        raise HTTPException(409, "Esta prévia é de cadastros: confirme pela importação de emissores/tomadores")
     if b.status != "previa":
         raise HTTPException(409, "Importação já confirmada ou descartada")
     try:

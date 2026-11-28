@@ -78,22 +78,19 @@ def nome_servico(s: dict) -> str:
     return f"{c[:2]}.{c[2:4]}.{c[4:]} {s['descricao'].rstrip('.')}"[:120]
 
 
-@router.post("/servicos/carregar")
-def carregar_lista(body: CargaIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
-    """Cria, para o emissor, um perfil de serviço para cada cTribNac da lista nacional que ainda não tenha.
+def atribuir_servicos(db: Session, tenant_id, em: Issuer, codigos: list[str] | None) -> dict:
+    """Cria (ou reativa) perfis de serviço da lista nacional para o emissor. Não remove nem altera os demais.
 
-    Já vem com NBS (quando o Anexo VIII traz uma só) e município de incidência do emissor. Alíquota e
-    código municipal ficam para o fiscal; todos nascem com revisão fiscal pendente. Não altera os existentes.
+    Usado pela tela de serviços, pelo cadastro do emissor e pela importação de planilha.
     """
-    em = owned(db, Issuer, body.issuer_id, ctx.tenant_id)
     perfis = list(db.scalars(select(ServiceProfile).where(
-        ServiceProfile.tenant_id == ctx.tenant_id, ServiceProfile.issuer_id == em.id,
+        ServiceProfile.tenant_id == tenant_id, ServiceProfile.issuer_id == em.id,
         ServiceProfile.codigo_trib_nacional.is_not(None))))
     existentes = {p.codigo_trib_nacional for p in perfis}
     alvo = lista_servicos.buscar_servicos(limite=10_000)
     reativados = 0
-    if body.codigos is not None:
-        pedidos = {c.replace(".", "").strip() for c in body.codigos}
+    if codigos is not None:
+        pedidos = {c.replace(".", "").strip() for c in codigos}
         invalidos = sorted(c for c in pedidos if not lista_servicos.servico(c))
         if invalidos:
             raise HTTPException(422, f"Códigos fora da Lista de Serviços Nacional: {', '.join(invalidos)}")
@@ -107,16 +104,30 @@ def carregar_lista(body: CargaIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: 
         if s["codigo"] in existentes:
             continue
         nbs = lista_servicos.nbs_correlatas(s["codigo"])
-        db.add(ServiceProfile(tenant_id=ctx.tenant_id, issuer_id=em.id, nome=nome_servico(s), descricao=s["descricao"],
+        db.add(ServiceProfile(tenant_id=tenant_id, issuer_id=em.id, nome=nome_servico(s), descricao=s["descricao"],
                               codigo_trib_nacional=s["codigo"], nbs=nbs[0]["codigo"] if len(nbs) == 1 else None,
                               municipio_incidencia_ibge=em.municipio_ibge, trib_issqn="1", iss_retido=False,
                               retencoes={}, deducoes={}, ibs_cbs={}, ativo=True))
+        existentes.add(s["codigo"])
         criados += 1
+    return {"criados": criados, "reativados": reativados, "ja_existiam": len(existentes) - criados}
+
+
+@router.post("/servicos/carregar")
+def carregar_lista(body: CargaIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
+    """Cria, para o emissor, um perfil de serviço para cada cTribNac da lista nacional que ainda não tenha.
+
+    Já vem com NBS (quando o Anexo VIII traz uma só) e município de incidência do emissor. Alíquota e
+    código municipal ficam para o fiscal; todos nascem com revisão fiscal pendente. Não altera os existentes.
+    """
+    em = owned(db, Issuer, body.issuer_id, ctx.tenant_id)
+    r = atribuir_servicos(db, ctx.tenant_id, em, body.codigos)
+    criados, reativados = r["criados"], r["reativados"]
     audit.registrar(db, "servico.lista_nacional_carregada", tenant_id=ctx.tenant_id, user_id=ctx.user.id,
                     entidade="issuer", entidade_id=em.id, detalhes={"criados": criados, "reativados": reativados,
                                                                     "codigos": body.codigos})
     db.commit()
-    return {"criados": criados, "reativados": reativados, "ja_existiam": len(existentes),
+    return {"criados": criados, "reativados": reativados, "ja_existiam": r["ja_existiam"],
             "total_lista": lista_servicos.fonte()["servicos"]}
 
 
