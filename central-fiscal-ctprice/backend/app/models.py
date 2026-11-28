@@ -395,7 +395,8 @@ class FiscalDocument(TimestampMixin, Base):
         ForeignKeyConstraint(["tenant_id", "job_id"], ["emission_jobs.tenant_id", "emission_jobs.id"], ondelete="RESTRICT"),
         # Chave única da DPS por emissor/ambiente/série/número
         UniqueConstraint("issuer_id", "ambiente", "serie", "numero_dps", name="uq_dps_numero"),
-        UniqueConstraint("job_id", name="uq_doc_job"),
+        # Um documento vivo por job; DPS rejeitadas pela SEFIN ficam como histórico quando o job é reprocessado
+        Index("uq_doc_job", "job_id", unique=True, postgresql_where=text("status <> 'rejeitado'")),
         CheckConstraint(_in("ambiente", AMBIENTES), name="ck_doc_ambiente"),
         Index("ix_doc_relatorio", "tenant_id", "issuer_id", "competencia", "status"),
     )
