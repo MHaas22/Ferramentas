@@ -669,3 +669,36 @@ def test_excluir_programacao_sem_notas_apaga(client, db, cenario):
     assert r.status_code == 200 and r.json()["modo"] == "apagada"
     db.expire_all()
     assert db.get(RecurrenceRule, rid) is None
+
+
+def test_numeracao_dps_so_avanca_e_e0014_orienta(client, db, cenario):
+    from app.services.emission import numeracao_dps
+    from .conftest import criar_usuario, login
+    criar_usuario(db, cenario["tenant"].id)
+    h = login(client, tenant_id=cenario["tenant"].id)
+    iid = cenario["issuer"].id
+    em = client.get("/api/emissores", headers=h).json()[0]
+    assert {"ambiente": "producao", "serie": em["serie_dps"], "proximo": 1} in em["numeracao_dps"]
+    r = client.post(f"/api/emissores/{iid}/numeracao", json={"proximo_numero": 40, "ambiente": "simulado"}, headers=h)
+    assert r.status_code == 200 and r.json()["proximo"] == 40
+    assert client.post(f"/api/emissores/{iid}/numeracao", json={"proximo_numero": 39, "ambiente": "simulado"},
+                       headers=h).status_code == 409  # nunca volta
+    db.expire_all()
+    emission.agendar(db, AGORA)
+    j = emission.processar_um(db, fabrica("rejeitar"), agora=AGORA)
+    assert db.get(FiscalDocument, j.document_id).numero_dps == 40
+    assert numeracao_dps(db, cenario["issuer"], "simulado")["proximo"] == 41
+
+
+def test_e0014_explica_como_corrigir(db, cenario):
+    from types import SimpleNamespace
+    emission.agendar(db, AGORA)
+    j = emission.processar_um(db, fabrica("rejeitar"), agora=AGORA)
+    doc = db.get(FiscalDocument, j.document_id)
+    j.status = doc.status = "transmitindo"
+    res = SimpleNamespace(tipo="rejeitado", http_status=400, bruto={}, chave_acesso=None, xml_nfse=None, numero_nfse=None,
+                          mensagens=[{"Codigo": "E0014", "Descricao": "Conjunto de Série, Número ... já existe"}])
+    emission.aplicar_resultado(db, j, doc, res, None, AGORA)
+    assert j.status == "rejeitado"
+    assert f"número {doc.numero_dps} da série {doc.serie} já foi usado" in j.status_motivo
+    assert "Numeração da DPS" in j.status_motivo and "E0014" in j.status_motivo

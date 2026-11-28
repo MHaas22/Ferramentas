@@ -307,6 +307,41 @@ def _alocar_numero(db: Session, issuer: Issuer, ambiente: str) -> int:
     return int(seq.ultimo_numero)
 
 
+NDPS_MAX = 999_999_999_999_999  # XSD: nDPS com até 15 dígitos
+
+
+def numeracao_dps(db: Session, issuer: Issuer, ambiente: str, serie: str | None = None) -> dict:
+    """Próximo número de DPS que a Central vai usar (emissor, ambiente, série)."""
+    serie = serie or issuer.serie_dps
+    ultimo = db.scalar(select(DpsSequence.ultimo_numero).where(
+        DpsSequence.issuer_id == issuer.id, DpsSequence.ambiente == ambiente, DpsSequence.serie == serie)) or 0
+    maior_doc = db.scalar(select(func.max(FiscalDocument.numero_dps)).where(
+        FiscalDocument.issuer_id == issuer.id, FiscalDocument.ambiente == ambiente, FiscalDocument.serie == serie)) or 0
+    return {"ambiente": ambiente, "serie": serie, "proximo": int(max(ultimo, maior_doc)) + 1}
+
+
+def definir_proximo_numero(db: Session, issuer: Issuer, ambiente: str, serie: str, proximo: int, user_id=None) -> dict:
+    """Avança a numeração da DPS (ex.: números já usados no Emissor Nacional web). Nunca volta: um número
+    abaixo do próximo atual poderia repetir DPS já transmitida (E0014)."""
+    atual = numeracao_dps(db, issuer, ambiente, serie)["proximo"]
+    if not 1 <= proximo <= NDPS_MAX:
+        raise AcaoInvalida("Número da DPS deve ficar entre 1 e 999999999999999")
+    if proximo < atual:
+        raise AcaoInvalida(f"A numeração só avança: o próximo número já é {atual}")
+    if proximo == atual:
+        return {"ambiente": ambiente, "serie": serie, "proximo": atual}
+    db.execute(pg_insert(DpsSequence).values(id=uuid.uuid4(), tenant_id=issuer.tenant_id, issuer_id=issuer.id,
+                                             ambiente=ambiente, serie=serie, ultimo_numero=0)
+               .on_conflict_do_nothing(constraint="uq_dps_sequence"))
+    seq = db.scalar(select(DpsSequence).where(DpsSequence.issuer_id == issuer.id, DpsSequence.ambiente == ambiente,
+                                              DpsSequence.serie == serie).with_for_update())
+    anterior = int(seq.ultimo_numero) + 1
+    seq.ultimo_numero = proximo - 1
+    audit.registrar(db, "emissor.numeracao_dps_avancada", tenant_id=issuer.tenant_id, user_id=user_id, entidade="issuer",
+                    entidade_id=issuer.id, detalhes={"ambiente": ambiente, "serie": serie, "de": anterior, "para": proximo})
+    return {"ambiente": ambiente, "serie": serie, "proximo": proximo}
+
+
 def preparar_documento(db: Session, job: EmissionJob, issuer: Issuer, mat: CertMaterial) -> FiscalDocument:
     """Aloca número, monta, valida, assina e grava XML imutável — tudo numa transação."""
     numero = _alocar_numero(db, issuer, job.ambiente)
@@ -438,8 +473,13 @@ def aplicar_resultado(db: Session, job: EmissionJob, doc: FiscalDocument, res, c
         _marcar_incerto(db, job, doc, "Servidor informou DPS já recebida — consultando situação", agora)
         return
     job.status = doc.status = "rejeitado"
-    job.status_motivo = "; ".join(f"{m.get('codigo') or m.get('Codigo')}: {m.get('descricao') or m.get('Descricao')}"
-                                  for m in res.mensagens if isinstance(m, dict))[:600] or "Rejeitada"
+    texto = "; ".join(f"{m.get('codigo') or m.get('Codigo')}: {m.get('descricao') or m.get('Descricao')}"
+                      for m in res.mensagens if isinstance(m, dict)) or "Rejeitada"
+    if "E0014" in codigos:  # número já usado por outra NFS-e do CNPJ (ex.: Emissor Nacional web)
+        texto = (f"O número {doc.numero_dps} da série {doc.serie} já foi usado em outra NFS-e deste CNPJ "
+                 "(por exemplo, emitida no Emissor Nacional). Em Cadastros › Emissores › Numeração da DPS, informe o "
+                 "próximo número livre (ou troque a série) e reprocesse. " + texto)
+    job.status_motivo = texto[:600]
     job.lease_owner = job.lease_until = None
     audit.registrar(db, "job.rejeitado", tenant_id=job.tenant_id, entidade="emission_job", entidade_id=job.id,
                     detalhes={"codigos": ",".join(sorted(codigos))})

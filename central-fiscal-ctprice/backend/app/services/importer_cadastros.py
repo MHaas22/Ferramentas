@@ -68,6 +68,9 @@ COLUNAS: dict[str, list[tuple[str, bool, str, str]]] = {
         ("inscricao_estadual", False, "Números ou ISENTO.", ""),
         ("crt", False, "CRT (1 a 4), usado só em NF-e.", ""),
         ("serie_dps", False, "Série da DPS. Padrão 1.", "1"),
+        ("proximo_numero_dps", False, "Próximo número da DPS em produção nesta série. Use quando a empresa já emitiu "
+                                     "por outro sistema (ex.: Emissor Nacional), para não repetir número (E0014). "
+                                     "Só avança.", ""),
         ("enquadramento", False, "Descrição livre do enquadramento.", ""),
         ("ativo", False, "SIM ou NAO. Padrão SIM.", "SIM"),
     ],
@@ -359,6 +362,13 @@ def validar_emissores(db: Session, tenant_id, registros: list[dict], *, consulta
         for campo, valor in plan.items():
             if not valor or campo in ("cnpj", "servicos_prestados"):
                 continue
+            if campo == "proximo_numero_dps":
+                n_txt = limpar_documento(valor)
+                if not n_txt.isdigit() or not 1 <= int(n_txt) <= 999_999_999_999_999:
+                    erros.append(f"proximo_numero_dps: número inválido ({valor})")
+                else:
+                    res["proximo_numero_dps"] = int(n_txt)
+                continue
             try:
                 if campo in _BOOL_EMISSOR:
                     dados[campo] = _simnao(valor, _BOOL_EMISSOR[campo])
@@ -430,6 +440,12 @@ def validar_emissores(db: Session, tenant_id, registros: list[dict], *, consulta
         except ValidationError as e:
             _juntar(erros, _erros_pydantic(e))
         res["nome"] = dados.get("razao_social") or res["nome"]
+        if existente and res.get("proximo_numero_dps"):
+            from .emission import numeracao_dps
+            serie = dados.get("serie_dps") or existente.serie_dps
+            atual = numeracao_dps(db, existente, "producao", serie)["proximo"]
+            if res["proximo_numero_dps"] < atual:
+                erros.append(f"proximo_numero_dps: a numeração só avança; o próximo número já é {atual}")
     return _resumo(linhas, receita)
 
 
@@ -453,6 +469,11 @@ def confirmar_emissores(db: Session, tenant_id, linhas: list[dict], ignorar_inva
             db.add(i)
             criados += 1
         db.flush()
+        if l.get("proximo_numero_dps"):
+            from .emission import definir_proximo_numero, numeracao_dps
+            n = int(l["proximo_numero_dps"])
+            if n > numeracao_dps(db, i, "producao")["proximo"]:  # só avança (validado antes; a fila pode ter andado)
+                definir_proximo_numero(db, i, "producao", i.serie_dps, n)
         if l.get("servicos"):
             r = atribuir_servicos(db, tenant_id, i, l["servicos"])
             servicos += r["criados"] + r["reativados"]

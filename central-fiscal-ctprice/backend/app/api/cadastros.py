@@ -18,6 +18,7 @@ from ..deps import Ctx, tenant_ctx
 from ..models import Certificate, Customer, Holiday, Issuer, RecurrenceRule, ServiceProfile, utcnow
 from ..security import cnpj_valido, encrypt, limpar_documento, limpar_telefone, tipo_documento
 from ..services import audit
+from ..services.emission import NDPS_MAX, AcaoInvalida, definir_proximo_numero, numeracao_dps
 from ..services.certs import CertificadoInvalido, carregar_pfx
 from .common import apply, owned, to_dict
 
@@ -87,6 +88,7 @@ def listar_emissores(ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get
         d = to_dict(i)
         c = db.scalar(select(Certificate).where(Certificate.issuer_id == i.id, Certificate.ativo.is_(True))
                       .order_by(Certificate.not_after.desc()))
+        d["numeracao_dps"] = [numeracao_dps(db, i, amb) for amb in ("producao", "homologacao")]
         d["certificado"] = ({"subject": c.subject, "cnpj_titular": c.cnpj_titular, "validade": c.not_after.isoformat(),
                              "dias_restantes": (c.not_after - agora).days} if c else None)
         out.append(d)
@@ -148,6 +150,25 @@ def autorizar_producao(iid: uuid.UUID, body: ProducaoIn, ctx: Ctx = Depends(tena
                     entidade_id=i.id, detalhes={"autorizada": body.autorizar})
     db.commit()
     return to_dict(i)
+
+
+class NumeracaoIn(BaseModel):
+    proximo_numero: int = Field(ge=1, le=NDPS_MAX)
+    ambiente: str = Field("producao", pattern=r"^(producao|homologacao|simulado)$")
+
+
+@router.post("/emissores/{iid}/numeracao")
+def avancar_numeracao(iid: uuid.UUID, body: NumeracaoIn, ctx: Ctx = Depends(tenant_ctx("admin")),
+                      db: Session = Depends(get_db)):
+    """Próximo número da DPS na série atual do emissor (só avança; fica na auditoria)."""
+    i = owned(db, Issuer, iid, ctx.tenant_id)
+    try:
+        r = definir_proximo_numero(db, i, body.ambiente, i.serie_dps, body.proximo_numero, ctx.user.id)
+    except AcaoInvalida as e:
+        db.rollback()
+        raise HTTPException(409, str(e)) from None
+    db.commit()
+    return r
 
 
 @router.post("/emissores/{iid}/certificado")

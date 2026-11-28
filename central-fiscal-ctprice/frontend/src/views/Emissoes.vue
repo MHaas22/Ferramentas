@@ -261,7 +261,9 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
       <StatusChip :status="det.status" /><span class="selo-amb" :class="det.ambiente">{{ AMBIENTE[det.ambiente] }}</span>
       <span class="ct-chip">{{ det.origem }}</span><span v-if="det.atrasado" class="ct-chip st st-aviso">atrasada</span>
     </div>
-    <div v-if="det.status_motivo" :class="['bloqueado', 'rejeitado', 'resultado_incerto'].includes(det.status) ? 'ct-alert' : 'ct-warn'" class="mb-3">{{ det.status_motivo }}</div>
+    <div v-if="det.status_motivo" :class="['bloqueado', 'rejeitado', 'resultado_incerto'].includes(det.status) ? 'ct-alert' : 'ct-warn'" class="mb-3">{{ det.status_motivo }}
+      <div v-if="det.status === 'rejeitado' && (det.status_motivo || '').includes('E0014')" class="mt-2">
+        <button class="ct-btn sm" @click="irCorrigir({ onde: 'emissor', id: det.issuer_id })">Ajustar a numeração no emissor</button></div></div>
     <div v-if="repro?.correcoes.length" class="ct-warn mb-3"><b>Corrigido automaticamente no cadastro:</b>
       <ul class="lista-pend"><li v-for="c in repro.correcoes" :key="c">{{ c }}</li></ul></div>
     <div v-if="(repro?.pendencias || det.pendencias || []).length" class="ct-alert mb-3">

@@ -50,12 +50,25 @@ async function consultarCnpj(forcar = false) {
 function aoDigitarCnpj() {
   if (!form.id && somenteCnpj(form.cnpj).length === 14) consultarCnpj()
 }
+// Numeração da DPS: só avança (ex.: a empresa já emitiu pelo Emissor Nacional e o nº 1 dá E0014)
+const numer = reactive<Record<string, string>>({ producao: '', homologacao: '' })
+async function avancarNumeracao(ambiente: string) {
+  try {
+    const r = await api.post(`/api/emissores/${form.id}/numeracao`, { ambiente, proximo_numero: Number(numer[ambiente]) })
+    const item = (form.numeracao_dps || []).find((n: any) => n.ambiente === ambiente)
+    if (item) item.proximo = r.proximo
+    numer[ambiente] = ''
+    avisar(`Próximo número da DPS (${AMBIENTE[ambiente]}, série ${r.serie}): ${r.proximo}.`)
+    carregarEmissores()
+  } catch (e) { falha(e) }
+}
+
 async function salvar() {
   const body: any = { ...form }
   for (const k of ['nome_fantasia', 'inscricao_municipal', 'cep', 'logradouro', 'numero', 'complemento', 'bairro', 'telefone', 'email', 'reg_ap_trib_sn', 'enquadramento', 'municipio_nome', 'inscricao_estadual', 'crt', 'cnae', 'p_tot_trib_sn'])
     if (body[k] === '') body[k] = null
   if (body.p_tot_trib_sn) body.p_tot_trib_sn = String(body.p_tot_trib_sn).replace(',', '.')
-  delete body.id; delete body.certificado
+  delete body.id; delete body.certificado; delete body.numeracao_dps
   try {
     if (form.id) await api.put(`/api/emissores/${form.id}`, body)
     else {
@@ -207,6 +220,16 @@ watch([emissores, () => rota.query.editar], () => {
         <label class="ct-check span-2"><input v-model="form.emissao_api_confirmada" type="checkbox">
           Confirmei que o município, o contribuinte, o regime e a competência permitem emissão via API do Emissor Nacional</label>
         <label class="ct-check"><input v-model="form.ativo" type="checkbox"> Ativo</label>
+        <div v-if="form.id && form.numeracao_dps" class="span-2 numeracao">
+          <b>Numeração da DPS</b>
+          <p class="ajuda">Se a empresa já emitiu notas por outro sistema (por exemplo, o Emissor Nacional) nesta série, informe o próximo número livre. Senão a SEFIN recusa com E0014. A numeração só avança e fica registrada na auditoria.</p>
+          <div v-for="n in form.numeracao_dps" :key="n.ambiente" class="numeracao-linha">
+            <span>{{ AMBIENTE[n.ambiente] }} · série {{ n.serie }}: próximo nº <b>{{ n.proximo }}</b></span>
+            <input v-model="numer[n.ambiente]" class="ct-input num" inputmode="numeric" :placeholder="`maior que ${n.proximo - 1}`" style="max-width:160px">
+            <button type="button" class="ct-btn sm" :disabled="!numer[n.ambiente] || Number(numer[n.ambiente]) <= n.proximo" @click="avancarNumeracao(n.ambiente)">Avançar</button>
+          </div>
+          <p class="ajuda">Para trocar a série, altere o campo "Série da DPS" acima e salve: a nova série começa no nº 1.</p>
+        </div>
         <ServicosPrestados v-model:pendentes="servPendentes" :issuer-id="form.id" />
       </div>
       <div class="ct-actions"><button class="ct-btn ct-btn--primary">Salvar</button><button type="button" class="ct-btn" @click="aberto = false">Cancelar</button></div>
@@ -264,3 +287,8 @@ watch([emissores, () => rota.query.editar], () => {
       <button class="ct-btn perigo" @click="prodDfe(false)">Desautorizar</button></div>
   </Modal>
 </template>
+
+<style scoped>
+.numeracao { border: 1px solid var(--ct-line); border-radius: 10px; padding: 10px 12px }
+.numeracao-linha { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px }
+</style>
