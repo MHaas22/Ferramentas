@@ -48,6 +48,9 @@ def sugestao(codigo: str, issuer_id: uuid.UUID | None = None, ctx: Ctx = Depends
     if issuer_id:
         em = owned(db, Issuer, issuer_id, ctx.tenant_id)
         out["municipio_incidencia_ibge"] = em.municipio_ibge
+        out["mei"] = em.op_simples_nacional == "2"
+        if out["mei"]:  # MEI não informa código municipal (E0313)
+            return out
         mun = amarracao.codigos_municipais(db, em.municipio_ibge, codigo)
         out["codigos_municipais"] = mun
         if mun is not None:  # lista oficial consultada: ela manda
@@ -126,6 +129,8 @@ def consultar_municipais(codigo: str, issuer_id: uuid.UUID, ctx: Ctx = Depends(t
     if not lista_servicos.servico(codigo):
         raise HTTPException(404, "Código não consta na Lista de Serviços Nacional")
     em = owned(db, Issuer, issuer_id, ctx.tenant_id)
+    if em.op_simples_nacional == "2":
+        raise HTTPException(409, "Emissor MEI não informa código de tributação municipal (E0313): não há o que consultar")
     try:
         mat = material_certificado(db, em, em.ambiente)
         lista = amarracao.consultar_no_adn(db, cliente_padrao(db, em.ambiente, mat), em.municipio_ibge, codigo,
