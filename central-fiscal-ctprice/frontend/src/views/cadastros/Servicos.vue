@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { api, qs } from '../../api'
 import CtCard from '../../components/CtCard.vue'
 import Modal from '../../components/Modal.vue'
@@ -175,6 +176,14 @@ async function salvar() {
 async function revisar(s: any) {
   try { await api.post(`/api/servicos/${s.id}/revisar`); avisar('Revisão fiscal registrada.'); carregar() } catch (e) { falha(e) }
 }
+
+// Link "Corrigir em Cadastros" vindo da fila de emissão: abre o registro para edição
+const rota = useRoute(), roteador = useRouter()
+watch([lista, () => rota.query.editar], () => {
+  const id = rota.query.editar
+  const alvo = id && lista.value.find((x: any) => x.id === id)
+  if (alvo) { editar(alvo); roteador.replace({ query: {} }) }
+})
 </script>
 
 <template>

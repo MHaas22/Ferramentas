@@ -17,7 +17,7 @@ from ..models import Customer, EmailJob, EmissionJob, FiscalDocument, FiscalEven
 from ..services import audit, storage
 from ..services.dps import DpsInvalida, leiaute, montar_dps, serializar, validar_snapshot
 from ..services.emission import (
-    AcaoInvalida, aprovar, descartar, enfileirar_email, montar_snapshot, reenviar_mesma_dps, reprocessar, tz,
+    AcaoInvalida, aprovar, conferir, descartar, enfileirar_email, montar_snapshot, reenviar_mesma_dps, reprocessar, tz,
 )
 from .common import owned, to_dict
 
@@ -62,7 +62,14 @@ def listar(status: str | None = None, issuer_id: uuid.UUID | None = None, compet
 
 @router.get("/emissoes/{jid}")
 def detalhe(jid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
-    return _job_out(db, owned(db, EmissionJob, jid, ctx.tenant_id), completo=True)
+    j = owned(db, EmissionJob, jid, ctx.tenant_id)
+    d = _job_out(db, j, completo=True)
+    if j.status in ("bloqueado", "rejeitado") and not (j.status == "bloqueado" and j.document_id):
+        try:
+            d["pendencias"] = conferir(db, j)  # cadastro atual: o que ainda falta antes de reprocessar
+        except Exception:  # cadastro apagado/inconsistente: o detalhe continua abrindo
+            d["pendencias"] = None
+    return d
 
 
 def _acao(db: Session, ctx: Ctx, jid: uuid.UUID, fn, nome: str):
@@ -89,6 +96,19 @@ class LoteIds(BaseModel):
     ids: list[uuid.UUID] = Field(min_length=1, max_length=500)
 
 
+@router.post("/emissoes/situacao")
+def situacao(body: LoteIds, ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
+    """Acompanhamento das notas encaminhadas (barra de processamento): só a situação atual de cada job."""
+    jobs = db.scalars(select(EmissionJob).where(EmissionJob.tenant_id == ctx.tenant_id, EmissionJob.id.in_(body.ids)))
+    out = []
+    for j in jobs:
+        sn = j.snapshot or {}
+        out.append({"id": str(j.id), "status": j.status, "status_motivo": j.status_motivo,
+                    "tomador": sn.get("customer", {}).get("razao_social"), "valor": str(j.valor),
+                    "agendado_para": j.agendado_para.isoformat() if j.agendado_para else None})
+    return {"itens": out}
+
+
 @router.post("/emissoes/aprovar-lote")
 def ac_aprovar_lote(body: LoteIds, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
     ok, erros = 0, []
@@ -108,7 +128,9 @@ def ac_descartar(jid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: S
 
 @router.post("/emissoes/{jid}/reprocessar")
 def ac_reprocessar(jid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
-    return _acao(db, ctx, jid, lambda j: reprocessar(db, j), "reprocessado")
+    res: dict = {}
+    out = _acao(db, ctx, jid, lambda j: res.update(reprocessar(db, j)), "reprocessado")
+    return out | res
 
 
 @router.post("/emissoes/{jid}/reenviar-mesma-dps")

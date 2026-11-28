@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from '../../api'
 import CtCard from '../../components/CtCard.vue'
 import Modal from '../../components/Modal.vue'
@@ -102,6 +103,14 @@ async function producao(autorizar: boolean) {
     prod.emissor = null; prod.confirmacao = ''; carregarEmissores()
   } catch (e) { falha(e) }
 }
+
+// Link "Corrigir em Cadastros" vindo da fila de emissão: abre o registro para edição
+const rota = useRoute(), roteador = useRouter()
+watch([emissores, () => rota.query.editar], () => {
+  const id = rota.query.editar
+  const alvo = id && emissores.value.find((x: any) => x.id === id)
+  if (alvo) { editar(alvo); roteador.replace({ query: {} }) }
+})
 </script>
 
 <template>

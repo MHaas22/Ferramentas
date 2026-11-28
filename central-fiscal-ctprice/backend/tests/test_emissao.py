@@ -302,6 +302,57 @@ def test_transmitida_sem_rejeicao_nao_pode_ser_descartada(db, cenario):
         emission.reprocessar(db, j)
 
 
+def _bloqueada_por_cadastro(db, cenario):
+    """Nota avulsa bloqueada (como a DPS barrada no XSD em 28/11/2026)."""
+    from app.models import EmissionJob
+    snap = emission.montar_snapshot(cenario["issuer"], cenario["customer"], cenario["service"], Decimal("100"),
+                                    dt.date(2027, 3, 1), dt.date(2027, 3, 10), None)
+    j = EmissionJob(tenant_id=cenario["tenant"].id, issuer_id=cenario["issuer"].id, customer_id=cenario["customer"].id,
+                    origem="avulsa", competencia=dt.date(2027, 3, 1), ambiente="simulado", status="bloqueado",
+                    status_motivo="DPS inválida", agendado_para=AGORA, snapshot=snap, valor=Decimal("100"))
+    db.add(j)
+    db.commit()
+    return j
+
+
+def test_reprocessar_aplica_correcoes_seguras_e_libera(db, cenario):
+    sv = cenario["service"]
+    sv.codigo_trib_nacional, sv.nbs, sv.codigo_trib_municipal = "010801", "113022100", "000"
+    db.commit()
+    j = _bloqueada_por_cadastro(db, cenario)
+    r = emission.reprocessar(db, j)
+    assert j.status == "aguardando_aprovacao" and r["pendencias"] == []
+    assert sv.nbs == "115023000" and sv.codigo_trib_municipal is None and len(r["correcoes"]) == 2
+    assert j.snapshot["service"]["nbs"] == "115023000"
+
+
+def test_reprocessar_mei_retira_codigo_municipal(db, cenario):
+    cenario["issuer"].op_simples_nacional = "2"
+    cenario["service"].codigo_trib_municipal = "17"
+    db.commit()
+    j = _bloqueada_por_cadastro(db, cenario)
+    r = emission.reprocessar(db, j)
+    assert cenario["service"].codigo_trib_municipal is None and "E0313" in r["correcoes"][0]
+    assert j.status == "aguardando_aprovacao"
+
+
+def test_reprocessar_com_pendencia_diz_onde_corrigir_e_nao_completa_com_zero(db, cenario):
+    cenario["service"].codigo_trib_municipal = "17"   # 3 NBS possíveis e sem lista do ADN: nada a adivinhar
+    cenario["customer"].razao_social = ""
+    db.commit()
+    j = _bloqueada_por_cadastro(db, cenario)
+    r = emission.reprocessar(db, j)
+    assert j.status == "bloqueado" and "Corrija e reprocesse" in j.status_motivo
+    assert cenario["service"].codigo_trib_municipal == "17" and r["correcoes"] == []
+    onde = {p["onde"]: p for p in r["pendencias"]}
+    assert onde["servico"]["id"] == str(cenario["service"].id) and "3 dígitos" in onde["servico"]["mensagem"]
+    assert onde["tomador"]["id"] == str(cenario["customer"].id) and "Tomadores" in onde["tomador"]["onde_rotulo"]
+    cenario["service"].codigo_trib_municipal = "017"   # o usuário corrige e reprocessa de novo
+    cenario["customer"].razao_social = "Cliente Corrigido"
+    db.commit()
+    assert emission.reprocessar(db, j)["pendencias"] == [] and j.status == "aguardando_aprovacao"
+
+
 def test_hash_alterado_bloqueia(db, cenario):
     emission.agendar(db, AGORA)
     j = emission.processar_um(db, fabrica("indisponivel"), agora=AGORA)

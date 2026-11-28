@@ -7,6 +7,7 @@ import Modal from '../components/Modal.vue'
 import Aviso from '../components/Aviso.vue'
 import Icon from '../components/Icon.vue'
 import NfseSubnav from '../components/NfseSubnav.vue'
+import ProgressoEmissao from '../components/ProgressoEmissao.vue'
 import StatusChip from '../components/StatusChip.vue'
 import { useEmissores } from '../comum'
 import { AMBIENTE, STATUS, brl, competenciaBR, dataHoraBR, documentoBR, paraDecimal } from '../format'
@@ -41,10 +42,19 @@ onMounted(() => { auto = window.setInterval(() => sub.value === 'fila' && !det.v
 onBeforeUnmount(() => clearInterval(auto))
 const aprovaveis = computed(() => jobs.value.filter(j => j.status === 'aguardando_aprovacao'))
 function alternarSel(id: string) { const s = new Set(sel.value); s.has(id) ? s.delete(id) : s.add(id); sel.value = s }
+// Barra de processamento: notas encaminhadas (aprovadas) acompanhadas até o fim; sobrevive a recarregar a página
+const CHAVE_ACOMP = 'ct-acompanhamento-emissoes'
+const acompanhando = ref<string[]>((() => { try { return JSON.parse(localStorage.getItem(CHAVE_ACOMP) || '[]') } catch { return [] } })())
+watch(acompanhando, v => { try { v.length ? localStorage.setItem(CHAVE_ACOMP, JSON.stringify(v)) : localStorage.removeItem(CHAVE_ACOMP) } catch { /* sem armazenamento */ } })
+function acompanhar(ids: string[]) { if (ids.length) acompanhando.value = [...ids] }
+function verProblemas() { filtro.status = 'bloqueado,resultado_incerto,rejeitado' }
 async function aprovarLote() {
   try {
-    const r = await api.post('/api/emissoes/aprovar-lote', { ids: [...sel.value] })
+    const ids = [...sel.value]
+    const r = await api.post('/api/emissoes/aprovar-lote', { ids })
     avisar(`${r.aprovados} aprovada(s).` + (r.erros.length ? ` ${r.erros.length} com erro: ${r.erros[0].erro}` : ''), r.erros.length ? 'erro' : 'ok')
+    const comErro = new Set(r.erros.map((e: any) => e.id))
+    acompanhar(ids.filter(id => !comErro.has(id)))
     sel.value = new Set(); carregar()
   } catch (e) { falha(e) }
 }
@@ -53,9 +63,24 @@ async function aprovarLote() {
 const det = ref<any>(null)
 const canc = reactive({ aberto: false, codigo_motivo: '1', motivo: '' })
 watch(sub, () => { det.value = null; canc.aberto = false })
-async function abrir(j: any) { try { det.value = await api.get(`/api/emissoes/${j.id}`) } catch (e) { falha(e) } }
+async function abrir(j: any) { if (det.value?.id !== j.id) repro.value = null; try { det.value = await api.get(`/api/emissoes/${j.id}`) } catch (e) { falha(e) } }
+const repro = ref<{ correcoes: string[]; pendencias: any[] } | null>(null)
+const ROTA_CADASTRO: Record<string, string> = { emissor: 'emissores', tomador: 'tomadores', servico: 'servicos' }
+function irCorrigir(p: any) {
+  if (!ROTA_CADASTRO[p.onde]) return
+  router.push({ path: '/cadastros/' + ROTA_CADASTRO[p.onde], query: p.id ? { editar: p.id } : {} })
+}
 async function acao(nome: string, msg: string) {
-  try { await api.post(`/api/emissoes/${det.value.id}/${nome}`); avisar(msg); await abrir(det.value); carregar() } catch (e) { falha(e) }
+  try {
+    const r = await api.post(`/api/emissoes/${det.value.id}/${nome}`)
+    if (nome === 'reprocessar') {
+      repro.value = { correcoes: r.correcoes || [], pendencias: r.pendencias || [] }
+      msg = r.pendencias?.length ? 'Ainda há pendências: veja onde corrigir e reprocesse de novo.' : 'Reprocessada. Confira e aprove.'
+      avisar(msg, r.pendencias?.length ? 'erro' : 'ok')
+    } else avisar(msg)
+    if (nome === 'aprovar' || nome === 'reenviar-mesma-dps') acompanhar([det.value.id])
+    await abrir(det.value); carregar()
+  } catch (e) { falha(e) }
 }
 async function cancelar() {
   try {
@@ -101,14 +126,17 @@ async function criarAvulsa() {
     filtro.status = 'aguardando_aprovacao,rascunho'; router.push('/emissoes')
   } catch (e) { falha(e) }
 }
+const envio = reactive({ feito: 0, total: 0 })
 async function criarLote() {
+  if (envio.total) return
   try {
     const itens = Object.entries(lote).filter(([, v]) => v.marcado).map(([id, v]) => corpo(id, v.valor || av.valor))
     if (!itens.length) return falha('Marque ao menos um tomador')
     const r = await api.post('/api/emissoes/lote', { itens })
-    for (const id of r.ids) await api.post(`/api/emissoes/${id}/enviar-para-aprovacao`).catch(() => null)
+    Object.assign(envio, { feito: 0, total: r.ids.length })
+    for (const id of r.ids) { await api.post(`/api/emissoes/${id}/enviar-para-aprovacao`).catch(() => null); envio.feito++ }
     avisar(`${r.criados} emissão(ões) criada(s) e enviadas para aprovação.`); router.push('/emissoes')
-  } catch (e) { falha(e) }
+  } catch (e) { falha(e) } finally { Object.assign(envio, { feito: 0, total: 0 }) }
 }
 const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Serviço não prestado' }, { v: '9', t: '9 — Outros' }]
 </script>
@@ -121,6 +149,7 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
       <template #acoes>
         <button v-if="pode.editar() && sel.size" class="ct-btn ct-btn--primary sm" @click="aprovarLote"><Icon nome="check" />Aprovar {{ sel.size }} selecionada(s)</button>
       </template>
+      <ProgressoEmissao v-if="acompanhando.length" :ids="acompanhando" @fechar="acompanhando = []" @problemas="verProblemas" @mudou="carregar" />
       <div class="sub-abas mb-4">
         <button v-for="g in GRUPOS" :key="g.id" class="sub-aba" :aria-selected="filtro.status === g.id" @click="filtro.status = g.id">{{ g.rotulo }}</button>
       </div>
@@ -186,7 +215,8 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
             <td class="n"><input v-model="lote[c.id].valor" class="ct-input num" style="min-height:38px;max-width:150px" inputmode="decimal" placeholder="0,00"></td></tr>
             <tr v-if="!tomadores.length"><td colspan="4" class="vazio">Nenhum tomador neste emissor.</td></tr></tbody>
         </table></div>
-        <div class="ct-actions"><button class="ct-btn ct-btn--primary" :disabled="!av.service_profile_id" @click="criarLote"><Icon nome="check" />Criar lote e enviar para aprovação</button></div>
+        <div class="ct-actions"><button class="ct-btn ct-btn--primary" :disabled="!av.service_profile_id || !!envio.total" @click="criarLote"><Icon nome="check" />{{ envio.total ? `Enviando ${envio.feito} de ${envio.total}…` : 'Criar lote e enviar para aprovação' }}</button></div>
+        <progress v-if="envio.total" class="w-full mt-2" :value="envio.feito" :max="envio.total" aria-label="Envio do lote para aprovação"></progress>
       </template>
       <Aviso>A simulação monta a DPS de pré-visualização (número 0, sem assinatura) e não grava nada. Após aprovada, o worker numera, assina, valida e transmite.</Aviso>
     </CtCard>
@@ -204,6 +234,19 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
       <span class="ct-chip">{{ det.origem }}</span><span v-if="det.atrasado" class="ct-chip st st-aviso">atrasada</span>
     </div>
     <div v-if="det.status_motivo" :class="['bloqueado', 'rejeitado', 'resultado_incerto'].includes(det.status) ? 'ct-alert' : 'ct-warn'" class="mb-3">{{ det.status_motivo }}</div>
+    <div v-if="repro?.correcoes.length" class="ct-warn mb-3"><b>Corrigido automaticamente no cadastro:</b>
+      <ul class="lista-pend"><li v-for="c in repro.correcoes" :key="c">{{ c }}</li></ul></div>
+    <div v-if="(repro?.pendencias || det.pendencias || []).length" class="ct-alert mb-3">
+      <b>O que falta corrigir antes de reprocessar:</b>
+      <ul class="lista-pend">
+        <li v-for="p in (repro?.pendencias || det.pendencias)" :key="p.mensagem">
+          {{ p.mensagem }}
+          <button v-if="ROTA_CADASTRO[p.onde]" class="ct-btn sm ml-2" @click="irCorrigir(p)">Corrigir em {{ p.onde_rotulo }}</button>
+          <span v-else class="ajuda"> ({{ p.onde_rotulo }})</span>
+        </li>
+      </ul>
+      <small>Depois de corrigir, volte aqui e clique em Reprocessar.</small>
+    </div>
     <div class="ct-kv" style="margin-top:0">
       <div><span>Valor</span><b>{{ brl(det.valor) }}</b></div>
       <div><span>Competência</span><b>{{ competenciaBR(det.competencia) }}</b></div>
