@@ -257,3 +257,20 @@ def test_danfse_oficial_buscado_no_adn_quando_nao_veio_na_autorizacao(client, db
     assert r.status_code == 200 and r.content.startswith(b"%PDF") and chamadas == [doc.chave_acesso] * 2
     r = client.get(f"/api/documentos/{doc.id}/danfse", headers=h)  # já guardado: não chama o ADN de novo
     assert r.status_code == 200 and len(chamadas) == 2
+
+
+def test_email_da_nota_so_sai_pelo_botao_e_sem_duplicar_na_fila(client, db, cenario):
+    """Michael (28/11/2026): o e-mail ao tomador só sai quando ele clicar em Enviar por e-mail."""
+    from app.services import emission
+    criar_usuario(db, cenario["tenant"].id)
+    h = login(client, tenant_id=cenario["tenant"].id)
+    corpo = {"issuer_id": str(cenario["issuer"].id), "customer_id": str(cenario["customer"].id),
+             "service_profile_id": str(cenario["service"].id), "valor": "250.00", "competencia": "2026-11-01"}
+    j = client.post("/api/emissoes/avulsa", headers=h, json=corpo).json()
+    client.post(f"/api/emissoes/{j['id']}/enviar-para-aprovacao", headers=h)
+    client.post(f"/api/emissoes/{j['id']}/aprovar", headers=h)
+    emission.processar_um(db)
+    assert client.get(f"/api/emissoes/{j['id']}", headers=h).json()["emails"] == []  # autorizou e não enviou
+    r = client.post(f"/api/emissoes/{j['id']}/enviar-email", headers=h)
+    assert r.status_code == 200 and r.json()["envio"] == 1
+    assert client.post(f"/api/emissoes/{j['id']}/enviar-email", headers=h).status_code == 409  # já na fila

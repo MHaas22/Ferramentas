@@ -22,6 +22,8 @@ from . import storage
 
 log = logging.getLogger("ctprice.email")
 
+SMTP_AUSENTE = "SMTP não configurado: preencha SMTP_HOST, SMTP_USER, SMTP_PASSWORD e SMTP_FROM no .env e reinicie a Central"
+
 
 class Transporte:
     def enviar(self, msg: EmailMessage) -> None:
@@ -43,6 +45,11 @@ class Transporte:
                 c.send_message(msg)
 
 
+def consulta_publica_url(chave: str | None) -> str:
+    """Consulta Pública da NFS-e com a chave preenchida: o mesmo endereço do QR Code do DANFSe (NT 008/2026)."""
+    return f"https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave={chave or ''}"
+
+
 def montar(doc: FiscalDocument, issuer: Issuer, destinatarios: str) -> EmailMessage:
     s = get_settings()
     simulado = doc.ambiente != "producao"
@@ -55,7 +62,8 @@ def montar(doc: FiscalDocument, issuer: Issuer, destinatarios: str) -> EmailMess
         f"Prezado(a) {doc.tomador_nome},", "",
         f"Segue a NFS-e emitida por {issuer.razao_social} referente à competência {doc.competencia:%m/%Y}.",
         f"Valor do serviço: R$ {doc.valor_servico:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."),
-        f"Chave de acesso: {doc.chave_acesso}", "",
+        f"Chave de acesso: {doc.chave_acesso}",
+        f"Consulte a autenticidade no portal nacional: {consulta_publica_url(doc.chave_acesso)}", "",
     ]
     if simulado:
         corpo.insert(0, "ATENÇÃO: documento de teste, SEM VALOR FISCAL.\n")
@@ -87,6 +95,17 @@ def processar_um(db: Session, transporte: Transporte | None = None, agora: dt.da
         ej.status, ej.ultimo_erro = "cancelado", f"Documento em '{doc.status}'"
         db.commit()
         return ej
+    if transporte is None and not get_settings().smtp_host:
+        # sem SMTP não é tentativa: o e-mail fica na fila e sai sozinho quando o SMTP for configurado
+        ej.ultimo_erro, ej.next_attempt_at = SMTP_AUSENTE, agora + dt.timedelta(minutes=10)
+        db.commit()
+        return ej
+    if doc.ambiente != "simulado" and not (doc.danfse_path and storage.exists(doc.danfse_path)):
+        from .emission import obter_danfse  # import local: emission não depende deste módulo
+        try:
+            obter_danfse(db, doc)
+        except Exception as e:  # noqa: BLE001 — sem PDF: o e-mail sai com o XML e o link da Consulta Pública
+            log.info("E-mail %s sem DANFSe anexo: %s", ej.id, type(e).__name__)
     ej.status, ej.lease_until = "enviando", agora + dt.timedelta(minutes=5)
     ej.tentativas += 1
     db.commit()

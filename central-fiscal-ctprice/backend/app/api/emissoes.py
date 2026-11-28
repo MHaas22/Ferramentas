@@ -138,21 +138,23 @@ def ac_reenviar(jid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx("admin")), db: Ses
     return _acao(db, ctx, jid, lambda j: reenviar_mesma_dps(db, j, ctx.role), "reenvio_manual")
 
 
-@router.post("/emissoes/{jid}/reenviar-email")
+@router.post("/emissoes/{jid}/enviar-email")
+@router.post("/emissoes/{jid}/reenviar-email")  # nome antigo, mantido para telas abertas
 def ac_email(jid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
+    """Envia a NFS-e autorizada por e-mail ao tomador (XML + DANFSe oficial). Só sai quando o usuário clica."""
     j = owned(db, EmissionJob, jid, ctx.tenant_id)
     doc = db.get(FiscalDocument, j.document_id) if j.document_id else None
     if not doc or doc.status != "autorizado":
         raise HTTPException(409, "E-mail só é enviado para documento autorizado")
-    ej = db.scalar(select(EmailJob).where(EmailJob.document_id == doc.id))
-    if ej and ej.status == "enviado":
-        raise HTTPException(409, "E-mail já enviado — evitando duplicidade")
-    if ej:
-        ej.status, ej.next_attempt_at, ej.tentativas = "pendente", utcnow(), 0
-    else:
-        enfileirar_email(db, doc, j.snapshot["customer"])
+    envios = list(db.scalars(select(EmailJob).where(EmailJob.document_id == doc.id)))
+    if any(e.status in ("pendente", "enviando") for e in envios):
+        raise HTTPException(409, "Já há um envio deste e-mail na fila")
+    if not enfileirar_email(db, doc, j.snapshot["customer"], envio=str(len(envios) + 1)):
+        raise HTTPException(422, "Tomador sem e-mail cadastrado: informe o e-mail no cadastro do tomador")
+    audit.registrar(db, "documento.email_solicitado", tenant_id=ctx.tenant_id, user_id=ctx.user.id,
+                    entidade="fiscal_document", entidade_id=doc.id, detalhes={"envio": len(envios) + 1})
     db.commit()
-    return {"ok": True}
+    return {"ok": True, "envio": len(envios) + 1}
 
 
 # ------------------------------------------------------------------ avulsa / lote / simulação
@@ -268,27 +270,19 @@ def cancelar_nfse(jid: uuid.UUID, body: CancelIn, ctx: Ctx = Depends(tenant_ctx(
 # ------------------------------------------------------------------ downloads (com autorização)
 def _obter_danfse(db: Session, doc: FiscalDocument) -> str:
     """Busca o DANFSe oficial no ADN sob demanda e guarda (nunca gera PDF próprio)."""
-    from ..services.emission import CertificadoInvalido, cliente_padrao, material_certificado
+    from ..services import emission
     if doc.status != "autorizado" or not doc.chave_acesso:
         raise HTTPException(409, "DANFSe só existe para NFS-e autorizada")
     if doc.ambiente == "simulado":
         raise HTTPException(404, "Ambiente simulado não tem DANFSe oficial")
-    issuer = db.get(Issuer, doc.issuer_id)
     try:
-        pdf = cliente_padrao(db, doc.ambiente, material_certificado(db, issuer, doc.ambiente)).baixar_danfse(doc.chave_acesso)
-    except CertificadoInvalido as e:
+        caminho = emission.obter_danfse(db, doc)
+    except emission.CertificadoInvalido as e:
         raise HTTPException(409, f"Certificado do emissor: {e}") from None
-    except Exception as e:
-        raise HTTPException(502, f"O ADN não entregou o DANFSe agora ({str(e)[:200]}). Tente de novo em alguns "
-                                 "minutos.") from None
-    if not pdf:
-        raise HTTPException(502, "O ADN não entregou o DANFSe agora. Tente de novo em alguns minutos.")
-    base = doc.xml_dps_path.rsplit("/", 1)[0]
-    doc.danfse_path = storage.write_new_version(f"{base}/{doc.chave_acesso}-danfse.pdf", pdf)
-    audit.registrar(db, "documento.danfse_obtido", tenant_id=doc.tenant_id, entidade="fiscal_document", entidade_id=doc.id)
+    except emission.DanfseIndisponivel as e:
+        raise HTTPException(502, f"O ADN não entregou o DANFSe agora ({e}). Tente de novo em alguns minutos.") from None
     db.commit()
-    return doc.danfse_path
-
+    return caminho
 
 
 @router.get("/documentos/{did}/{tipo}")
