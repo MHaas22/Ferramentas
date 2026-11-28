@@ -84,3 +84,7 @@ Lista completa com resultado em [EVIDENCIAS_TESTES.txt](EVIDENCIAS_TESTES.txt): 
 - Os portais gov.br/nfe.fazenda/dfe.ms não estavam acessíveis no desenvolvimento: leiautes, URLs e códigos estão marcados "a confirmar" em [REFERENCIAS_OFICIAIS.md](REFERENCIAS_OFICIAIS.md).
 - Arredondamento ROUND_HALF_UP por item e bases de PIS/COFINS conforme a regra cadastrada — conferir com o responsável fiscal.
 - Rate limit de login é por processo.
+
+## Escopo atual (28/11/2026)
+
+Somente NFS-e Nacional. NF-e, NFC-e, CT-e e MDF-e ficam desligados por `MODULOS_DFE_HABILITADOS=false` (código mantido). O que falta para emitir com validade jurídica está em [CHECKLIST_NFSE_VALIDADE_JURIDICA.md](CHECKLIST_NFSE_VALIDADE_JURIDICA.md).
