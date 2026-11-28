@@ -2,6 +2,7 @@
 import { onMounted, onBeforeUnmount, ref } from 'vue'
 import { api } from '../api'
 import CtCard from '../components/CtCard.vue'
+import CalendarioEmissoes from '../components/CalendarioEmissoes.vue'
 import Icon from '../components/Icon.vue'
 import { brl, competenciaBR, dataBR, dataHoraBR } from '../format'
 import { falha, moduloDfe } from '../store'
@@ -34,6 +35,8 @@ const n = (k: string) => d.value?.por_status?.[k] || 0
   </section>
 
   <section v-if="d" class="ct-grid">
+    <CalendarioEmissoes />
+
     <CtCard titulo="Faturamento NFS-e do mês" :sub="`Competência ${competenciaBR(d.competencia)} · valores dos documentos`" icone="dinheiro">
       <div class="ct-total"><span>Total autorizado</span><b>{{ brl(d.faturamento_mes.autorizado) }}</b></div>
       <div class="ct-kv">
