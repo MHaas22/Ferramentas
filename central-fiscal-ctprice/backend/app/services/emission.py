@@ -69,7 +69,16 @@ def _dict_service(s: ServiceProfile) -> dict:
         "nbs": s.nbs, "municipio_incidencia_ibge": s.municipio_incidencia_ibge, "trib_issqn": s.trib_issqn,
         "aliquota_iss": str(s.aliquota_iss) if s.aliquota_iss is not None else None, "iss_retido": s.iss_retido,
         "retencoes": s.retencoes, "deducoes": s.deducoes, "ibs_cbs": s.ibs_cbs,
+        # lista de cTribMun que o município de incidência administra sob o cTribNac (consulta ADN), ou None
+        "codigos_municipais": _codigos_municipais(s),
     }
+
+
+def _codigos_municipais(s: ServiceProfile) -> list[dict] | None:
+    from sqlalchemy.orm import object_session
+    from ..fiscal import amarracao
+    db = object_session(s)
+    return amarracao.codigos_municipais(db, s.municipio_incidencia_ibge, s.codigo_trib_nacional) if db else None
 
 
 def montar_snapshot(issuer: Issuer, customer: Customer, service: ServiceProfile, valor: Decimal,

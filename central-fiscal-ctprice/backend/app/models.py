@@ -522,3 +522,33 @@ class SimulatedSefinRecord(Base):
     xml_nfse: Mapped[str] = mapped_column(Text, nullable=False)
     cancelada: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class MunicipalTaxCode(Base):
+    """Código de tributação municipal (cTribMun) que o município administra sob um cTribNac.
+
+    Fonte: API oficial de Parâmetros Municipais do ADN (GET /parametrizacao/{cMun}/{NN.NN.NN.CCC}/{competencia}/aliquota),
+    consultada com o certificado do emissor. "000" = serviço sem desdobro municipal (não vai no cTribMun da DPS).
+    """
+    __tablename__ = "municipal_tax_codes"
+    __table_args__ = (UniqueConstraint("municipio_ibge", "codigo_trib_nacional", "codigo_trib_municipal",
+                                       name="uq_municipal_tax_code"),)
+    id: Mapped[uuid.UUID] = PK()
+    municipio_ibge: Mapped[str] = mapped_column(String(7), nullable=False)
+    codigo_trib_nacional: Mapped[str] = mapped_column(String(6), nullable=False)
+    codigo_trib_municipal: Mapped[str] = mapped_column(String(3), nullable=False)
+    aliquota: Mapped[Decimal | None] = mapped_column(Numeric(7, 4))
+    descricao: Mapped[str | None] = mapped_column(String(255))
+    consultado_em: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class MunicipalTaxQuery(Base):
+    """Registro de que a lista de cTribMun de (município, cTribNac) já foi consultada no ADN."""
+    __tablename__ = "municipal_tax_queries"
+    __table_args__ = (UniqueConstraint("municipio_ibge", "codigo_trib_nacional", name="uq_municipal_tax_query"),)
+    id: Mapped[uuid.UUID] = PK()
+    municipio_ibge: Mapped[str] = mapped_column(String(7), nullable=False)
+    codigo_trib_nacional: Mapped[str] = mapped_column(String(6), nullable=False)
+    ambiente: Mapped[str] = mapped_column(String(20), nullable=False)
+    competencia: Mapped[dt.date] = mapped_column(Date, nullable=False)
+    consultado_em: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

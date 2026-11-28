@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..deps import Ctx, tenant_ctx
-from ..fiscal import lista_servicos
+from ..fiscal import amarracao, lista_servicos
 from ..models import Issuer, ServiceProfile
 from ..services import audit
 from .common import owned
@@ -44,9 +44,17 @@ def sugestao(codigo: str, issuer_id: uuid.UUID | None = None, ctx: Ctx = Depends
     out = {"servico": s, "nbs_opcoes": nbs, "nbs": nbs[0]["codigo"] if len(nbs) == 1 else None,
            "local_incidencia_excecao": lista_servicos.local_incidencia_excecao(codigo),
            "municipio_incidencia_ibge": None, "codigo_trib_municipal": None, "codigo_trib_municipal_origem": None}
+    out["codigos_municipais"] = None
     if issuer_id:
         em = owned(db, Issuer, issuer_id, ctx.tenant_id)
         out["municipio_incidencia_ibge"] = em.municipio_ibge
+        mun = amarracao.codigos_municipais(db, em.municipio_ibge, codigo)
+        out["codigos_municipais"] = mun
+        if mun is not None:  # lista oficial consultada: ela manda
+            validos = [c["codigo"] for c in mun if c["codigo"] != amarracao.SEM_DESDOBRO]
+            out["codigo_trib_municipal"] = validos[0] if len(validos) == 1 else None
+            out["codigo_trib_municipal_origem"] = "ADN (Parâmetros Municipais)" if len(validos) == 1 else None
+            return out
         anterior = db.scalar(select(ServiceProfile).where(
             ServiceProfile.tenant_id == ctx.tenant_id, ServiceProfile.codigo_trib_nacional == codigo,
             ServiceProfile.codigo_trib_municipal.is_not(None),
@@ -107,3 +115,32 @@ def carregar_lista(body: CargaIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: 
     db.commit()
     return {"criados": criados, "reativados": reativados, "ja_existiam": len(existentes),
             "total_lista": lista_servicos.fonte()["servicos"]}
+
+
+@router.post("/servicos/{codigo}/municipais")
+def consultar_municipais(codigo: str, issuer_id: uuid.UUID, ctx: Ctx = Depends(tenant_ctx("fiscal")),
+                         db: Session = Depends(get_db)):
+    """Consulta no ADN (API oficial de Parâmetros Municipais, com o certificado do emissor) os códigos municipais
+    que o município do emissor administra sob o cTribNac, e grava a lista para amarrar cadastro e emissão."""
+    from ..services.emission import CertificadoInvalido, cliente_padrao, material_certificado
+    if not lista_servicos.servico(codigo):
+        raise HTTPException(404, "Código não consta na Lista de Serviços Nacional")
+    em = owned(db, Issuer, issuer_id, ctx.tenant_id)
+    try:
+        mat = material_certificado(db, em, em.ambiente)
+        lista = amarracao.consultar_no_adn(db, cliente_padrao(db, em.ambiente, mat), em.municipio_ibge, codigo,
+                                           em.ambiente)
+    except CertificadoInvalido as e:
+        raise HTTPException(409, f"Consulta ao ADN exige o certificado A1 do emissor: {e}")
+    except Exception as e:  # noqa: BLE001 — falha de rede/serviço: não grava nada
+        db.rollback()
+        raise HTTPException(502, f"Não foi possível consultar o ADN agora: {str(e)[:200]}")
+    audit.registrar(db, "lista_nacional.municipais_consultados", tenant_id=ctx.tenant_id, user_id=ctx.user.id,
+                    detalhes={"municipio": em.municipio_ibge, "cTribNac": codigo,
+                              "codigos": [c["codigo"] for c in lista], "ambiente": em.ambiente})
+    db.commit()
+    validos = [c["codigo"] for c in lista if c["codigo"] != amarracao.SEM_DESDOBRO]
+    return {"municipio_ibge": em.municipio_ibge, "codigo": codigo, "codigos_municipais": lista,
+            "sem_desdobro": any(c["codigo"] == amarracao.SEM_DESDOBRO for c in lista),
+            "sugerido": validos[0] if len(validos) == 1 else None,
+            "fonte": "ADN — Parâmetros Municipais (API oficial)", "ambiente": em.ambiente}

@@ -131,6 +131,21 @@ async function aplicarSugestao() {
     if (r.codigo_trib_municipal) form.codigo_trib_municipal = r.codigo_trib_municipal
   } catch { nac.sug = null }
 }
+// Códigos municipais oficiais: API de Parâmetros Municipais do ADN (usa o certificado do emissor)
+const adn = reactive({ rodando: false })
+async function consultarMunicipais() {
+  const cod = form.codigo_trib_nacional
+  if (!/^\d{6}$/.test(cod || '') || !form.issuer_id) return falha('Escolha o emissor e o código de tributação nacional primeiro')
+  adn.rodando = true
+  try {
+    const r = await api.post(`/api/lista-nacional/servicos/${cod}/municipais` + qs({ issuer_id: form.issuer_id }), {})
+    await aplicarSugestao()
+    if (r.sugerido) form.codigo_trib_municipal = r.sugerido
+    else if (r.sem_desdobro && !r.codigos_municipais.some((c: any) => c.codigo !== '000')) form.codigo_trib_municipal = ''
+    avisar(r.codigos_municipais.length ? `${r.codigos_municipais.length} código(s) municipal(is) consultado(s) no ADN.` : 'O município não administra este código no ADN.')
+  } catch (e) { falha(e) } finally { adn.rodando = false }
+}
+const municipaisValidos = () => (nac.sug?.codigos_municipais || []).filter((c: any) => c.codigo !== '000')
 async function conferirCodigo() {
   nac.atual = null
   if (!/^\d{6}$/.test(form.codigo_trib_nacional || '')) return
@@ -216,9 +231,16 @@ async function revisar(s: any) {
             <button type="button" class="ct-btn sm" @click="abrirNacional"><Icon nome="busca" />Buscar na lista nacional</button></div>
           <span v-if="nac.atual" class="ajuda"><b>{{ nac.atual.codigo }}</b> — {{ nac.atual.descricao }}</span>
           <span v-else-if="nac.atual === false" class="ajuda" style="color:var(--ct-bad)">Este código não consta na Lista de Serviços Nacional.</span></div>
-        <div class="ct-field"><label>Código municipal</label><input v-model="form.codigo_trib_municipal" class="ct-input" pattern="\d{1,3}" title="até 3 dígitos">
-          <span v-if="nac.sug?.codigo_trib_municipal_origem" class="ajuda">Mesmo código usado em "{{ nac.sug.codigo_trib_municipal_origem }}".</span>
-          <span v-else-if="nac.sug" class="ajuda">Opcional. Não há tabela nacional: só preencha se a prefeitura exigir um desdobro municipal.</span></div>
+        <div class="ct-field"><label>Código municipal</label>
+          <select v-if="municipaisValidos().length" v-model="form.codigo_trib_municipal" class="ct-select">
+            <option v-if="nac.sug.codigos_municipais.some((c: any) => c.codigo === '000')" value="">Sem desdobro municipal</option>
+            <option v-else value="">Escolha o código municipal…</option>
+            <option v-for="c in municipaisValidos()" :key="c.codigo" :value="c.codigo">{{ c.codigo }}{{ c.aliquota ? ` — ISS ${String(c.aliquota).replace('.', ',')}%` : '' }}</option></select>
+          <input v-else v-model="form.codigo_trib_municipal" class="ct-input" inputmode="numeric" maxlength="3" pattern="\d{3}" title="Exatamente 3 dígitos, como a prefeitura publica (ex.: 001)">
+          <span v-if="form.codigo_trib_municipal && !/^\d{3}$/.test(form.codigo_trib_municipal)" class="erro-campo">O código municipal precisa ter exatamente 3 dígitos. Confira o código publicado pela prefeitura.</span>
+          <span v-if="nac.sug?.codigos_municipais" class="ajuda">Lista oficial do município (ADN, Parâmetros Municipais).</span>
+          <span v-else-if="nac.sug?.codigo_trib_municipal_origem" class="ajuda">Mesmo código usado em "{{ nac.sug.codigo_trib_municipal_origem }}".</span>
+          <button v-if="/^\d{6}$/.test(form.codigo_trib_nacional || '')" type="button" class="ct-btn sm" :disabled="adn.rodando" @click="consultarMunicipais">{{ adn.rodando ? 'Consultando…' : 'Consultar códigos municipais no ADN' }}</button></div>
         <div class="ct-field" :class="{ 'span-2': (nac.sug?.nbs_opcoes?.length || 0) > 1 }"><label>NBS (9 dígitos)</label>
           <select v-if="(nac.sug?.nbs_opcoes?.length || 0) > 1" v-model="form.nbs" class="ct-select">
             <option value="">Escolha entre as {{ nac.sug.nbs_opcoes.length }} NBS ligadas a este serviço…</option>

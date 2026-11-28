@@ -160,8 +160,14 @@ def montar_dps(snapshot: dict, *, ambiente: str, serie: str, numero: int, dh_emi
     cs = _sub(serv, "cServ")
     _sub(cs, "cTribNac", sv["codigo_trib_nacional"])
     _opt(cs, "cTribMun", sv.get("codigo_trib_municipal"))
-    _opt(cs, "cNBS", sv.get("nbs"))
-    _sub(cs, "xDescServ", snapshot["descricao"][:2000])
+    # Ordem difere entre os pacotes: produção (20260209) = cTribNac, cTribMun, xDescServ, cNBS;
+    # produção restrita (NT 009) = cTribNac, cTribMun, cNBS, cIntContrib, xDescServ.
+    if lt == "v101":
+        _sub(cs, "xDescServ", snapshot["descricao"][:2000])
+        _opt(cs, "cNBS", sv.get("nbs"))
+    else:
+        _opt(cs, "cNBS", sv.get("nbs"))
+        _sub(cs, "xDescServ", snapshot["descricao"][:2000])
 
     val = _sub(inf, "valores")
     vsp = _sub(val, "vServPrest")
@@ -247,6 +253,14 @@ def validar_snapshot(sn: dict, *, leiaute_dps: str = "nt009") -> list[str]:
             e.append("Tomador no exterior sem NIF")
     elif not to.get("documento"):
         e.append("Tomador sem CPF/CNPJ")
+    ctm = sv.get("codigo_trib_municipal")
+    if ctm not in (None, "") and not (str(ctm).isdigit() and len(str(ctm)) == 3):
+        e.append(f"Código de tributação municipal (cTribMun) '{ctm}' deve ter exatamente 3 dígitos — corrija no "
+                 "perfil de serviço ou deixe em branco se a prefeitura não exigir")
+    elif sv.get("codigo_trib_nacional"):
+        from ..fiscal import amarracao  # cTribNac é a base: NBS e cTribMun têm de bater com ele
+        e += amarracao.verificar(sv.get("codigo_trib_nacional"), ctm or None, sv.get("nbs") or None,
+                                 sv.get("codigos_municipais"))
     cod = sv.get("codigo_trib_nacional") or ""
     if not (cod.isdigit() and len(cod) == 6):
         e.append("Código de tributação nacional (cTribNac) deve ter 6 dígitos — preencha no perfil de serviço")
