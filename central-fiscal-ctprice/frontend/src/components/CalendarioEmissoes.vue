@@ -80,7 +80,7 @@ function clicar(d: DiaCalendario | null) { if (d && (d.qtd || d.descartadas)) se
     </div>
 
     <div v-if="diaSel" class="mt-4">
-      <p v-if="diaSel.descartadas" class="ct-warn mb-2" style="font-weight:600">{{ diaSel.descartadas }} nota(s) deste dia foram descartadas e não serão emitidas. Para emitir, abra a nota em NFS-e › Emissões e use Reprogramar.</p>
+      <p v-if="diaSel.descartadas" class="ct-warn mb-2" style="font-weight:600">{{ diaSel.descartadas }} nota(s) deste dia foram descartadas e não serão emitidas. Para emitir, use Reprogramar em NFS-e › Prévia do mês (ou na nota, em Fila de emissão › Canceladas).</p>
       <b>{{ diaSel.iso.slice(8, 10) }}/{{ diaSel.iso.slice(5, 7) }}: {{ diaSel.qtd }} {{ diaSel.qtd === 1 ? 'nota' : 'notas' }} · {{ brl(diaSel.valor) }}</b>
       <div class="ct-table-wrap mt-2">
         <table class="ct-table">

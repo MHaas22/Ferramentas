@@ -57,6 +57,13 @@ def _validar_refs(db: Session, ctx: Ctx, body: RuleIn):
         raise HTTPException(422, "Data fim anterior ao início")
 
 
+def _regra(db: Session, rid: uuid.UUID, ctx: Ctx) -> RecurrenceRule:
+    r = owned(db, RecurrenceRule, rid, ctx.tenant_id)
+    if r.excluida_em:
+        raise HTTPException(404, "Programação excluída")
+    return r
+
+
 def _out(db: Session, r: RecurrenceRule) -> dict:
     d = to_dict(r)
     d["tomador"] = r.customer.razao_social if r.customer else None
@@ -71,7 +78,7 @@ def _out(db: Session, r: RecurrenceRule) -> dict:
 @router.get("")
 def listar(issuer_id: uuid.UUID | None = None, customer_id: uuid.UUID | None = None, status: str | None = None,
            ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
-    st = select(RecurrenceRule).where(RecurrenceRule.tenant_id == ctx.tenant_id)
+    st = select(RecurrenceRule).where(RecurrenceRule.tenant_id == ctx.tenant_id, RecurrenceRule.excluida_em.is_(None))
     if issuer_id:
         st = st.where(RecurrenceRule.issuer_id == issuer_id)
     if customer_id:
@@ -99,7 +106,7 @@ def criar(body: RuleIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = 
 
 @router.put("/{rid}")
 def editar(rid: uuid.UUID, body: RuleIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
-    r = owned(db, RecurrenceRule, rid, ctx.tenant_id)
+    r = _regra(db, rid, ctx)
     if body.issuer_id != r.issuer_id:
         raise HTTPException(400, "Não é possível trocar o emissor de uma programação")
     _validar_refs(db, ctx, body)
@@ -112,13 +119,40 @@ def editar(rid: uuid.UUID, body: RuleIn, ctx: Ctx = Depends(tenant_ctx("fiscal")
     return _out(db, r)
 
 
+EM_ANDAMENTO = ("aguardando_aprovacao", "rascunho", "pendente", "transmitindo", "resultado_incerto", "bloqueado")
+
+
+@router.delete("/{rid}")
+def excluir(rid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
+    """Exclui a programação. Sem nenhuma nota gerada, apaga de vez; com notas, encerra e esconde (histórico mantido)."""
+    r = _regra(db, rid, ctx)
+    jobs = db.scalars(select(EmissionJob).where(EmissionJob.tenant_id == ctx.tenant_id, EmissionJob.rule_id == r.id)).all()
+    andamento = [j for j in jobs if j.status in EM_ANDAMENTO]
+    if andamento:
+        raise HTTPException(409, f"Há {len(andamento)} nota(s) desta programação em andamento (aprovação, fila ou com problema). "
+                                 "Aprove, descarte ou resolva essas notas em Emissões e depois exclua.")
+    detalhes = {"external_id": r.external_id, "tomador": r.customer.razao_social if r.customer else None,
+                "notas": len(jobs)}
+    if not jobs:
+        db.delete(r)  # reajustes e exceções saem junto (ON DELETE CASCADE)
+        modo = "apagada"
+    else:
+        r.status, r.excluida_em = "encerrada", utcnow()
+        r.external_id = f"{r.external_id[:40]}~excluida-{str(r.id)[:8]}"  # libera o id externo para nova programação
+        modo = "encerrada_oculta"
+    audit.registrar(db, "recorrencia.excluida", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="rule",
+                    entidade_id=rid, detalhes={**detalhes, "modo": modo})
+    db.commit()
+    return {"ok": True, "modo": modo}
+
+
 class StatusIn(BaseModel):
     status: str = Field(pattern="^(ativa|pausada|encerrada)$")
 
 
 @router.post("/{rid}/status")
 def mudar_status(rid: uuid.UUID, body: StatusIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
-    r = owned(db, RecurrenceRule, rid, ctx.tenant_id)
+    r = _regra(db, rid, ctx)
     r.status = body.status
     audit.registrar(db, "recorrencia.status", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="rule",
                     entidade_id=r.id, detalhes={"status": body.status})
@@ -134,7 +168,7 @@ class AjusteIn(BaseModel):
 
 @router.post("/{rid}/reajustes")
 def reajustar(rid: uuid.UUID, body: AjusteIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
-    r = owned(db, RecurrenceRule, rid, ctx.tenant_id)
+    r = _regra(db, rid, ctx)
     a = RecurrenceAdjustment(tenant_id=ctx.tenant_id, rule_id=r.id, vigente_desde=body.vigente_desde.replace(day=1),
                              valor=body.valor, motivo=body.motivo, created_by=ctx.user.id)
     db.add(a)
@@ -160,7 +194,7 @@ class OverrideIn(BaseModel):
 
 @router.get("/{rid}/excecoes")
 def listar_excecoes(rid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
-    r = owned(db, RecurrenceRule, rid, ctx.tenant_id)
+    r = _regra(db, rid, ctx)
     return [to_dict(o) for o in db.scalars(select(RecurrenceOverride).where(RecurrenceOverride.rule_id == r.id)
                                            .order_by(RecurrenceOverride.competencia))]
 
@@ -168,7 +202,7 @@ def listar_excecoes(rid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx()), db: Sessio
 @router.put("/{rid}/excecoes")
 def salvar_excecao(rid: uuid.UUID, body: OverrideIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
     """Edição de UMA competência sem alterar o contrato."""
-    r = owned(db, RecurrenceRule, rid, ctx.tenant_id)
+    r = _regra(db, rid, ctx)
     comp = body.competencia.replace(day=1)
     if db.scalar(select(EmissionJob.id).where(EmissionJob.rule_id == r.id, EmissionJob.competencia == comp,
                                               EmissionJob.status.notin_(("cancelado",)))):
@@ -200,7 +234,7 @@ class ProdIn(BaseModel):
 
 @router.post("/{rid}/producao")
 def autorizar_producao(rid: uuid.UUID, body: ProdIn, ctx: Ctx = Depends(tenant_ctx("admin")), db: Session = Depends(get_db)):
-    r = owned(db, RecurrenceRule, rid, ctx.tenant_id)
+    r = _regra(db, rid, ctx)
     r.producao_autorizada = body.autorizar
     r.producao_autorizada_por = ctx.user.id if body.autorizar else None
     r.producao_autorizada_em = utcnow() if body.autorizar else None
@@ -218,7 +252,7 @@ class ManualIn(BaseModel):
 @router.post("/{rid}/gerar")
 def gerar_manual(rid: uuid.UUID, body: ManualIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
     """Gera job de um mês específico (ex.: competência passada). Sempre aguarda aprovação."""
-    r = owned(db, RecurrenceRule, rid, ctx.tenant_id)
+    r = _regra(db, rid, ctx)
     try:
         job = gerar_competencia_manual(db, r, body.ano, body.mes, ctx.user.id)
     except AcaoInvalida as e:

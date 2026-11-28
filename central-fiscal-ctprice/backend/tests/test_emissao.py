@@ -631,3 +631,41 @@ def test_api_reprogramar_e_previa(client, db, cenario):
     p = client.get("/api/recorrencias/previa/mensal?ano=2027&mes=3", headers=h).json()
     assert p["itens"][0]["descartada"] is False and p["itens"][0]["job_status"] is None
     assert client.post(f"/api/emissoes/{j.id}/reprogramar", headers=h).status_code == 409
+
+
+def test_excluir_programacao(client, db, cenario):
+    """Michael (28/11/2026): opção de excluir a programação."""
+    from app.models import RecurrenceRule
+    from .conftest import criar_usuario, login
+    criar_usuario(db, cenario["tenant"].id)
+    h = login(client, tenant_id=cenario["tenant"].id)
+    rid = cenario["rule"].id
+    emission.agendar(db, AGORA)
+    j = _jobs(db)[0]
+    # com nota em andamento não exclui (evita sumir com algo na fila)
+    j.status = "aguardando_aprovacao"
+    db.commit()
+    r = client.delete(f"/api/recorrencias/{rid}", headers=h)
+    assert r.status_code == 409 and "em andamento" in r.json()["detail"]
+    client.post(f"/api/emissoes/{j.id}/descartar", headers=h)
+    r = client.delete(f"/api/recorrencias/{rid}", headers=h)
+    assert r.status_code == 200 and r.json()["modo"] == "encerrada_oculta"
+    db.expire_all()
+    regra = db.get(RecurrenceRule, rid)
+    assert regra.status == "encerrada" and regra.excluida_em and "~excluida-" in regra.external_id
+    assert all(x["id"] != str(rid) for x in client.get("/api/recorrencias", headers=h).json())
+    assert client.post(f"/api/recorrencias/{rid}/status", json={"status": "ativa"}, headers=h).status_code == 404
+    assert emission.agendar(db, AGORA + dt.timedelta(days=31)) == []
+    assert db.get(EmissionJob, j.id) is not None  # histórico mantido
+
+
+def test_excluir_programacao_sem_notas_apaga(client, db, cenario):
+    from app.models import RecurrenceRule
+    from .conftest import criar_usuario, login
+    criar_usuario(db, cenario["tenant"].id)
+    h = login(client, tenant_id=cenario["tenant"].id)
+    rid = cenario["rule"].id
+    r = client.delete(f"/api/recorrencias/{rid}", headers=h)
+    assert r.status_code == 200 and r.json()["modo"] == "apagada"
+    db.expire_all()
+    assert db.get(RecurrenceRule, rid) is None

@@ -60,6 +60,27 @@ async function alternar(r: any) {
   try { await api.post(`/api/recorrencias/${r.id}/status`, { status: r.status === 'ativa' ? 'pausada' : 'ativa' }); carregar() } catch (e) { falha(e) }
 }
 
+async function reprogramar(it: any) {
+  try {
+    await api.post(`/api/emissoes/${it.job_id}/reprogramar`)
+    avisar('Competência reprogramada: a nota será gerada de novo pela programação em até 1 minuto.')
+    carregarPrevia()
+  } catch (e) { falha(e) }
+}
+
+// Excluir: dois cliques (o primeiro pede confirmação na própria linha).
+const excluindo = ref('')
+async function excluir(r: any) {
+  if (excluindo.value !== r.id) { excluindo.value = r.id; return }
+  excluindo.value = ''
+  try {
+    const x = await api.del(`/api/recorrencias/${r.id}`)
+    avisar(x.modo === 'apagada' ? 'Programação excluída.'
+      : 'Programação excluída. As notas que ela já gerou continuam em Emissões e nos relatórios.')
+    carregar()
+  } catch (e) { falha(e) }
+}
+
 // ------------------------------------------------------------ reajuste / exceção / produção / manual
 const reaj = reactive<any>({ regra: null, vigente_desde: '', valor: '', motivo: '' })
 async function salvarReajuste() {
@@ -147,6 +168,11 @@ const POL: Record<string, string> = { emitir: 'Emite mesmo sem expediente', ante
                 <button class="icone-btn ml-1" title="Exceção de uma competência" @click="abrirExcecoes(r)"><Icon nome="calendario" /></button>
                 <button class="icone-btn ml-1" title="Gerar competência específica" @click="Object.assign(man, { regra: r, mes: '' })"><Icon nome="emissao" /></button>
                 <button v-if="pode.admin()" class="icone-btn ml-1" title="Autorização de produção" @click="producao(r)"><Icon nome="cadeado" /></button>
+                <button v-if="excluindo !== r.id" class="icone-btn ml-1" title="Excluir programação" @click="excluir(r)"><Icon nome="x" /></button>
+                <span v-else class="ml-1" style="white-space:nowrap">
+                  <button class="ct-btn sm perigo" @click="excluir(r)">Confirmar exclusão</button>
+                  <button class="ct-btn sm ml-1" @click="excluindo = ''">Não</button>
+                </span>
               </td><td v-else></td>
             </tr>
             <tr v-if="!regras.length"><td colspan="10" class="vazio">Nenhuma programação.</td></tr>
@@ -174,7 +200,8 @@ const POL: Record<string, string> = { emitir: 'Emite mesmo sem expediente', ante
                 <td>{{ it.emissor }}</td><td>{{ competenciaBR(it.competencia) }}</td><td class="n">{{ brl(it.valor) }}</td>
                 <td>{{ it.modo === 'automatico' ? 'Automática' : 'Aprovação' }}</td>
                 <td><StatusChip v-if="it.job_status" :status="it.job_status" /><span v-else style="color:var(--ct-muted)">programada</span>
-                  <div v-if="it.descartada" class="text-xs" style="color:var(--ct-bad)">Descartada: não será emitida. Para emitir, use Reprogramar na nota em Emissões.</div></td>
+                  <div v-if="it.descartada" class="text-xs" style="color:var(--ct-bad)">Descartada: não será emitida.
+                    <button v-if="pode.editar()" class="ct-btn sm ml-1" @click="reprogramar(it)">Reprogramar</button></div></td>
               </tr>
               <tr v-if="!previa.itens.length"><td colspan="8" class="vazio">Nenhuma emissão neste mês.</td></tr>
             </tbody>
