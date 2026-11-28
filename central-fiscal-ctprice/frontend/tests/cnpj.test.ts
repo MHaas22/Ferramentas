@@ -30,3 +30,25 @@ describe('cartão CNPJ', () => {
     expect(form.op_simples_nacional).toBe('3')
   })
 })
+
+describe('tomador e validação', () => {
+  it('no tomador não sugere opSimpNac nem copia campos de emissor', async () => {
+    const { CAMPOS_TOMADOR } = await import('../src/cnpj')
+    const form: any = { documento: '33000167000101' }
+    aplicarCartaoCnpj(form, cartao, CAMPOS_TOMADOR, false)
+    expect(form.razao_social).toBe('PETROLEO BRASILEIRO S A PETROBRAS')
+    expect(form.municipio_ibge).toBe('3304557')
+    expect(form.op_simples_nacional).toBeUndefined()
+    expect(form.cnae).toBeUndefined()
+  })
+
+  it('mensagem de campo inválido cita o rótulo', async () => {
+    const { mensagemCampoInvalido } = await import('../src/cnpj')
+    document.body.innerHTML = '<div class="ct-field"><label>Município (IBGE)</label><input pattern="\\d{7}" title="7 dígitos"></div>'
+    const el = document.querySelector('input')!
+    el.value = '123'
+    expect(mensagemCampoInvalido(el)).toBe('Município (IBGE): 7 dígitos')
+    el.required = true; el.value = ''
+    expect(mensagemCampoInvalido(el)).toBe('Município (IBGE): obrigatório')
+  })
+})

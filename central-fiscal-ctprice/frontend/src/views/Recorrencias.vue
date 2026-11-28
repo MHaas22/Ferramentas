@@ -193,7 +193,8 @@ const POL: Record<string, string> = { emitir: 'Emite mesmo sem expediente', ante
         <div class="ct-field"><label>Tomador</label><select v-model="form.customer_id" class="ct-select" required><option value="">Selecione…</option>
           <option v-for="t in tomadores" :key="t.id" :value="t.id">{{ t.razao_social }}</option></select></div>
         <div class="ct-field"><label>Serviço</label><select v-model="form.service_profile_id" class="ct-select" required><option value="">Selecione…</option>
-          <option v-for="s in servicos" :key="s.id" :value="s.id">{{ s.nome }}</option></select></div>
+          <option v-for="s in servicos" :key="s.id" :value="s.id">{{ s.nome }}{{ s.codigo_trib_nacional ? ` (${s.codigo_trib_nacional})` : '' }}</option></select>
+          <span v-if="!servicos.length" class="ajuda" style="color:var(--ct-warn)">Nenhum serviço cadastrado para este emissor. <router-link to="/cadastros/servicos">Cadastre em Cadastros › Serviços</router-link>, escolhendo o código na lista nacional.</span></div>
         <div class="ct-field"><label>Valor mensal (R$)</label><input v-model="form.valor" class="ct-input num" inputmode="decimal" placeholder="0,00" required :disabled="!!form.id">
           <span v-if="form.id" class="ajuda">Para mudar o valor, use Reajuste (versionado).</span></div>
         <div class="ct-field"><label>Dia de emissão (1–31)</label><input v-model.number="form.dia" class="ct-input" type="number" min="1" max="31" required></div>

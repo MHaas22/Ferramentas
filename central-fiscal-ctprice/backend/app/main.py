@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
-from .api import auth, cadastros, cnpj, dfe, emissoes, fiscal, importacao, recorrencias, relatorios
+from .api import auth, cadastros, catalogo_nacional, cnpj, dfe, emissoes, fiscal, importacao, recorrencias, relatorios
 from .config import get_settings
 from .db import get_engine
 
@@ -43,7 +43,7 @@ async def seguranca(request: Request, call_next):
 
 
 for r in (auth.router, cadastros.router, recorrencias.router, emissoes.router, importacao.router, relatorios.router,
-          fiscal.router, dfe.router, cnpj.router):
+          fiscal.router, dfe.router, cnpj.router, catalogo_nacional.router):
     app.include_router(r)
 
 

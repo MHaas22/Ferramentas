@@ -8,6 +8,7 @@ import Icon from '../../components/Icon.vue'
 import { useEmissores } from '../../comum'
 import { dataHoraBR } from '../../format'
 import { avisar, falha, pode } from '../../store'
+import { avisarInvalido } from '../../validacao'
 
 const { emissores } = useEmissores()
 const filtro = ref('')
@@ -31,6 +32,28 @@ function editar(s?: any) {
   if (form.aliquota_iss) form.aliquota_iss = String(form.aliquota_iss).replace('.', ',')
   aberto.value = true
 }
+// Lista de Serviços Nacional (Anexo B oficial da NFS-e): busca por código ou descrição
+const nac = reactive({ q: '', itens: [] as any[], fonte: '', aberta: false, atual: null as any })
+let tq: number | undefined
+watch(() => nac.q, () => { clearTimeout(tq); tq = window.setTimeout(buscarNacional, 200) })
+async function buscarNacional() {
+  try { const r = await api.get('/api/lista-nacional/servicos' + qs({ q: nac.q, limite: 400 })); nac.itens = r.itens; nac.fonte = r.fonte }
+  catch (e) { falha(e) }
+}
+function escolherNacional(s: any) {
+  form.codigo_trib_nacional = s.codigo
+  if (!form.nome) form.nome = (s.descricao as string).replace(/\.$/, '').slice(0, 120)
+  if (!form.descricao) form.descricao = s.descricao
+  nac.atual = s; nac.aberta = false
+}
+async function conferirCodigo() {
+  nac.atual = null
+  if (!/^\d{6}$/.test(form.codigo_trib_nacional || '')) return
+  try { nac.atual = (await api.get('/api/lista-nacional/servicos' + qs({ q: form.codigo_trib_nacional, limite: 1 }))).itens[0] || false }
+  catch { nac.atual = null }
+}
+watch(() => form.codigo_trib_nacional, conferirCodigo)
+function abrirNacional() { nac.aberta = true; if (!nac.itens.length) buscarNacional() }
 async function salvar() {
   const body: any = { ...form }
   for (const k of ['codigo_trib_nacional', 'codigo_trib_municipal', 'nbs', 'municipio_incidencia_ibge', 'vigencia_inicio', 'vigencia_fim'])
@@ -73,7 +96,7 @@ async function revisar(s: any) {
                 <button v-if="!s.revisado_em" class="icone-btn ml-1" title="Marcar como revisado" @click="revisar(s)"><Icon nome="check" /></button>
               </td><td v-else></td>
             </tr>
-            <tr v-if="!lista.length"><td colspan="9" class="vazio">Nenhum serviço cadastrado.</td></tr>
+            <tr v-if="!lista.length"><td colspan="9" class="vazio">Nenhum serviço cadastrado. Clique em <b>Novo serviço</b> e use <b>Buscar na lista nacional</b> para escolher o código oficial.</td></tr>
           </tbody>
         </table>
       </div>
@@ -82,15 +105,19 @@ async function revisar(s: any) {
   </section>
 
   <Modal v-if="aberto" :titulo="form.id ? `Editar serviço (v${form.versao})` : 'Novo serviço'" largo @fechar="aberto = false">
-    <form @submit.prevent="salvar">
+    <form @submit.prevent="salvar" @invalid.capture="avisarInvalido">
       <div class="ct-fields">
         <div class="ct-field"><label>Emissor</label><select v-model="form.issuer_id" class="ct-select" required :disabled="!!form.id">
           <option v-for="e in emissores" :key="e.id" :value="e.id">{{ e.razao_social }}</option></select></div>
         <div class="ct-field"><label>Nome interno</label><input v-model="form.nome" class="ct-input" required></div>
         <div class="ct-field span-2"><label>Descrição do serviço (xDescServ)</label><textarea v-model="form.descricao" class="ct-input" rows="3" required maxlength="2000"></textarea></div>
-        <div class="ct-field"><label>Código de tributação nacional (6 dígitos)</label><input v-model="form.codigo_trib_nacional" class="ct-input" pattern="\d{6}"></div>
-        <div class="ct-field"><label>Código municipal</label><input v-model="form.codigo_trib_municipal" class="ct-input" pattern="\d{1,3}"></div>
-        <div class="ct-field"><label>NBS (9 dígitos)</label><input v-model="form.nbs" class="ct-input" pattern="\d{9}"></div>
+        <div class="ct-field span-2"><label>Código de tributação nacional (cTribNac)</label>
+          <div class="flex gap-2"><input v-model="form.codigo_trib_nacional" class="ct-input" pattern="\d{6}" title="6 dígitos da Lista de Serviços Nacional" style="max-width:140px" placeholder="000000">
+            <button type="button" class="ct-btn sm" @click="abrirNacional"><Icon nome="busca" />Buscar na lista nacional</button></div>
+          <span v-if="nac.atual" class="ajuda"><b>{{ nac.atual.codigo }}</b> — {{ nac.atual.descricao }}</span>
+          <span v-else-if="nac.atual === false" class="ajuda" style="color:var(--ct-bad)">Este código não consta na Lista de Serviços Nacional.</span></div>
+        <div class="ct-field"><label>Código municipal</label><input v-model="form.codigo_trib_municipal" class="ct-input" pattern="\d{1,3}" title="até 3 dígitos"></div>
+        <div class="ct-field"><label>NBS (9 dígitos)</label><input v-model="form.nbs" class="ct-input" pattern="\d{9}" title="9 dígitos, sem pontos"></div>
         <div class="ct-field"><label>Município de incidência (IBGE)</label><input v-model="form.municipio_incidencia_ibge" class="ct-input" pattern="\d{7}" placeholder="padrão: do emissor"></div>
         <div class="ct-field"><label>Tributação ISSQN (tribISSQN)</label><select v-model="form.trib_issqn" class="ct-select">
           <option value="1">1 — Operação tributável</option><option value="2">2 — Imunidade</option><option value="3">3 — Exportação</option><option value="4">4 — Não incidência</option></select></div>
@@ -105,5 +132,20 @@ async function revisar(s: any) {
       </div>
       <div class="ct-actions"><button class="ct-btn ct-btn--primary">Salvar</button><button type="button" class="ct-btn" @click="aberto = false">Cancelar</button></div>
     </form>
+  </Modal>
+
+  <Modal v-if="nac.aberta" titulo="Lista de Serviços Nacional (NFS-e)" largo @fechar="nac.aberta = false">
+    <div class="ct-search mb-3"><input v-model="nac.q" class="ct-input" placeholder="Código (ex.: 17.19) ou palavras da descrição (ex.: contabilidade)" autofocus><Icon nome="busca" /></div>
+    <div class="ct-table-wrap" style="max-height:60vh;overflow:auto"><table class="ct-table">
+      <thead><tr><th>Código</th><th>Serviço</th><th></th></tr></thead>
+      <tbody>
+        <tr v-for="s in nac.itens" :key="s.codigo">
+          <td class="mono">{{ s.codigo }}</td>
+          <td>{{ s.descricao }}<br><small style="color:var(--ct-muted)">{{ s.item }}</small></td>
+          <td class="acoes"><button type="button" class="ct-btn sm" @click="escolherNacional(s)">Usar</button></td>
+        </tr>
+        <tr v-if="!nac.itens.length"><td colspan="3" class="vazio">Nenhum serviço encontrado.</td></tr>
+      </tbody></table></div>
+    <p class="text-sm mt-3" style="color:var(--ct-muted)">Fonte: {{ nac.fonte }}. A alíquota e o código municipal continuam definidos pelo município.</p>
   </Modal>
 </template>

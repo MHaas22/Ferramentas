@@ -212,3 +212,48 @@ def consultar(cnpj: str, timeout: float = 10.0, http_get: Callable | None = None
 def limpar_cache() -> None:
     with _lock:
         _cache.clear()
+
+
+# ------------------------------------------------------------------ CEP (ViaCEP traz o código IBGE)
+URL_VIACEP = "https://viacep.com.br/ws/{cep}/json/"
+
+
+def normalizar_viacep(d: dict) -> dict:
+    return {
+        "cep": _cep(d.get("cep")),
+        "logradouro": _txt(d.get("logradouro")),
+        "complemento": _txt(d.get("complemento")),
+        "bairro": _txt(d.get("bairro")),
+        "municipio_ibge": _ibge(d.get("ibge")),
+        "municipio_nome": (_txt(d.get("localidade")) or "").upper() or None,
+        "uf": (_txt(d.get("uf")) or "").upper() or None,
+        "fonte": "ViaCEP",
+    }
+
+
+def consultar_cep(cep: str, timeout: float = 10.0, http_get: Callable | None = None) -> dict:
+    http_get = http_get or _http_get
+    chave = "cep:" + cep
+    agora = time.monotonic()
+    with _lock:
+        hit = _cache.get(chave)
+        if hit and agora - hit[0] < _CACHE_TTL_S:
+            return dict(hit[1])
+    try:
+        r = http_get(URL_VIACEP.format(cep=cep), timeout)
+    except Exception:
+        raise ConsultaIndisponivel(cep) from None
+    if r.status_code == 400:
+        raise CnpjNaoEncontrado(cep)
+    if r.status_code != 200:
+        raise ConsultaIndisponivel(cep)
+    try:
+        d = r.json()
+    except Exception:
+        raise ConsultaIndisponivel(cep) from None
+    if d.get("erro"):
+        raise CnpjNaoEncontrado(cep)
+    dados = normalizar_viacep(d)
+    with _lock:
+        _cache[chave] = (agora, dados)
+    return dict(dados)

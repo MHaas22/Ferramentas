@@ -16,6 +16,7 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..fiscal import lista_servicos
 from ..models import Customer, Issuer, RecurrenceAdjustment, RecurrenceRule, ServiceProfile, utcnow
 from ..security import limpar_documento, tipo_documento
 from .scheduling import valor_vigente
@@ -220,6 +221,8 @@ def validar(db: Session, tenant_id, headers: list[str], rows: list[list], mapeam
         ctn = re.sub(r"\D", "", r.get("codigo_tributacao_nacional") or "")
         if ctn and len(ctn) != 6:
             erros.append("codigo_tributacao_nacional: deve ter 6 dígitos")
+        elif ctn and not lista_servicos.servico(ctn):
+            erros.append(f"codigo_tributacao_nacional: {ctn} não consta na Lista de Serviços Nacional")
         if not ctn:
             avisos.append("codigo_tributacao_nacional vazio — a emissão ficará bloqueada até o preenchimento")
         out.update(codigo_trib_nacional=ctn or None,
