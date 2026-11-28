@@ -298,6 +298,14 @@ def listar_servicos(issuer_id: uuid.UUID | None = None, ctx: Ctx = Depends(tenan
 def _amarracao(db: Session, body: "ServiceIn", em: Issuer) -> None:
     """cTribNac é a base: NBS e código municipal precisam bater com ele (recusa em vez de corrigir)."""
     from ..fiscal import amarracao
+    if em.op_simples_nacional == "2":  # MEI não informa código municipal (rejeição E0313)
+        if body.codigo_trib_municipal:
+            raise HTTPException(422, "Emissor MEI não informa código de tributação municipal (a SEFIN rejeita com "
+                                     "E0313): deixe o campo em branco")
+        erros = amarracao.verificar(body.codigo_trib_nacional, None, body.nbs, None)
+        if erros:
+            raise HTTPException(422, "; ".join(erros))
+        return
     mun = body.municipio_incidencia_ibge or em.municipio_ibge
     erros = amarracao.verificar(body.codigo_trib_nacional, body.codigo_trib_municipal, body.nbs,
                                 amarracao.codigos_municipais(db, mun, body.codigo_trib_nacional))

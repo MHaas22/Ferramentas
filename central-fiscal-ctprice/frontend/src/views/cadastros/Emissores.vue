@@ -176,11 +176,12 @@ async function producao(autorizar: boolean) {
           <select v-model="form.op_simples_nacional" class="ct-select" required>
             <option value="">Selecione…</option><option value="1">1 — Não optante</option>
             <option value="2">2 — Optante MEI</option><option value="3">3 — Optante ME/EPP</option></select></div>
-        <div class="ct-field"><label>Regime de apuração SN (regApTribSN)</label>
+        <div v-if="form.op_simples_nacional === '3'" class="ct-field"><label>Regime de apuração SN (regApTribSN)</label>
           <select v-model="form.reg_ap_trib_sn" class="ct-select"><option value="">Não se aplica</option>
             <option value="1">1 — Federais e ISSQN pelo Simples</option><option value="2">2 — Federais pelo Simples, ISSQN por fora</option>
             <option value="3">3 — Federais e ISSQN por fora do Simples</option></select>
-          <span class="ajuda">Obrigatório para ME/EPP (opSimpNac 3).</span></div>
+          <span class="ajuda">Obrigatório para ME/EPP (opSimpNac 3). Não vai na DPS de MEI nem de não optante.</span></div>
+        <div v-if="form.op_simples_nacional === '2'" class="ct-field"><span class="ajuda">MEI: a DPS sai sem código de tributação municipal (a SEFIN rejeita com E0313) e sem regime de apuração.</span></div>
         <div v-if="form.op_simples_nacional === '3'" class="ct-field"><label>% aproximado dos tributos do Simples (pTotTribSN)</label>
           <input v-model="form.p_tot_trib_sn" class="ct-input num" inputmode="decimal" placeholder="ex.: 6,00" required>
           <span class="ajuda">Obrigatório para ME/EPP: a SEFIN recusa a DPS sem ele. Informe o percentual indicado pelo contador.</span></div>

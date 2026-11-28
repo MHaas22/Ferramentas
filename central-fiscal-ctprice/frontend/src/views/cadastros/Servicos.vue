@@ -128,7 +128,8 @@ async function aplicarSugestao() {
     if (r.nbs) form.nbs = r.nbs
     else if (!r.nbs_opcoes.some((n: any) => n.codigo === form.nbs)) form.nbs = ''
     if (r.municipio_incidencia_ibge) form.municipio_incidencia_ibge = r.municipio_incidencia_ibge
-    if (r.codigo_trib_municipal) form.codigo_trib_municipal = r.codigo_trib_municipal
+    if (r.mei) form.codigo_trib_municipal = ''
+    else if (r.codigo_trib_municipal) form.codigo_trib_municipal = r.codigo_trib_municipal
   } catch { nac.sug = null }
 }
 // Códigos municipais oficiais: API de Parâmetros Municipais do ADN (usa o certificado do emissor)
@@ -145,6 +146,8 @@ async function consultarMunicipais() {
     avisar(r.codigos_municipais.length ? `${r.codigos_municipais.length} código(s) municipal(is) consultado(s) no ADN.` : 'O município não administra este código no ADN.')
   } catch (e) { falha(e) } finally { adn.rodando = false }
 }
+const emissorMei = () => emissores.value.find((x: any) => x.id === form.issuer_id)?.op_simples_nacional === '2'
+watch(() => form.issuer_id, () => { if (aberto.value && emissorMei()) form.codigo_trib_municipal = '' })
 const municipaisValidos = () => (nac.sug?.codigos_municipais || []).filter((c: any) => c.codigo !== '000')
 async function conferirCodigo() {
   nac.atual = null
@@ -231,7 +234,9 @@ async function revisar(s: any) {
             <button type="button" class="ct-btn sm" @click="abrirNacional"><Icon nome="busca" />Buscar na lista nacional</button></div>
           <span v-if="nac.atual" class="ajuda"><b>{{ nac.atual.codigo }}</b> — {{ nac.atual.descricao }}</span>
           <span v-else-if="nac.atual === false" class="ajuda" style="color:var(--ct-bad)">Este código não consta na Lista de Serviços Nacional.</span></div>
-        <div class="ct-field"><label>Código municipal</label>
+        <div v-if="emissorMei()" class="ct-field"><label>Código municipal</label>
+          <span class="ajuda">Emissor MEI não informa código municipal: a SEFIN rejeita com E0313.</span></div>
+        <div v-else class="ct-field"><label>Código municipal</label>
           <select v-if="municipaisValidos().length" v-model="form.codigo_trib_municipal" class="ct-select">
             <option v-if="nac.sug.codigos_municipais.some((c: any) => c.codigo === '000')" value="">Sem desdobro municipal</option>
             <option v-else value="">Escolha o código municipal…</option>

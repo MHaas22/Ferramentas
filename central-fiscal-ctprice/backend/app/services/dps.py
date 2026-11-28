@@ -137,7 +137,8 @@ def montar_dps(snapshot: dict, *, ambiente: str, serie: str, numero: int, dh_emi
     _opt(prest, "email", em.get("email"))
     reg = _sub(prest, "regTrib")
     _sub(reg, "opSimpNac", em["op_simples_nacional"])
-    _opt(reg, "regApTribSN", em.get("reg_ap_trib_sn"))
+    if em["op_simples_nacional"] == "3":  # regApTribSN só existe para ME/EPP (documentação do tipo no XSD)
+        _opt(reg, "regApTribSN", em.get("reg_ap_trib_sn"))
     _sub(reg, "regEspTrib", em.get("reg_especial_trib") or "0")
 
     toma = _sub(inf, "toma")
@@ -159,7 +160,8 @@ def montar_dps(snapshot: dict, *, ambiente: str, serie: str, numero: int, dh_emi
     _sub(loc, "cLocPrestacao", sv.get("municipio_incidencia_ibge") or em["municipio_ibge"])
     cs = _sub(serv, "cServ")
     _sub(cs, "cTribNac", sv["codigo_trib_nacional"])
-    _opt(cs, "cTribMun", sv.get("codigo_trib_municipal"))
+    if em["op_simples_nacional"] != MEI:  # E0313: MEI não pode informar o código de tributação municipal
+        _opt(cs, "cTribMun", sv.get("codigo_trib_municipal"))
     # Ordem difere entre os pacotes: produção (20260209) = cTribNac, cTribMun, xDescServ, cNBS;
     # produção restrita (NT 009) = cTribNac, cTribMun, cNBS, cIntContrib, xDescServ.
     if lt == "v101":
@@ -229,6 +231,9 @@ def _ibs_cbs(inf, d: dict, lt: str) -> None:
 
 
 
+MEI = "2"  # opSimpNac: 1 não optante, 2 MEI, 3 ME/EPP
+
+
 def validar_snapshot(sn: dict, *, leiaute_dps: str = "nt009") -> list[str]:
     e: list[str] = []
     em, to, sv = sn.get("issuer", {}), sn.get("customer", {}), sn.get("service", {})
@@ -254,6 +259,9 @@ def validar_snapshot(sn: dict, *, leiaute_dps: str = "nt009") -> list[str]:
     elif not to.get("documento"):
         e.append("Tomador sem CPF/CNPJ")
     ctm = sv.get("codigo_trib_municipal")
+    if em.get("op_simples_nacional") == MEI:
+        ctm = None  # MEI: cTribMun não vai na DPS (E0313); só NBS fica amarrada ao cTribNac
+        sv = {**sv, "codigos_municipais": None}
     if ctm not in (None, "") and not (str(ctm).isdigit() and len(str(ctm)) == 3):
         e.append(f"Código de tributação municipal (cTribMun) '{ctm}' deve ter exatamente 3 dígitos — corrija no "
                  "perfil de serviço ou deixe em branco se a prefeitura não exigir")

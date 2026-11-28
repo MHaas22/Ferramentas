@@ -74,3 +74,55 @@ def test_emissao_bloqueia_servico_antigo_incoerente(db, cenario):
     snap = montar_snapshot(cenario["issuer"], cenario["customer"], sv, Decimal("100"), dt.date(2026, 11, 1),
                            dt.date(2026, 11, 28), None)
     assert any("Anexo VIII" in e for e in validar_snapshot(snap))
+
+
+# --- MEI (opSimpNac 2): E0313, cTribMun não pode ir na DPS ------------------------------------------------------
+@pytest.mark.parametrize("leiaute", ["v101", "nt009"])
+def test_dps_de_mei_sai_sem_ctribmun_e_sem_regime_de_apuracao(db, cenario, leiaute):
+    from .test_xsd_referencia import _dps_direto, assert_valido
+    em, sv = cenario["issuer"], cenario["service"]
+    em.op_simples_nacional, sv.codigo_trib_municipal, sv.nbs = "2", "001", "113022100"
+    db.commit()
+    el = _dps_direto(cenario, leiaute)
+    ns = "{http://www.sped.fazenda.gov.br/nfse}"
+    assert el.find(f".//{ns}cTribMun") is None and el.find(f".//{ns}regApTribSN") is None
+    assert el.find(f".//{ns}opSimpNac").text == "2" and el.find(f".//{ns}cNBS").text == "113022100"
+    assert_valido(el, "nfse-producao/DPS_v1.01.xsd" if leiaute == "v101" else "nfse/DPS_v1.01.xsd")
+
+
+def test_simples_continua_com_ctribmun_amarrado_e_ptottribsn(db, cenario):
+    from .test_xsd_referencia import _dps_direto
+    cenario["service"].codigo_trib_municipal = "001"
+    db.commit()
+    el = _dps_direto(cenario, "v101")
+    ns = "{http://www.sped.fazenda.gov.br/nfse}"
+    assert el.find(f".//{ns}cTribMun").text == "001" and el.find(f".//{ns}pTotTribSN") is not None
+
+
+def test_validacao_de_mei_ignora_codigo_municipal_mas_mantem_nbs_amarrada(db, cenario):
+    import datetime as dt
+    from decimal import Decimal
+    from app.services.dps import validar_snapshot
+    from app.services.emission import montar_snapshot
+    em, sv = cenario["issuer"], cenario["service"]
+    em.op_simples_nacional, sv.codigo_trib_municipal = "2", "17"
+    db.commit()
+    snap = lambda: montar_snapshot(em, cenario["customer"], sv, Decimal("100"), dt.date(2026, 11, 1), dt.date(2026, 11, 28), None)
+    assert validar_snapshot(snap()) == []
+    sv.nbs = "115013000"
+    assert any("Anexo VIII" in e for e in validar_snapshot(snap()))
+
+
+def test_cadastro_de_servico_mei_recusa_codigo_municipal(client, db, cenario):
+    cenario["issuer"].op_simples_nacional = "2"
+    db.commit()
+    criar_usuario(db, cenario["tenant"].id)
+    h = login(client, tenant_id=cenario["tenant"].id)
+    iid = str(cenario["issuer"].id)
+    base = {"issuer_id": iid, "nome": "Contabilidade", "descricao": "Serviços contábeis", "codigo_trib_nacional": "171901"}
+    r = client.post("/api/servicos", json={**base, "codigo_trib_municipal": "001"}, headers=h)
+    assert r.status_code == 422 and "E0313" in r.text
+    assert client.post("/api/servicos", json={**base, "nbs": "113022100"}, headers=h).status_code == 200
+    s = client.get(f"/api/lista-nacional/servicos/171901/sugestao?issuer_id={iid}", headers=h).json()
+    assert s["mei"] is True and s["codigo_trib_municipal"] is None
+    assert client.post(f"/api/lista-nacional/servicos/171901/municipais?issuer_id={iid}", headers=h).status_code == 409
