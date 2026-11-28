@@ -61,7 +61,7 @@ def demo():
                    municipio_nome="CAMPO GRANDE", inscricao_estadual="280000000", crt="3", cep="79002000",
                    logradouro="RUA FICTICIA", numero="100", bairro="CENTRO",
                    reg_ap_trib_sn="1", reg_especial_trib="0", ambiente="simulado", serie_dps="900",
-                   email="financeiro@exemplo.com.br")
+                   email="financeiro@exemplo.com.br", p_tot_trib_sn=Decimal("6.00"))  # % fictício
         db.add(i)
         db.flush()
         sv = ServiceProfile(tenant_id=t.id, issuer_id=i.id, nome="Honorários contábeis (exemplo)",

@@ -12,7 +12,7 @@ import pytest
 from lxml import etree
 
 from app.fiscal import dfe
-from app.models import FiscalDocument, FiscalEvent
+from app.models import EmissionJob, FiscalDocument, FiscalEvent
 from app.services import emission, storage
 
 from .fiscal_fixtures import cenario_fiscal, dados_doc
@@ -138,3 +138,35 @@ def test_dps_assinada_em_sha1_valida_e_verifica(db, cenario, monkeypatch):
     finally:
         monkeypatch.delenv("NFSE_ASSINATURA_ALGORITMO")
         get_settings.cache_clear()
+
+
+# ---------------------------------------------------------------- perfil de assinatura e regras da SEFIN
+def test_dps_perfil_assinatura_exc_c14n_e_ptottribsn(db, cenario):
+    """Perfil aceito pela SEFIN (exc-c14n, RSA-SHA256, só o certificado final, sem prefixo, após infDPS) e
+    pTotTribSN no lugar de indTotTrib para ME/EPP (indTotTrib é rejeitado com E0712)."""
+    emission.agendar(db, AGORA)
+    job = emission.processar_um(db, fabrica(), agora=AGORA)
+    doc = db.get(FiscalDocument, job.document_id)
+    raw = storage.read(doc.xml_dps_path)
+    x = etree.fromstring(raw)
+    ds = "{http://www.w3.org/2000/09/xmldsig#}"
+    sig = x.find(f"{ds}Signature")
+    assert sig is not None and sig.getprevious().tag.endswith("infDPS") and b"<ds:" not in raw
+    exc = "http://www.w3.org/2001/10/xml-exc-c14n#"
+    assert sig.find(f".//{ds}CanonicalizationMethod").get("Algorithm") == exc
+    assert [t.get("Algorithm") for t in sig.iter(f"{ds}Transform")] == [
+        "http://www.w3.org/2000/09/xmldsig#enveloped-signature", exc]
+    assert sig.find(f".//{ds}SignatureMethod").get("Algorithm").endswith("rsa-sha256")
+    assert len(sig.findall(f".//{ds}X509Certificate")) == 1
+    ns = "{http://www.sped.fazenda.gov.br/nfse}"
+    assert x.findtext(f".//{ns}totTrib/{ns}pTotTribSN") == "6.00" and x.find(f".//{ns}indTotTrib") is None
+    assert x.find(f"{ns}infDPS/{ns}indDest").text == "0"
+
+
+def test_me_epp_sem_ptottribsn_bloqueia_antes_de_numerar(db, cenario):
+    cenario["issuer"].p_tot_trib_sn = None
+    db.commit()
+    emission.agendar(db, AGORA)
+    assert emission.processar_um(db, fabrica(), agora=AGORA) is None  # nada vai para a fila
+    job = db.query(EmissionJob).one()
+    assert job.status == "bloqueado" and "pTotTribSN" in job.status_motivo and job.document_id is None

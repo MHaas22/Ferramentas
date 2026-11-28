@@ -1,8 +1,9 @@
 """Certificado A1 (PKCS#12): leitura, verificação de validade/titularidade e assinatura XMLDSig.
 
-Assinatura enveloped, C14N 1.0 (http://www.w3.org/TR/2001/REC-xml-c14n-20010315), referência ao Id do infDPS.
-Algoritmo configurável (NFSE_ASSINATURA_ALGORITMO): "sha256" (padrão, RSA-SHA256/SHA-256) ou "sha1"
-(RSA-SHA1/SHA-1, usado por bibliotecas como nfse-php e nfelib). CONFIRMAR na produção restrita qual a SEFIN aceita.
+Assinatura enveloped com C14N EXCLUSIVA (http://www.w3.org/2001/10/xml-exc-c14n#), referência ao Id do infDPS /
+infPedReg. Perfil observado como aceito pela SEFIN Nacional na produção restrita (SefinNacional_1.6.0, out/2026):
+exc-c14n + RSA-SHA256/SHA-256; C14N inclusiva (inclusive a antiga, com RSA-SHA1) é rejeitada com E0714.
+Algoritmo configurável (NFSE_ASSINATURA_ALGORITMO): "sha256" (padrão) ou "sha1".
 """
 from __future__ import annotations
 
@@ -18,9 +19,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import NameOID
 from lxml import etree
-from signxml import XMLSigner, XMLVerifier, methods
 
-C14N = "http://www.w3.org/TR/2001/REC-xml-c14n-20010315"
 OID_CNPJ_ICP = "2.16.76.1.3.3"  # otherName com CNPJ em certificados ICP-Brasil (e-CNPJ)
 
 
@@ -97,25 +96,21 @@ def verificar_uso(info: CertInfo, cnpj_emissor: str, agora: dt.datetime | None =
 
 
 def assinar(xml: etree._Element, ref_id: str, mat: CertMaterial) -> etree._Element:
+    """Assina DPS/pedRegEvento no perfil aceito pela SEFIN Nacional: C14N exclusiva, enveloped + exc-c14n,
+    KeyInfo só com o certificado final, Signature sem prefixo logo após o elemento assinado.
+    Algoritmo configurável (NFSE_ASSINATURA_ALGORITMO, padrão sha256)."""
     from ..config import get_settings
-    if get_settings().nfse_assinatura_algoritmo == "sha1":
-        from ..fiscal import dsig
-        alvo = xml.find(f".//*[@Id='{ref_id}']")
-        dsig.assinar(alvo, mat.key_pem, mat.cert_pem, alg="sha1")
-        return xml
-    signer = XMLSigner(method=methods.enveloped, signature_algorithm="rsa-sha256",
-                       digest_algorithm="sha256", c14n_algorithm=C14N)
-    signer.namespaces = {None: "http://www.w3.org/2000/09/xmldsig#"}
-    return signer.sign(xml, key=mat.key_pem, cert=mat.cert_pem, reference_uri="#" + ref_id, id_attribute="Id")
+    from ..fiscal import dsig
+    alvo = xml.find(f".//*[@Id='{ref_id}']")
+    if alvo is None:
+        raise ValueError(f"Elemento com Id {ref_id} não encontrado")
+    dsig.assinar(alvo, mat.key_pem, mat.cert_pem, alg=get_settings().nfse_assinatura_algoritmo, exclusivo=True)
+    return xml
 
 
 def verificar_assinatura(xml: etree._Element, cert_pem: bytes) -> None:
-    metodo = xml.find(".//{http://www.w3.org/2000/09/xmldsig#}SignatureMethod")
-    if metodo is not None and metodo.get("Algorithm", "").endswith("rsa-sha1"):
-        from ..fiscal import dsig
-        dsig.verificar(xml, cert_pem)
-        return
-    XMLVerifier().verify(xml, x509_cert=cert_pem, id_attribute="Id", expect_references=1)
+    from ..fiscal import dsig
+    dsig.verificar(xml, cert_pem)
 
 
 # ------------------------------------------------------------------- certificados de teste

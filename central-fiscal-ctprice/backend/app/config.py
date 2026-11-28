@@ -42,7 +42,7 @@ class Settings(BaseSettings):
     nfse_producao_habilitada: bool = False
 
     # URLs base — CONFIRMAR na documentação oficial vigente antes de habilitar.
-    sefin_url_homologacao: str = "https://sefin.producaorestrita.nfse.gov.br/API/SefinNacional"
+    sefin_url_homologacao: str = "https://sefin.producaorestrita.nfse.gov.br/SefinNacional"
     sefin_url_producao: str = "https://sefin.nfse.gov.br/SefinNacional"
     adn_url_homologacao: str = "https://adn.producaorestrita.nfse.gov.br"
     adn_url_producao: str = "https://adn.nfse.gov.br"

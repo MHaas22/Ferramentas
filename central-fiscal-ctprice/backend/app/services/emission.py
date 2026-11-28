@@ -52,7 +52,8 @@ def tz() -> ZoneInfo:
 def _dict_issuer(i: Issuer) -> dict:
     return {k: getattr(i, k) for k in (
         "cnpj", "razao_social", "inscricao_municipal", "municipio_ibge", "uf", "telefone", "email",
-        "op_simples_nacional", "reg_ap_trib_sn", "reg_especial_trib")}
+        "op_simples_nacional", "reg_ap_trib_sn", "reg_especial_trib")} | {
+        "p_tot_trib_sn": str(i.p_tot_trib_sn) if i.p_tot_trib_sn is not None else None}
 
 
 def _dict_customer(c: Customer) -> dict:
