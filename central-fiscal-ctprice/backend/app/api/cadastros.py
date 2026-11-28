@@ -59,6 +59,7 @@ class IssuerIn(BaseModel):
     p_tot_trib_sn: Decimal | None = Field(None, ge=0, le=100, max_digits=5, decimal_places=2)
     ambiente: str = Field("simulado", pattern=r"^(simulado|homologacao|producao)$")
     emissao_api_confirmada: bool = False
+    enviar_im_prestador: bool = False  # IM na DPS só se cadastrada no CNC NFS-e do município (E0120)
     ativo: bool = True
 
     @field_validator("cnpj")
