@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { api, qs } from '../../api'
 import CtCard from '../../components/CtCard.vue'
 import Modal from '../../components/Modal.vue'
@@ -17,6 +17,28 @@ const form = reactive<any>({})
 const aberto = ref(false)
 const json = reactive({ retencoes: '{}', deducoes: '{}', ibs_cbs: '{}' })
 
+const busca = ref('')
+const semAcento = (t: string) => (t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+const visiveis = computed(() => {
+  const termos = semAcento(busca.value).replace(/[.\-]/g, '').split(/\s+/).filter(Boolean)
+  if (!termos.length) return lista.value
+  return lista.value.filter(s => {
+    const alvo = semAcento(`${s.nome} ${s.descricao} ${s.codigo_trib_nacional || ''} ${s.nbs || ''}`).replace(/[.\-]/g, '')
+    return termos.every(t => alvo.includes(t))
+  })
+})
+const carga = reactive({ rodando: false })
+const emissorDaCarga = computed(() => filtro.value || (emissores.value.length === 1 ? emissores.value[0].id : ''))
+async function carregarListaNacional() {
+  if (!emissorDaCarga.value || carga.rodando) return
+  carga.rodando = true
+  try {
+    const r = await api.post('/api/lista-nacional/servicos/carregar', { issuer_id: emissorDaCarga.value })
+    avisar(r.criados ? `${r.criados} serviços da lista nacional carregados. Confira alíquota e código municipal e faça a revisão fiscal.`
+      : 'Todos os serviços da lista nacional já estão cadastrados para este emissor.')
+    carregar()
+  } catch (e) { falha(e) } finally { carga.rodando = false }
+}
 async function carregar() { try { lista.value = await api.get('/api/servicos' + qs({ issuer_id: filtro.value })) } catch (e) { falha(e) } }
 watch(filtro, carregar, { immediate: true })
 
@@ -95,15 +117,20 @@ async function revisar(s: any) {
 <template>
   <section class="ct-grid" style="grid-template-columns:minmax(0,1fr)">
     <CtCard titulo="Serviços" sub="Perfis fiscais: códigos de tributação, NBS, ISS, retenções e grupo IBS/CBS, com versão e revisão." icone="servico">
-      <template #acoes><button v-if="pode.editar()" class="ct-btn ct-btn--primary sm" :disabled="!emissores.length" @click="editar()"><Icon nome="mais" />Novo serviço</button></template>
+      <template #acoes>
+        <button v-if="pode.editar()" class="ct-btn sm" :disabled="!emissorDaCarga || carga.rodando" :title="emissorDaCarga ? 'Cria um serviço para cada código da lista nacional que o emissor ainda não tem' : 'Escolha o emissor no filtro abaixo'" @click="carregarListaNacional">
+          <Icon nome="busca" />{{ carga.rodando ? 'Carregando…' : 'Carregar lista nacional' }}</button>
+        <button v-if="pode.editar()" class="ct-btn ct-btn--primary sm ml-2" :disabled="!emissores.length" @click="editar()"><Icon nome="mais" />Novo serviço</button></template>
       <div class="ct-fields"><div class="ct-field"><label>Emissor</label>
-        <select v-model="filtro" class="ct-select"><option value="">Todos</option><option v-for="e in emissores" :key="e.id" :value="e.id">{{ e.razao_social }}</option></select></div></div>
+        <select v-model="filtro" class="ct-select"><option value="">Todos</option><option v-for="e in emissores" :key="e.id" :value="e.id">{{ e.razao_social }}</option></select></div>
+        <div class="ct-field span-2"><label>Buscar ({{ visiveis.length }} de {{ lista.length }})</label>
+          <div class="ct-search"><input v-model="busca" class="ct-input" placeholder="Código (ex.: 17.19), NBS ou palavras da descrição"><Icon nome="busca" /></div></div></div>
       <div class="ct-table-wrap">
         <table class="ct-table">
           <thead><tr><th>Serviço</th><th>cTribNac</th><th>cTribMun</th><th>NBS</th><th class="n">ISS %</th><th>Retido</th><th>Versão</th><th>Revisão fiscal</th><th></th></tr></thead>
           <tbody>
-            <tr v-for="s in lista" :key="s.id">
-              <td><b>{{ s.nome }}</b><br><small style="color:var(--ct-muted)">{{ s.descricao }}</small></td>
+            <tr v-for="s in visiveis" :key="s.id">
+              <td><b>{{ s.nome }}</b><template v-if="!s.nome.endsWith(s.descricao.replace(/\.$/, ''))"><br><small style="color:var(--ct-muted)">{{ s.descricao }}</small></template></td>
               <td class="mono">{{ s.codigo_trib_nacional || '—' }}</td><td class="mono">{{ s.codigo_trib_municipal || '—' }}</td>
               <td class="mono">{{ s.nbs || '—' }}</td>
               <td class="n">{{ s.aliquota_iss ? Number(s.aliquota_iss).toLocaleString('pt-BR', { minimumFractionDigits: 2 }) : '—' }}</td>
@@ -114,7 +141,8 @@ async function revisar(s: any) {
                 <button v-if="!s.revisado_em" class="icone-btn ml-1" title="Marcar como revisado" @click="revisar(s)"><Icon nome="check" /></button>
               </td><td v-else></td>
             </tr>
-            <tr v-if="!lista.length"><td colspan="9" class="vazio">Nenhum serviço cadastrado. Clique em <b>Novo serviço</b> e use <b>Buscar na lista nacional</b> para escolher o código oficial.</td></tr>
+            <tr v-if="!lista.length"><td colspan="9" class="vazio">Nenhum serviço cadastrado. Escolha o emissor e clique em <b>Carregar lista nacional</b> para trazer todos os serviços oficiais, já com NBS e município.</td></tr>
+            <tr v-else-if="!visiveis.length"><td colspan="9" class="vazio">Nenhum serviço encontrado para esta busca.</td></tr>
           </tbody>
         </table>
       </div>

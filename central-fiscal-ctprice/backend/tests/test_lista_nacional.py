@@ -97,3 +97,21 @@ def test_api_sugestao_ao_escolher_ctribnac(client, db, cenario):
     r = client.get(f"/api/lista-nacional/servicos/010101/sugestao?issuer_id={iid}", headers=h).json()
     assert r["codigo_trib_municipal"] == "001" and r["codigo_trib_municipal_origem"] == "Sistemas"
     assert client.get("/api/lista-nacional/servicos/019999/sugestao", headers=h).status_code == 404
+
+
+def test_carregar_lista_nacional_para_o_emissor(client, db, cenario):
+    criar_usuario(db, cenario["tenant"].id)
+    h = login(client, tenant_id=cenario["tenant"].id)
+    iid = str(cenario["issuer"].id)
+    antes = client.get(f"/api/servicos?issuer_id={iid}", headers=h).json()  # o cenário já tem 171901
+    r = client.post("/api/lista-nacional/servicos/carregar", headers=h, json={"issuer_id": iid}).json()
+    assert r["criados"] == 338 - len({s["codigo_trib_nacional"] for s in antes}) and r["total_lista"] == 338
+    lista = client.get(f"/api/servicos?issuer_id={iid}", headers=h).json()
+    assert len({s["codigo_trib_nacional"] for s in lista}) == 338
+    s = next(x for x in lista if x["codigo_trib_nacional"] == "010101")
+    assert s["nome"].startswith("01.01.01 Análise e desenvolvimento de sistemas")
+    assert s["municipio_incidencia_ibge"] == cenario["issuer"].municipio_ibge and s["revisado_em"] is None
+    unico = next(x for x in lista if len(ls.nbs_correlatas(x["codigo_trib_nacional"])) == 1 and x["nome"][0] != "1")
+    assert unico["nbs"] and len(unico["nbs"]) == 9
+    # de novo: não duplica
+    assert client.post("/api/lista-nacional/servicos/carregar", headers=h, json={"issuer_id": iid}).json()["criados"] == 0
