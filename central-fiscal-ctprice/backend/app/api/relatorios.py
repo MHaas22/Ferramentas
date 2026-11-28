@@ -222,7 +222,7 @@ def status_sistema(ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_d
     return {
         "app_env": s.app_env, "fuso": s.timezone, "homologacao_habilitada": s.nfse_homologacao_habilitada,
         "producao_habilitada": s.nfse_producao_habilitada and s.app_env == "producao",
-        "xsd_disponivel": xsd_disponivel(), "smtp_configurado": bool(s.smtp_host), "workers": hb,
+        "xsd_disponivel": xsd_disponivel("homologacao"), "xsd_producao_disponivel": xsd_disponivel("producao"), "smtp_configurado": bool(s.smtp_host), "workers": hb,
         "sefin_homologacao": s.sefin_url_homologacao,
     }
 
