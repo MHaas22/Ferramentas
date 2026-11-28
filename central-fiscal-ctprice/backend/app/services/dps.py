@@ -25,6 +25,7 @@ from pathlib import Path
 from lxml import etree
 
 from ..config import get_settings
+from ..fiscal.xsd_carga import carregar_schema
 
 NS = "http://www.sped.fazenda.gov.br/nfse"
 DSIG = "http://www.w3.org/2000/09/xmldsig#"
@@ -283,13 +284,13 @@ def xsd_disponivel(ambiente: str = "homologacao") -> bool:
 
 
 _schema_cache: dict[str, etree.XMLSchema] = {}
+ajustes_xsd: dict[str, list[str]] = {}  # padrões ^…$ corrigidos na carga, por arquivo (ver fiscal/xsd_carga.py)
 
 
 def _schema(ambiente: str) -> etree.XMLSchema:
     p = str(xsd_path(ambiente).resolve())
     if p not in _schema_cache:
-        doc = etree.parse(p, etree.XMLParser(resolve_entities=False, no_network=True))
-        _schema_cache[p] = etree.XMLSchema(doc)
+        _schema_cache[p], ajustes_xsd[p] = carregar_schema(p)
     return _schema_cache[p]
 
 

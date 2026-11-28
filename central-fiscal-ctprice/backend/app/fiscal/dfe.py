@@ -37,6 +37,7 @@ from . import dsig, motor, nfe_xml, qrcode_nfce
 from .transporte import xml as tx
 from .adapters.base import BloqueioFiscal, adaptador
 from .catalogo import capacidade
+from .xsd_carga import carregar_schema
 
 log = logging.getLogger("ctprice.dfe")
 FINAIS = ("autorizado", "rejeitado", "denegado", "cancelado", "descartado", "encerrado")
@@ -457,7 +458,7 @@ def validar_xsd_nfe(xml) -> list[str]:
 def validar_xsd(xml, modelo: str) -> list[str]:
     p = str(xsd_modelo(modelo).resolve())
     if p not in _schema:
-        _schema[p] = etree.XMLSchema(etree.parse(p, etree.XMLParser(resolve_entities=False, no_network=True)))
+        _schema[p] = carregar_schema(p)[0]
     sch = _schema[p]
     return [] if sch.validate(xml) else [f"linha {e.line}: {e.message}" for e in sch.error_log]
 

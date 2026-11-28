@@ -12,6 +12,7 @@ import pytest
 from lxml import etree
 
 from app.fiscal import dfe
+from app.fiscal.xsd_carga import carregar_schema
 from app.models import EmissionJob, FiscalDocument, FiscalEvent
 from app.services import emission, storage
 
@@ -25,7 +26,7 @@ pytestmark = pytest.mark.skipif(not REF.is_dir(), reason="xsd/referencia ausente
 
 @functools.cache
 def schema(rel: str) -> etree.XMLSchema:
-    return etree.XMLSchema(etree.parse(str(REF / rel)))
+    return carregar_schema(REF / rel)[0]
 
 
 def assert_valido(xml: bytes | etree._Element, rel: str) -> None:
@@ -229,3 +230,17 @@ def test_leiaute_e_pasta_xsd_por_ambiente(tmp_path, monkeypatch):
         assert dps.xsd_dir_nfse("homologacao") == tmp_path / "nfse-producao-restrita"
     finally:
         get_settings.cache_clear()
+
+
+def test_padrao_ancorado_do_pacote_de_producao_e_normalizado_na_carga(db, cenario):
+    """O pacote oficial 20260209 escreve TSSerieDPS como '^0{0,4}\\d{1,5}$'; em XSD as âncoras são literais e
+    nenhuma série validaria. A carga remove só o par ^…$ e registra o ajuste."""
+    xsd = (REF / "nfse-producao/tiposSimples_v1.01.xsd").read_text(encoding="utf-8")
+    assert "^0{0,4}\\d{1,5}$" in xsd  # igual ao pacote oficial
+    el = _dps_direto(cenario, "v101")
+    cru = etree.XMLSchema(etree.parse(str(REF / "nfse-producao/DPS_v1.01.xsd")))
+    assert not cru.validate(el) and "serie" in str(cru.error_log)  # sem a correção, a série "900" é recusada
+    sch, ajustes = carregar_schema(REF / "nfse-producao/DPS_v1.01.xsd")
+    assert sch.validate(el)
+    assert ajustes == ["tiposSimples_v1.01.xsd: TSSerieDPS pattern '^0{0,4}\\\\d{1,5}$' -> '0{0,4}\\\\d{1,5}'"]
+    assert carregar_schema(REF / "nfse/DPS_v1.01.xsd")[1] == []

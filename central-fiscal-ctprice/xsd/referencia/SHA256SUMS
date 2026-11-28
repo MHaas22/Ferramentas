@@ -138,7 +138,7 @@ af606b7317824fa8fa7ad8e44bac2ad8530cd5d162ebcdec647205473c41d525  ./nfse/tiposCn
 1b32bea21089dc232d78b62d805e9c07382f440d4e0ea2cb3fb6b82ebde68c11  ./nfse/tiposEventos_v1.01.xsd
 c121986c50a728e1c43bfdab580353caba94414590bf6b534cb192840b1ce13b  nfse/tiposSimples_v1.01.xsd
 8c9792a056aedcadfc95bf16f2d7448a35da40df71533e20aea37d0329980c48  ./nfse/xmldsig-core-schema.xsd
-fe45e5250a48e519aba89fc6a472863b8e602ed957778fb64692804933a00d0c  ./nfse-producao/DPS_v1.01.xsd
-e8e09d525574cc224ca6d1f8d8eb0366043ab2a3aa8d0d234058e6244d60e371  ./nfse-producao/tiposComplexos_v1.01.xsd
-0d07f9c607af4df1449d21ccedd8eb1ef30df04f21f9f50f4e2f18a805a762fa  ./nfse-producao/tiposSimples_v1.01.xsd
-49848f732663aecb618d72ad6130c5c3240f0a10f3a1a8544b7d48a6c726046f  ./nfse-producao/xmldsig-core-schema.xsd
+c7dab363d8cf7c83fc2b3b21e72cf669a51bd30947a5690685ea96c4b3e39dcd  ./nfse-producao/DPS_v1.01.xsd
+6f792f408a33c11e799042a8d61cac7d1c9f5992c53e07e60ce75a15f157d1ac  ./nfse-producao/tiposComplexos_v1.01.xsd
+a2769845a367fdee495eb5a6ea6343639d36e0e5474ff65eb7b79a763fba9341  ./nfse-producao/tiposSimples_v1.01.xsd
+5baf55ea1ef7cfb89ca33209d7a764c594d26feca814116dacc04bee51b868ce  ./nfse-producao/xmldsig-core-schema.xsd
