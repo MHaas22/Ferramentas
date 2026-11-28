@@ -69,10 +69,10 @@ Legenda: ✅ pronto e testado · 🟡 pronto, falta prova contra a SEFIN real ·
 
 ## 7. Pendências que só o Michael resolve
 
-1. **Pacote oficial de produção (20260209).** A cópia de referência usada nos testes veio de um projeto público
-   (`OwnerPro-Software/nfsen-php-sdk`, commit 1a1d4ad) e nela a série "900" é aceita (`0{0,4}\d{1,5}`). Se o
-   pacote oficial instalado na sua máquina recusar "900", envie o arquivo `tiposSimples_v1.01.xsd` desse pacote
-   (é público, não contém segredo) para eu alinhar a cópia de referência.
+1. ~~Pacote oficial de produção (20260209)~~ — resolvido em 28/11/2026. O pacote oficial escreve `TSSerieDPS` como
+   `^0{0,4}\d{1,5}$`; em XSD as âncoras são literais e nenhuma série validava. A Central remove só o par `^…$` ao
+   carregar o XSD, registra o ajuste em log e não altera o arquivo (teste
+   `test_padrao_ancorado_do_pacote_de_producao_e_normalizado_na_carga`).
 2. **Primeira emissão na produção restrita**: com o certificado A1 enviado pela tela, a emissão "via API confirmada"
    e `NFSE_HOMOLOGACAO_HABILITADA=true` no servidor, emitir uma nota de teste e me avisar. Esse é o teste que
    transforma os itens 🟡 em ✅.
