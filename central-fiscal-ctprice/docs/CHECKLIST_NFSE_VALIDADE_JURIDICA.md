@@ -84,3 +84,27 @@ Legenda: ✅ pronto e testado · 🟡 pronto, falta prova contra a SEFIN real ·
 3. **Data da troca de leiaute em produção.** Publicações de terceiros citam 01/12/2026 e 07/12/2026 para a NT 009
    em produção. Quando a SEFIN trocar, basta `NFSE_LEIAUTE_PRODUCAO=nt009` e o pacote novo em `xsd/nfse-producao/`.
 4. **Liberação de produção**: só com sua aprovação explícita, depois da homologação.
+
+## 8. Pré-validação pelas regras do Anexo I (v1.01, 09/02/2026)
+
+O código fica em `backend/app/fiscal/regras_dps.py`, e os trechos copiados da planilha estão em `docs/referencias/anexo_i_v1.01_regras_dps_trechos.md`. A nota é barrada antes de numerar, e a mensagem diz o que corrigir e onde.
+
+| Regime | Regras verificadas localmente |
+|---|---|
+| MEI | E0313 (sem cTribMun), E0162 (sem regApTribSN), E0174 (regime especial "Nenhum"), E0583 (sem ISS retido), E0600 (sem alíquota: a DPS não envia), E0676 (sem tributos federais), E0710 (sem pTotTribSN) |
+| Simples ME/EPP | E0166 (regApTribSN obrigatório), E0175 (regime especial "Nenhum" com apuração pelo SN), E0712 (pTotTribSN em vez de indTotTrib), E0625/E0631/E0635 (alíquota não permitida: a DPS não envia), E0621/E0628/E0640 (alíquota obrigatória) |
+| Não optante | E0713 (exige o total de tributos por esfera, que a Central ainda não envia: emissão bloqueada), E0617/E0619 (alíquota) |
+| Qualquer regime | E0080 (CNPJ do emissor), E0148 (e-mail), E0588 (regime especial sem retenção), E0580/E0602 (imunidade, exportação e não incidência sem retenção nem alíquota), E0532 (99.01.01 com não incidência), E0120 (IM só quando marcada no emissor) |
+| Tomador | E0188 (CNPJ), CPF com dígito verificador inválido (o código da rejeição não aparece nos trechos extraídos), E0235 (endereço para CNPJ), E0204/E0237 (retenção exige documento e endereço), E0233 (nome do tomador do exterior) |
+
+**Correções automáticas ao reprocessar:** retirar a retenção do ISS e as retenções federais do serviço de MEI, além das correções que já existiam (NBS e código municipal com resposta única, código 000, código municipal de MEI e IM com E0120).
+
+**Ficam com a SEFIN**, porque dependem de cadastros dela:
+- E0041: município do MEI no CNPJ;
+- E0116, E0228 e E0231: IM no CNC;
+- E0160: opção pelo Simples no cadastro do Simples Nacional;
+- E0207: CPF no cadastro da Receita;
+- E0312 e E0314: parametrização municipal (o botão do ADN ajuda);
+- E0536, E0537 e E0541: benefício municipal (a Central não envia).
+
+**Premissa:** o convênio do município está "Ativo" (`NFSE_CONVENIO_MUNICIPAL_ATIVO=true`). Isso decide as regras de alíquota.

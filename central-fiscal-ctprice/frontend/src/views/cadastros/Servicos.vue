@@ -148,7 +148,7 @@ async function consultarMunicipais() {
   } catch (e) { falha(e) } finally { adn.rodando = false }
 }
 const emissorMei = () => emissores.value.find((x: any) => x.id === form.issuer_id)?.op_simples_nacional === '2'
-watch(() => form.issuer_id, () => { if (aberto.value && emissorMei()) form.codigo_trib_municipal = '' })
+watch(() => form.issuer_id, () => { if (aberto.value && emissorMei()) { form.codigo_trib_municipal = ''; form.iss_retido = false } })
 const municipaisValidos = () => (nac.sug?.codigos_municipais || []).filter((c: any) => c.codigo !== '000')
 async function conferirCodigo() {
   nac.atual = null
@@ -268,7 +268,8 @@ watch([lista, () => rota.query.editar], () => {
         <div class="ct-field"><label>Tributação ISSQN (tribISSQN)</label><select v-model="form.trib_issqn" class="ct-select">
           <option value="1">1 — Operação tributável</option><option value="2">2 — Imunidade</option><option value="3">3 — Exportação</option><option value="4">4 — Não incidência</option></select></div>
         <div class="ct-field"><label>Alíquota ISS (%)</label><input v-model="form.aliquota_iss" class="ct-input num" inputmode="decimal" placeholder="0,00"></div>
-        <label class="ct-check"><input v-model="form.iss_retido" type="checkbox"> ISS retido pelo tomador</label>
+        <label class="ct-check"><input v-model="form.iss_retido" type="checkbox" :disabled="emissorMei() && !form.iss_retido"> ISS retido pelo tomador</label>
+        <span v-if="emissorMei()" class="ajuda">Emissor MEI: sem retenção do ISS (E0583) e a alíquota não vai na nota (E0600).</span>
         <div class="ct-field"><label>Vigência — início</label><input v-model="form.vigencia_inicio" class="ct-input" type="date"></div>
         <div class="ct-field"><label>Vigência — fim</label><input v-model="form.vigencia_fim" class="ct-input" type="date"></div>
         <div class="ct-field span-2"><label>Retenções federais (JSON)</label><textarea v-model="json.retencoes" class="ct-input mono" rows="2"></textarea></div>
