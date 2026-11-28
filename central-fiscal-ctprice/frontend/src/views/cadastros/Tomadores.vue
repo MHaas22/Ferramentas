@@ -9,7 +9,7 @@ import { useEmissores } from '../../comum'
 import { dataBR, documentoBR } from '../../format'
 import { CAMPOS_CEP, CAMPOS_TOMADOR, aplicarCartaoCnpj, somenteCnpj } from '../../cnpj'
 import { avisarInvalido } from '../../validacao'
-import { avisar, falha, pode } from '../../store'
+import { avisar, falha, moduloDfe, pode } from '../../store'
 
 const { emissores } = useEmissores()
 const filtro = reactive({ issuer_id: '', q: '' })
@@ -77,7 +77,7 @@ const nomeEmissor = (id: string) => emissores.value.find(e => e.id === id)?.raza
 
 <template>
   <section class="ct-grid" style="grid-template-columns:minmax(0,1fr)">
-    <CtCard titulo="Clientes e destinatários" :sub="`${total} cadastro(s) por emissor: tomadores de NFS-e e destinatários de NF-e/NFC-e.`" icone="usuario">
+    <CtCard titulo="Clientes e destinatários" :sub="moduloDfe() ? `${total} cadastro(s) por emissor: tomadores de NFS-e e destinatários de NF-e/NFC-e.` : `${total} tomador(es) de NFS-e por emissor.`" icone="usuario">
       <template #acoes><button v-if="pode.editar()" class="ct-btn ct-btn--primary sm" :disabled="!emissores.length" @click="editar()"><Icon nome="mais" />Novo tomador</button></template>
       <div class="ct-fields">
         <div class="ct-field"><label>Emissor</label>

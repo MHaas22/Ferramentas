@@ -6,7 +6,7 @@ import Icon from '../components/Icon.vue'
 import StatusChip from '../components/StatusChip.vue'
 import { useEmissores } from '../comum'
 import { AMBIENTE, brl, competenciaBR, dataHoraBR, documentoBR } from '../format'
-import { falha, pode } from '../store'
+import { falha, moduloDfe, pode } from '../store'
 import RelatoriosDfe from './RelatoriosDfe.vue'
 const aba = ref<'nfse' | 'dfe'>('nfse')
 
@@ -24,7 +24,7 @@ const zip = () => baixar('/api/relatorios/documentos-zip' + params(), 'documento
 
 <template>
   <div class="sub-abas" role="tablist"><button class="sub-aba" role="tab" :aria-selected="aba === 'nfse'" @click="aba = 'nfse'"><Icon nome="recorrencia" />NFS-e</button>
-    <button class="sub-aba" role="tab" :aria-selected="aba === 'dfe'" @click="aba = 'dfe'"><Icon nome="emissao" />NF-e / NFC-e e contábil</button></div>
+    <button v-if="moduloDfe()" class="sub-aba" role="tab" :aria-selected="aba === 'dfe'" @click="aba = 'dfe'"><Icon nome="emissao" />NF-e / NFC-e e contábil</button></div>
   <RelatoriosDfe v-if="aba === 'dfe'" />
   <template v-else>
   <section class="ct-grid ct-grid--wide">

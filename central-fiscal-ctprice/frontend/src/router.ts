@@ -1,5 +1,5 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
-import { sessao } from './store'
+import { moduloDfe, sessao } from './store'
 
 export const ABAS: { path: string; rotulo: string; icone: string; alias?: string[] }[] = [
   { path: '/painel', rotulo: 'Painel', icone: 'painel' },
@@ -29,4 +29,5 @@ export const router = createRouter({
 
 router.beforeEach(to => {
   if (!to.meta.publica && !sessao.usuario) return { path: '/login', query: { volta: to.fullPath } }
+  if (to.path.startsWith('/dfe') && sessao.usuario && !moduloDfe()) return { path: '/emissoes' }
 })

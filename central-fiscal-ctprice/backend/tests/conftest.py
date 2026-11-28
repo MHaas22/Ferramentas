@@ -24,6 +24,7 @@ os.environ["COOKIE_SECURE"] = "false"
 os.environ["APP_ENV"] = "desenvolvimento"
 os.environ["NFSE_HOMOLOGACAO_HABILITADA"] = "false"
 os.environ["NFSE_PRODUCAO_HABILITADA"] = "false"
+os.environ["MODULOS_DFE_HABILITADOS"] = "true"  # suíte cobre também o código guardado de NF-e/CT-e/MDF-e
 
 from alembic import command  # noqa: E402
 from alembic.config import Config  # noqa: E402

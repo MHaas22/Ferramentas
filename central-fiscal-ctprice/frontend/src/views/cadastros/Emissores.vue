@@ -8,7 +8,7 @@ import Icon from '../../components/Icon.vue'
 import ServicosPrestados from '../../components/ServicosPrestados.vue'
 import { useEmissores } from '../../comum'
 import { AMBIENTE, dataBR, documentoBR } from '../../format'
-import { avisar, falha, pode } from '../../store'
+import { avisar, falha, moduloDfe, pode } from '../../store'
 import { aplicarCartaoCnpj, somenteCnpj } from '../../cnpj'
 import { avisarInvalido } from '../../validacao'
 
@@ -128,7 +128,7 @@ async function producao(autorizar: boolean) {
                   <button class="icone-btn" title="Editar" @click="editar(e)"><Icon nome="editar" /></button>
                   <button class="icone-btn ml-1" title="Certificado A1" @click="cert.emissor = e"><Icon nome="certificado" /></button>
                   <button class="icone-btn ml-1" title="Produção NFS-e" @click="prod.emissor = e"><Icon nome="cadeado" /></button>
-                  <button class="icone-btn ml-1" title="Habilitações NF-e/NFC-e" @click="abrirHab(e)"><Icon nome="emissao" /></button>
+                  <button v-if="moduloDfe()" class="icone-btn ml-1" title="Habilitações NF-e/NFC-e" @click="abrirHab(e)"><Icon nome="emissao" /></button>
                 </template>
               </td>
             </tr>

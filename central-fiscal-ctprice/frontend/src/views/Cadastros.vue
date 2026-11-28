@@ -10,19 +10,22 @@ import Feriados from './cadastros/Feriados.vue'
 import Produtos from './cadastros/Produtos.vue'
 import RegrasFiscais from './cadastros/RegrasFiscais.vue'
 import Transporte from './cadastros/Transporte.vue'
+import { moduloDfe } from '../store'
 
-const SUBS = [
+const TODAS = [
   { id: 'emissores', rotulo: 'Emissores', icone: 'empresa', c: Emissores },
   { id: 'tomadores', rotulo: 'Clientes / destinatários', icone: 'usuario', c: Tomadores },
   { id: 'servicos', rotulo: 'Serviços (NFS-e)', icone: 'servico', c: Servicos },
-  { id: 'produtos', rotulo: 'Produtos', icone: 'fila', c: Produtos },
-  { id: 'regras', rotulo: 'Regras fiscais', icone: 'admin', c: RegrasFiscais },
-  { id: 'transporte', rotulo: 'Transporte', icone: 'empresa', c: Transporte },
+  { id: 'produtos', rotulo: 'Produtos', icone: 'fila', c: Produtos, dfe: true },
+  { id: 'regras', rotulo: 'Regras fiscais', icone: 'admin', c: RegrasFiscais, dfe: true },
+  { id: 'transporte', rotulo: 'Transporte', icone: 'empresa', c: Transporte, dfe: true },
   { id: 'importacao', rotulo: 'Importar planilha', icone: 'importar', c: Importacao },
   { id: 'feriados', rotulo: 'Feriados', icone: 'calendario', c: Feriados },
 ]
 const route = useRoute(), router = useRouter()
-const atual = computed(() => SUBS.find(s => s.id === route.params.sub) || SUBS[0])
+const SUBS = computed(() => TODAS.filter(s => !('dfe' in s) || moduloDfe())
+  .map(s => s.id === 'tomadores' && !moduloDfe() ? { ...s, rotulo: 'Tomadores' } : s))
+const atual = computed(() => SUBS.value.find(s => s.id === route.params.sub) || SUBS.value[0])
 </script>
 <template>
   <div class="sub-abas" role="tablist" aria-label="Cadastros">

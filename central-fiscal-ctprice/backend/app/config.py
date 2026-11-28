@@ -65,6 +65,10 @@ class Settings(BaseSettings):
     xsd_arquivo_cteos: str = "cteOS_v4.00.xsd"
     xsd_arquivo_mdfe: str = "mdfe_v3.00.xsd"
 
+    # Módulos NF-e, NFC-e, CT-e, CT-e OS e MDF-e. Desligado: a Central opera só NFS-e Nacional (decisão de
+    # 28/11/2026). O código continua no repositório; a API responde 404 e a interface oculta os menus.
+    modulos_dfe_habilitados: bool = False
+
     # DF-e (NF-e 55 / NFC-e 65) — mesmas travas: homologação e produção desligadas por padrão
     dfe_homologacao_habilitada: bool = False
     dfe_producao_habilitada: bool = False

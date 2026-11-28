@@ -7,12 +7,13 @@ import Aviso from '../components/Aviso.vue'
 import Icon from '../components/Icon.vue'
 import { dataHoraBR } from '../format'
 import Capacidades from './admin/Capacidades.vue'
-import { avisar, falha, sessao } from '../store'
+import { avisar, falha, moduloDfe, sessao } from '../store'
 
 const route = useRoute(), router = useRouter()
-const SUBS = [{ id: 'capacidades', rotulo: 'Matriz de capacidades', icone: 'fila' }, { id: 'usuarios', rotulo: 'Usuários', icone: 'usuario' }, { id: 'auditoria', rotulo: 'Auditoria', icone: 'fila' },
+const TODAS = [{ id: 'capacidades', rotulo: 'Matriz de capacidades', icone: 'fila', dfe: true }, { id: 'usuarios', rotulo: 'Usuários', icone: 'usuario' }, { id: 'auditoria', rotulo: 'Auditoria', icone: 'fila' },
   { id: 'sistema', rotulo: 'Sistema', icone: 'info' }, { id: 'conta', rotulo: 'Minha conta', icone: 'cadeado' }]
-const sub = computed(() => SUBS.find(s => s.id === route.params.sub)?.id || 'capacidades')
+const SUBS = computed(() => TODAS.filter(s => !('dfe' in s) || moduloDfe()))
+const sub = computed(() => SUBS.value.find(s => s.id === route.params.sub)?.id || SUBS.value[0].id)
 
 const usuarios = ref<any[]>([]), auditoria = ref<any[]>([]), sistema = ref<any>(null)
 const novo = reactive({ email: '', nome: '', role: 'fiscal', senha_inicial: '' })

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -40,6 +41,19 @@ async def seguranca(request: Request, call_next):
     if s.cookie_secure:
         resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     return resp
+
+
+# Rotas dos módulos NF-e/NFC-e/CT-e/MDF-e (desligados enquanto MODULOS_DFE_HABILITADOS=false)
+_ROTAS_DFE = re.compile(r"^/api/(dfe|transporte|recebidos|produtos|transportadores|veiculos|regras-fiscais|capacidades"
+                        r"|relatorios/(dfe|contabil)|emissores/[^/]+/habilitacoes)(/|\.|-|$)")
+
+
+@app.middleware("http")
+async def modulos_desligados(request: Request, call_next):
+    if not get_settings().modulos_dfe_habilitados and _ROTAS_DFE.match(request.url.path):
+        return JSONResponse({"detail": "Módulo desativado: nesta fase a Central opera apenas NFS-e Nacional"},
+                            status_code=404)
+    return await call_next(request)
 
 
 for r in (auth.router, cadastros.router, recorrencias.router, emissoes.router, importacao.router, relatorios.router,

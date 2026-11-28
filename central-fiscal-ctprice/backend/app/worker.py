@@ -70,23 +70,9 @@ def ciclo(client_factory=None, transporte=None, dfe_factory=None) -> dict:
             if not emission.processar_evento(db, client_factory):
                 break
             out["eventos"] += 1
-        # ---------------- DF-e (NF-e / NFC-e)
-        out["recuperados"] += dfe.recuperar_leases(db)
-        for chave_out, fn in (("dfe_processados", dfe.processar_um), ("dfe_retornos", dfe.reconciliar_um),
-                              ("dfe_consultas", dfe.resolver_incerto_um)):
-            for _ in range(50):
-                if not fn(db, dfe_factory):
-                    break
-                out[chave_out] += 1
-        for _ in range(20):
-            if not dfe.processar_evento_um(db, dfe_factory):
-                break
-            out["dfe_eventos"] += 1
-        for _ in range(10):
-            if not dfe.processar_inutilizacao_um(db, dfe_factory):
-                break
-            out["dfe_inutilizacoes"] += 1
-        out["distribuidos"] = dfe.distribuir(db, dfe_factory)
+        # ---------------- DF-e (NF-e / NFC-e / CT-e / MDF-e) — só com MODULOS_DFE_HABILITADOS=true
+        if get_settings().modulos_dfe_habilitados:
+            _ciclo_dfe(db, dfe_factory, out)
         for _ in range(50):
             if not email_svc.processar_um(db, transporte):
                 break
@@ -95,6 +81,25 @@ def ciclo(client_factory=None, transporte=None, dfe_factory=None) -> dict:
     finally:
         db.close()
     return out
+
+
+def _ciclo_dfe(db, dfe_factory, out: dict) -> None:
+    out["recuperados"] += dfe.recuperar_leases(db)
+    for chave_out, fn in (("dfe_processados", dfe.processar_um), ("dfe_retornos", dfe.reconciliar_um),
+                          ("dfe_consultas", dfe.resolver_incerto_um)):
+        for _ in range(50):
+            if not fn(db, dfe_factory):
+                break
+            out[chave_out] += 1
+    for _ in range(20):
+        if not dfe.processar_evento_um(db, dfe_factory):
+            break
+        out["dfe_eventos"] += 1
+    for _ in range(10):
+        if not dfe.processar_inutilizacao_um(db, dfe_factory):
+            break
+        out["dfe_inutilizacoes"] += 1
+    out["distribuidos"] = dfe.distribuir(db, dfe_factory)
 
 
 def main():
