@@ -235,12 +235,14 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
     <div v-if="pode.editar()" class="ct-actions mt-5">
       <button v-if="det.status === 'rascunho'" class="ct-btn sm" @click="acao('enviar-para-aprovacao', 'Enviada para aprovação.')">Enviar para aprovação</button>
       <button v-if="['aguardando_aprovacao', 'rascunho'].includes(det.status)" class="ct-btn ct-btn--primary sm" @click="acao('aprovar', 'Aprovada. O worker fará a transmissão.')"><Icon nome="check" />Aprovar</button>
-      <button v-if="det.status === 'bloqueado'" class="ct-btn sm" @click="acao('reprocessar', 'Reprocessada.')">Reprocessar</button>
+      <button v-if="['bloqueado', 'rejeitado'].includes(det.status)" class="ct-btn sm"
+              :title="det.status === 'rejeitado' ? 'Corrija o cadastro antes. A nota volta para aprovação com os dados atuais e a nova DPS recebe o próximo número; a DPS rejeitada fica no histórico.' : 'Refaz a nota com o cadastro atual e devolve para aprovação'"
+              @click="acao('reprocessar', 'Reprocessada. Confira e aprove.')">Reprocessar</button>
       <button v-if="det.status === 'bloqueado' && det.document_id && pode.admin()" class="ct-btn sm perigo"
               title="Somente após confirmar no portal que a DPS NÃO foi registrada" @click="acao('reenviar-mesma-dps', 'Reenvio da mesma DPS autorizado.')">Reenviar a mesma DPS</button>
       <button v-if="det.status === 'autorizado'" class="ct-btn sm" @click="acao('reenviar-email', 'E-mail reenfileirado.')">Reenviar e-mail</button>
       <button v-if="det.status === 'autorizado'" class="ct-btn sm perigo" @click="canc.aberto = true">Cancelar NFS-e</button>
-      <button v-if="['rascunho', 'aguardando_aprovacao', 'bloqueado', 'rejeitado'].includes(det.status) && !det.documento?.transmitido_em"
+      <button v-if="det.status === 'rejeitado' || (['rascunho', 'aguardando_aprovacao', 'bloqueado'].includes(det.status) && !det.documento?.transmitido_em)"
               class="ct-btn sm perigo" @click="acao('descartar', 'Descartada (sem efeito fiscal).')">Descartar</button>
     </div>
     <div v-if="canc.aberto" class="mt-4">

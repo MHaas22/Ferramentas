@@ -617,7 +617,7 @@ def aprovar(db: Session, job: EmissionJob, user_id, role: str) -> None:
 
 
 def descartar(db: Session, job: EmissionJob) -> None:
-    if job.document_id:
+    if job.document_id and job.status != "rejeitado":  # rejeição definitiva da SEFIN: nenhuma NFS-e foi gerada
         doc = db.get(FiscalDocument, job.document_id)
         if doc and doc.transmitido_em is not None:
             raise AcaoInvalida("Documento já transmitido: use consulta/cancelamento fiscal, não descarte local")
@@ -627,11 +627,15 @@ def descartar(db: Session, job: EmissionJob) -> None:
 
 
 def reprocessar(db: Session, job: EmissionJob) -> None:
-    """Para jobs bloqueados: sem documento → refaz snapshot com o cadastro atual e pede aprovação;
-    com documento → volta para consulta (resultado_incerto). Nunca gera novo número."""
-    if job.status not in ("bloqueado",):
-        raise AcaoInvalida("Somente jobs bloqueados podem ser reprocessados")
-    if job.document_id:
+    """Bloqueado sem documento → refaz o snapshot com o cadastro atual e pede aprovação.
+    Bloqueado com documento → volta para consulta (resultado_incerto), sem novo número.
+    Rejeitado pela SEFIN (rejeição definitiva, nenhuma NFS-e gerada) → a DPS rejeitada fica guardada como
+    histórico e o job volta para aprovação com o cadastro atual; a nova DPS recebe o próximo número."""
+    if job.status not in ("bloqueado", "rejeitado"):
+        raise AcaoInvalida("Somente notas bloqueadas ou rejeitadas podem ser reprocessadas")
+    if job.status == "rejeitado":
+        job.document_id = None  # o documento rejeitado continua no banco (status rejeitado) para auditoria
+    elif job.document_id:
         job.status, job.status_motivo = "resultado_incerto", "Reprocessamento manual: consultar situação"
         job.consultas_incerto = 0
         job.next_attempt_at = utcnow()

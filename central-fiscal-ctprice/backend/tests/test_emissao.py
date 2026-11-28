@@ -262,6 +262,46 @@ def test_rejeicao_nao_e_reenviada(db, cenario):
     assert emission.processar_um(db, fabrica(), agora=AGORA + dt.timedelta(days=1)) is None
 
 
+def test_rejeitada_pode_ser_reprocessada_com_cadastro_corrigido(db, cenario):
+    """Rejeição definitiva da SEFIN (ex.: E0313 em 28/11/2026): a nota volta para aprovação com o cadastro atual,
+    a DPS rejeitada fica guardada como histórico e a nova DPS recebe o próximo número."""
+    emission.agendar(db, AGORA)
+    j = emission.processar_um(db, fabrica("rejeitar"), agora=AGORA)
+    rejeitado = db.get(FiscalDocument, j.document_id)
+    assert j.status == "rejeitado" and rejeitado.transmitido_em is not None
+    cenario["service"].descricao = "Descrição corrigida após a rejeição"
+    db.commit()
+    emission.reprocessar(db, j)
+    assert j.status == "aguardando_aprovacao" and j.document_id is None
+    assert j.snapshot["descricao"].startswith("Descrição corrigida")
+    emission.aprovar(db, j, None, "admin")
+    db.commit()
+    j = emission.processar_um(db, fabrica(), agora=AGORA + dt.timedelta(minutes=5))
+    novo = db.get(FiscalDocument, j.document_id)
+    assert j.status == "autorizado" and novo.id != rejeitado.id
+    assert int(novo.numero_dps) == int(rejeitado.numero_dps) + 1
+    db.refresh(rejeitado)
+    assert rejeitado.status == "rejeitado"  # histórico preservado
+
+
+def test_rejeitada_pode_ser_descartada(db, cenario):
+    emission.agendar(db, AGORA)
+    j = emission.processar_um(db, fabrica("rejeitar"), agora=AGORA)
+    emission.descartar(db, j)
+    assert j.status == "cancelado"
+    assert db.get(FiscalDocument, j.document_id).status == "rejeitado"
+
+
+def test_transmitida_sem_rejeicao_nao_pode_ser_descartada(db, cenario):
+    emission.agendar(db, AGORA)
+    j = emission.processar_um(db, fabrica("timeout_apos_autorizar"), agora=AGORA)
+    assert j.status == "resultado_incerto"
+    with pytest.raises(emission.AcaoInvalida):
+        emission.descartar(db, j)
+    with pytest.raises(emission.AcaoInvalida):
+        emission.reprocessar(db, j)
+
+
 def test_hash_alterado_bloqueia(db, cenario):
     emission.agendar(db, AGORA)
     j = emission.processar_um(db, fabrica("indisponivel"), agora=AGORA)
