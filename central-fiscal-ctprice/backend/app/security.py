@@ -74,6 +74,12 @@ def limpar_documento(v: str | None) -> str:
     return _ONLY.sub("", str(v)).upper()
 
 
+def limpar_telefone(v: str | None) -> str | None:
+    """Telefone só com dígitos (XSD da DPS: [0-9]{6,20}); '(67) 3313-7300' -> '6733137300'."""
+    d = re.sub(r"\D", "", str(v or ""))
+    return d or None
+
+
 def cpf_valido(cpf: str) -> bool:
     if not re.fullmatch(r"\d{11}", cpf) or cpf == cpf[0] * 11:
         return False

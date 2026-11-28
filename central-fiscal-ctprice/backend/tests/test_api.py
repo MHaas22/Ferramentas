@@ -292,3 +292,13 @@ def test_avisos_na_tela_de_nota_autorizada_e_cancelamento(client, db, cenario):
     emission.processar_evento(db)
     itens = client.get("/api/notificacoes", headers=h, params={"desde": depois}).json()["itens"]
     assert [i["tipo"] for i in itens] == ["cancelada"]
+
+
+def test_cadastro_guarda_telefone_so_com_digitos():
+    from app.api.cadastros import CustomerIn, IssuerIn
+    import uuid as _u
+    i = IssuerIn(cnpj="11.222.333/0001-81", razao_social="Emissor Fictício", municipio_ibge="5002704", uf="MS",
+                 op_simples_nacional="1", telefone="(67) 3313-7300")
+    assert i.telefone == "6733137300"
+    c = CustomerIn(issuer_id=_u.uuid4(), razao_social="Tomador Fictício", telefone=" - ")
+    assert c.telefone is None

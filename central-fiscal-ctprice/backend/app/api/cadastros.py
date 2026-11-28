@@ -16,7 +16,7 @@ from ..fiscal import lista_servicos
 from ..db import get_db
 from ..deps import Ctx, tenant_ctx
 from ..models import Certificate, Customer, Holiday, Issuer, RecurrenceRule, ServiceProfile, utcnow
-from ..security import cnpj_valido, encrypt, limpar_documento, tipo_documento
+from ..security import cnpj_valido, encrypt, limpar_documento, limpar_telefone, tipo_documento
 from ..services import audit
 from ..services.certs import CertificadoInvalido, carregar_pfx
 from .common import apply, owned, to_dict
@@ -61,6 +61,11 @@ class IssuerIn(BaseModel):
     emissao_api_confirmada: bool = False
     enviar_im_prestador: bool = False  # IM na DPS só se cadastrada no CNC NFS-e do município (E0120)
     ativo: bool = True
+
+    @field_validator("telefone")
+    @classmethod
+    def _fone(cls, v):
+        return limpar_telefone(v)
 
     @field_validator("cnpj")
     @classmethod
@@ -198,6 +203,11 @@ class CustomerIn(BaseModel):
     ind_ie_dest: str | None = Field(None, pattern=r"^[129]$")
     exterior: bool = False
     ativo: bool = True
+
+    @field_validator("telefone")
+    @classmethod
+    def _fone(cls, v):
+        return limpar_telefone(v)
 
 
 def _norm_customer(body: CustomerIn) -> dict:

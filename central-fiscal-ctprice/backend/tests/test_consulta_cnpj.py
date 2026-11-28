@@ -70,7 +70,7 @@ def test_brasilapi_normaliza_cartao_cnpj():
     assert (d["numero"], d["bairro"], d["cep"], d["complemento"]) == ("65", "CENTRO", "20031170", None)
     assert (d["municipio_ibge"], d["municipio_nome"], d["uf"]) == ("3304557", "RIO DE JANEIRO", "RJ")
     assert d["cnae"] == "0600001"  # zero à esquerda preservado (7 dígitos, como o cadastro exige)
-    assert d["telefone"] == "(21) 2166-0000"
+    assert d["telefone"] == "2121660000"  # só dígitos: formato aceito na DPS
     assert d["situacao_cadastral"] == "ATIVA"
     assert d["op_simples_nacional_sugerido"] is None  # BrasilAPI sem informação do Simples: não sugere
     assert d["fonte"].startswith("BrasilAPI")
