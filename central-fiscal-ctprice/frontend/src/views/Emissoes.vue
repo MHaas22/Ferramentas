@@ -39,6 +39,12 @@ async function carregar() {
 }
 let t: number | undefined, auto: number | undefined
 watch(filtro, () => { clearTimeout(t); t = window.setTimeout(carregar, 250) }, { deep: true, immediate: true })
+// aviso "Abrir a nota" (qualquer tela): /emissoes?abrir=<job>
+watch(() => route.query.abrir, (id) => {
+  if (typeof id !== 'string' || !id) return
+  abrir({ id })
+  router.replace({ query: { ...route.query, abrir: undefined } })
+}, { immediate: true })
 onMounted(() => { auto = window.setInterval(() => sub.value === 'fila' && !det.value && carregar(), 30000) })
 onBeforeUnmount(() => clearInterval(auto))
 const aprovaveis = computed(() => jobs.value.filter(j => j.status === 'aguardando_aprovacao'))
@@ -150,6 +156,15 @@ async function criarLote() {
     for (const id of r.ids) { await api.post(`/api/emissoes/${id}/enviar-para-aprovacao`).catch(() => null); envio.feito++ }
     avisar(`${r.criados} emissão(ões) criada(s) e enviadas para aprovação.`); router.push('/emissoes')
   } catch (e) { falha(e) } finally { Object.assign(envio, { feito: 0, total: 0 }) }
+}
+const SITUACAO_EVENTO: Record<string, string> = {
+  pendente: 'Aguardando envio', registrado: 'Homologado (NFS-e cancelada)', rejeitado: 'Recusado',
+  resultado_incerto: 'Sem resposta: confira na Consulta Pública',
+}
+function retornoEvento(e: any): string {
+  const r = e.resposta || {}
+  const msgs = (r.mensagens || []).map((m: any) => [m.Codigo || m.codigo, m.Descricao || m.descricao].filter(Boolean).join(' ')).filter(Boolean)
+  return msgs.join('; ') || r.erro || (r.envios ? `Envios: ${r.envios}` : '—')
 }
 const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Serviço não prestado' }, { v: '9', t: '9 — Outros' }]
 </script>
@@ -290,8 +305,9 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
           <button class="ct-btn sm" @click="copiarChave"><Icon nome="check" />Copiar chave</button>
         </div>
       </div>
-      <div v-if="det.eventos?.length" class="ct-table-wrap mt-4"><table class="ct-table"><thead><tr><th>Evento</th><th>Situação</th><th>Motivo</th><th>Data</th></tr></thead>
-        <tbody><tr v-for="e in det.eventos" :key="e.id"><td>{{ e.tipo }}</td><td>{{ e.status }}</td><td>{{ e.motivo }}</td><td>{{ dataHoraBR(e.created_at) }}</td></tr></tbody></table></div>
+      <div v-if="det.eventos?.length" class="ct-table-wrap mt-4"><table class="ct-table"><thead><tr><th>Evento</th><th>Situação</th><th>Motivo</th><th>Retorno do Sistema Nacional</th><th>Data</th></tr></thead>
+        <tbody><tr v-for="e in det.eventos" :key="e.id"><td>{{ e.tipo }}</td><td>{{ SITUACAO_EVENTO[e.status] || e.status }}</td><td>{{ e.motivo }}</td>
+          <td class="text-xs">{{ retornoEvento(e) }}</td><td>{{ dataHoraBR(e.updated_at || e.created_at) }}</td></tr></tbody></table></div>
       <div v-if="det.emails?.length" class="ct-table-wrap mt-4"><table class="ct-table"><thead><tr><th>E-mail</th><th>Situação</th><th>Tentativas</th><th>Enviado</th></tr></thead>
         <tbody><tr v-for="e in det.emails" :key="e.id"><td>{{ e.destinatarios }}</td><td>{{ e.status }}<div v-if="e.ultimo_erro" class="text-xs" style="color:var(--ct-bad)">{{ e.ultimo_erro }}</div></td><td>{{ e.tentativas }}</td><td>{{ dataHoraBR(e.enviado_em) }}</td></tr></tbody></table></div>
     </template>

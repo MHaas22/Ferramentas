@@ -263,3 +263,32 @@ def test_email_da_nota_so_sai_pelo_botao_e_sem_duplicar_na_fila(client, db, cena
     r = client.post(f"/api/emissoes/{j['id']}/enviar-email", headers=h)
     assert r.status_code == 200 and r.json()["envio"] == 1
     assert client.post(f"/api/emissoes/{j['id']}/enviar-email", headers=h).status_code == 409  # já na fila
+
+
+def test_avisos_na_tela_de_nota_autorizada_e_cancelamento(client, db, cenario):
+    """Michael (28/11/2026): a página avisa assim que a nota é autorizada e quando o cancelamento é homologado."""
+    import datetime as dt
+
+    from app.services import emission
+    criar_usuario(db, cenario["tenant"].id)
+    h = login(client, tenant_id=cenario["tenant"].id)
+    antes = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=5)).isoformat()
+    corpo = {"issuer_id": str(cenario["issuer"].id), "customer_id": str(cenario["customer"].id),
+             "service_profile_id": str(cenario["service"].id), "valor": "250.00", "competencia": "2026-11-01"}
+    j = client.post("/api/emissoes/avulsa", headers=h, json=corpo).json()
+    client.post(f"/api/emissoes/{j['id']}/enviar-para-aprovacao", headers=h)
+    client.post(f"/api/emissoes/{j['id']}/aprovar", headers=h)
+    assert client.get("/api/notificacoes", headers=h, params={"desde": antes}).json()["itens"] == []
+    emission.processar_um(db)
+    r = client.get("/api/notificacoes", headers=h, params={"desde": antes}).json()
+    assert [i["tipo"] for i in r["itens"]] == ["autorizada"] and r["itens"][0]["job_id"] == j["id"]
+    assert r["itens"][0]["numero"] and r["itens"][0]["tomador"]
+    depois = r["agora"]
+    assert client.get("/api/notificacoes", headers=h, params={"desde": depois}).json()["itens"] == []  # não repete
+    assert client.post(f"/api/emissoes/{j['id']}/cancelar-nfse", headers=h,
+                       json={"codigo_motivo": "3", "motivo": "Motivo fora da tabela oficial"}).status_code == 422
+    assert client.post(f"/api/emissoes/{j['id']}/cancelar-nfse", headers=h,
+                       json={"codigo_motivo": "1", "motivo": "Erro na emissão da nota de teste"}).status_code == 200
+    emission.processar_evento(db)
+    itens = client.get("/api/notificacoes", headers=h, params={"desde": depois}).json()["itens"]
+    assert [i["tipo"] for i in itens] == ["cancelada"]

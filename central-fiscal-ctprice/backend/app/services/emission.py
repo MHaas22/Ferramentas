@@ -572,9 +572,18 @@ def montar_pedido_cancelamento(doc: FiscalDocument, issuer: Issuer, cod_motivo: 
     return root, ident
 
 
-def processar_evento(db: Session, client_factory: ClientFactory | None = None) -> FiscalEvent | None:
+EVENTO_REENVIOS = 3  # resultado incerto: reenvia o MESMO pedido assinado (mesmo Id) até 3 vezes
+EVENTO_ESPERA = dt.timedelta(minutes=5)
+
+
+def processar_evento(db: Session, client_factory: ClientFactory | None = None,
+                     agora: dt.datetime | None = None) -> FiscalEvent | None:
+    agora = agora or utcnow()
     db.expire_all()
-    ev = db.scalar(select(FiscalEvent).where(FiscalEvent.status == "pendente")
+    ev = db.scalar(select(FiscalEvent).where(or_(
+        FiscalEvent.status == "pendente",
+        and_(FiscalEvent.status == "resultado_incerto", FiscalEvent.updated_at <= agora - EVENTO_ESPERA,
+             func.coalesce(FiscalEvent.resposta["envios"].as_integer(), 1) < EVENTO_REENVIOS)))
                    .order_by(FiscalEvent.created_at).limit(1).with_for_update(skip_locked=True))
     if not ev:
         return None
@@ -589,20 +598,29 @@ def processar_evento(db: Session, client_factory: ClientFactory | None = None) -
         ev.status, ev.resposta = "rejeitado", {"erro": "Ambiente do documento difere do emissor"}
         db.commit()
         return ev
+    base = doc.xml_dps_path.rsplit("/", 1)[0]
+    envios = int((ev.resposta or {}).get("envios") or 0)
     try:
         mat = material_certificado(db, issuer, doc.ambiente)
-        xml, ident = montar_pedido_cancelamento(doc, issuer, ev.codigo_motivo or "9", ev.motivo)
-        assinado = serializar(assinar(xml, ident, mat))
+        if ev.xml_pedido_path and storage.exists(ev.xml_pedido_path):
+            assinado = storage.read(ev.xml_pedido_path)  # reenvio: o mesmo pedido, nunca um segundo pedido
+        else:
+            xml, ident = montar_pedido_cancelamento(doc, issuer, ev.codigo_motivo or "9", ev.motivo)
+            assinado = serializar(assinar(xml, ident, mat))
+            ev.xml_pedido_path = storage.write_once(f"{base}/{doc.chave_acesso}-ped-canc-{ev.id.hex[:8]}.xml", assinado)
     except Exception as e:
         ev.status, ev.resposta = "rejeitado", {"erro": str(e)[:300]}
         db.commit()
         return ev
-    base = doc.xml_dps_path.rsplit("/", 1)[0]
-    ev.xml_pedido_path = storage.write_once(f"{base}/{doc.chave_acesso}-ped-canc-{ev.id.hex[:8]}.xml", assinado)
+    ev.resposta = {**(ev.resposta or {}), "envios": envios + 1}
     db.commit()
     client = (client_factory or cliente_padrao)(db, doc.ambiente, mat)
-    res = client.registrar_evento(doc.chave_acesso, assinado)
-    ev.resposta = {"tipo": res.tipo, "mensagens": res.mensagens[:20], "bruto": res.bruto}
+    try:
+        res = client.registrar_evento(doc.chave_acesso, assinado)
+    except Exception as e:  # noqa: BLE001 — rede: não se sabe se o Sistema Nacional recebeu
+        from .sefin import Resultado
+        res = Resultado("incerto", mensagens=[{"codigo": "REDE", "descricao": f"{type(e).__name__}: {str(e)[:200]}"}])
+    ev.resposta = {"tipo": res.tipo, "mensagens": res.mensagens[:20], "bruto": res.bruto, "envios": envios + 1}
     if res.tipo == "autorizado":
         ev.status = "registrado"
         if res.xml_nfse:

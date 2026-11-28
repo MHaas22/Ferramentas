@@ -10,7 +10,7 @@ from sqlalchemy import func, select, text
 from app.db import SessionLocal
 from app.models import (
     Certificate, EmailJob, EmissionJob, FiscalDocument, FiscalEvent, RecurrenceAdjustment, RecurrenceOverride,
-    SimulatedSefinRecord,
+    SimulatedSefinRecord, utcnow,
 )
 from app.security import encrypt
 from app.services import email as email_svc
@@ -553,3 +553,34 @@ def test_reprocessar_rejeitada_por_e0120_desliga_envio_da_im(db, cenario):
     r = emission.reprocessar(db, j)
     assert cenario["issuer"].enviar_im_prestador is False and "E0120" in r["correcoes"][0]
     assert j.status == "aguardando_aprovacao" and j.snapshot["issuer"]["enviar_im_prestador"] is False
+
+
+def test_cancelamento_incerto_reenvia_o_mesmo_pedido_e_para_em_3(db, cenario):
+    """Rede caiu no envio do evento: reenvia o MESMO pedido assinado depois de 5 min, no máximo 3 envios."""
+    j = _autorizado(db)
+    db.add(FiscalEvent(tenant_id=j.tenant_id, document_id=j.document_id, tipo="cancelamento",
+                       codigo_motivo="1", motivo="Erro na emissão do documento de teste"))
+    db.commit()
+    enviados = []
+
+    class Cai(SimuladorSefin):
+        def registrar_evento(self, chave, xml):
+            enviados.append(xml)
+            raise ConnectionError("conexão interrompida")
+
+    def f(db_, amb, mat):
+        return Cai(db_)
+    ev = emission.processar_evento(db, f)
+    assert ev.status == "resultado_incerto" and ev.resposta["envios"] == 1
+    assert emission.processar_evento(db, f) is None  # espera 5 minutos
+    t = utcnow() + dt.timedelta(minutes=6)
+    assert emission.processar_evento(db, f, agora=t).resposta["envios"] == 2
+    db.execute(text("update fiscal_events set updated_at = now() - interval '1 hour'"))
+    db.commit()
+    assert emission.processar_evento(db, f, agora=t + dt.timedelta(hours=1)).resposta["envios"] == 3
+    db.execute(text("update fiscal_events set updated_at = now() - interval '2 hour'"))
+    db.commit()
+    assert emission.processar_evento(db, f, agora=t + dt.timedelta(hours=2)) is None  # parou: conferir no portal
+    assert len(enviados) == 3 and len(set(enviados)) == 1  # sempre o mesmo pedido
+    ev = emission.processar_evento(db, fabrica()) or db.scalar(select(FiscalEvent))
+    assert db.get(FiscalDocument, j.document_id).status == "autorizado"
