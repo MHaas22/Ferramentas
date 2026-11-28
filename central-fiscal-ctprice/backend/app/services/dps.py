@@ -56,10 +56,29 @@ def _money(v) -> str:
     return str(Decimal(v).quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN))
 
 
+# TSString do XSD: começa e termina sem espaço e não aceita quebra de linha nem tabulação.
+_TSSTRING = re.compile(r"[!-\u00ff]([ -\u00ff]*[!-\u00ff])?")
+
+
+def texto_livre(v) -> str:
+    """Junta espaços repetidos (e quebras de linha) num só e tira os do começo e do fim."""
+    return re.sub(r"\s+", " ", str(v or "")).strip()
+
+
+def tsstring_invalida(v: str) -> str | None:
+    """Motivo pelo qual o texto não passa no TSString do XSD, ou None se passa."""
+    if not _TSSTRING.fullmatch(v or ""):
+        fora = sorted({c for c in v if not (" " <= c <= "\u00ff")})
+        if fora:
+            return "caracteres não aceitos pela SEFIN: " + " ".join(fora)
+        return "texto vazio ou com espaço no começo/fim"
+    return None
+
+
 def _sub(parent, tag: str, text: str | None = None):
     el = etree.SubElement(parent, f"{{{NS}}}{tag}")
     if text is not None:
-        el.text = str(text)
+        el.text = texto_livre(text)  # XSD (TSString): espaço no fim dá E1235/E1229; códigos não têm espaço
     return el
 
 
@@ -342,6 +361,30 @@ def validar_xsd(xml: etree._Element, *, assinado: bool, ambiente: str = "homolog
     if not assinado:
         erros = [x for x in erros if "Signature" not in x]
     return erros
+
+
+def _xsd_evento(ambiente: str) -> Path | None:
+    """pedRegEvento do pacote oficial do ambiente; na falta, a cópia de referência (xsd/referencia/nfse)."""
+    for d in (xsd_dir_nfse(ambiente), Path(get_settings().xsd_dir) / "referencia" / "nfse"):
+        achados = sorted(d.glob("pedRegEvento_v*.xsd")) if d.is_dir() else []
+        if achados:
+            return achados[-1]
+    return None
+
+
+def validar_xsd_evento(xml: etree._Element, *, assinado: bool, ambiente: str) -> list[str]:
+    """Valida o pedido de evento (cancelamento) antes de enviar. Lista vazia = ok (ou XSD indisponível)."""
+    p = _xsd_evento(ambiente)
+    if p is None:
+        return []
+    chave = str(p.resolve())
+    if chave not in _schema_cache:
+        _schema_cache[chave], ajustes_xsd[chave] = carregar_schema(chave)
+    sch = _schema_cache[chave]
+    if sch.validate(xml):
+        return []
+    erros = [f"linha {er.line}: {er.message}" for er in sch.error_log]
+    return [x for x in erros if assinado or "Signature" not in x]
 
 
 def serializar(xml: etree._Element) -> bytes:

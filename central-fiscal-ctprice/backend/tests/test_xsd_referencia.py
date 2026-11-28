@@ -298,3 +298,65 @@ def test_reprocessar_tira_pontuacao_do_cadastro(db, cenario):
     assert any("Telefone do tomador" in c for c in r["correcoes"])
     assert db.get(Issuer, cenario["issuer"].id).telefone == "6733137300"
     assert db.get(Customer, cenario["customer"].id).telefone == "6733130000"
+
+
+@pytest.fixture
+def xsd_evento(monkeypatch):
+    from app.services import dps
+    monkeypatch.setattr(dps, "_xsd_evento", lambda ambiente: REF / "nfse" / "pedRegEvento_v1.01.xsd")
+
+
+def test_cancelamento_com_espaco_no_fim_do_motivo(db, cenario, xsd_evento):
+    """28/11/2026: E1235 em produção, xMotivo 'nota fiscal emitida para teste via emissor próprio ' (espaço no fim)."""
+    emission.agendar(db, AGORA)
+    job = emission.processar_um(db, fabrica(), agora=AGORA)
+    doc = db.get(FiscalDocument, job.document_id)
+    db.add(FiscalEvent(tenant_id=job.tenant_id, document_id=doc.id, tipo="cancelamento", codigo_motivo="1",
+                       motivo="nota fiscal emitida  para teste via emissor próprio "))
+    db.commit()
+    ev = emission.processar_evento(db, fabrica())
+    xml = storage.read(ev.xml_pedido_path)
+    assert_valido(xml, "nfse/pedRegEvento_v1.01.xsd")
+    assert b"<xMotivo>nota fiscal emitida para teste via emissor pr\xc3\xb3prio</xMotivo>" in xml
+
+
+def test_pedido_fora_do_xsd_nao_e_enviado(db, cenario, xsd_evento):
+    emission.agendar(db, AGORA)
+    job = emission.processar_um(db, fabrica(), agora=AGORA)
+    doc = db.get(FiscalDocument, job.document_id)
+    db.add(FiscalEvent(tenant_id=job.tenant_id, document_id=doc.id, tipo="cancelamento", codigo_motivo="1",
+                       motivo="motivo com travessão — fora do latin-1"))
+    db.commit()
+    enviados = []
+
+    class Cli:
+        def registrar_evento(self, *a):
+            enviados.append(a)
+    ev = emission.processar_evento(db, lambda *a: Cli())
+    assert ev.status == "rejeitado" and "não enviado" in ev.resposta["erro"] and not enviados
+
+
+def test_api_cancelamento_valida_motivo(client, db, cenario, xsd_evento):
+    from .conftest import criar_usuario, login
+    criar_usuario(db, cenario["tenant"].id)
+    h = login(client, tenant_id=cenario["tenant"].id)
+    emission.agendar(db, AGORA)
+    job = emission.processar_um(db, fabrica(), agora=AGORA)
+    url = f"/api/emissoes/{job.id}/cancelar-nfse"
+    r = client.post(url, json={"codigo_motivo": "1", "motivo": "  curto demais     "}, headers=h)
+    assert r.status_code == 422 and "15 caracteres" in r.text
+    r = client.post(url, json={"codigo_motivo": "1", "motivo": "emitida com travessão — erro"}, headers=h)
+    assert r.status_code == 422 and "não aceitos" in r.text
+    r = client.post(url, json={"codigo_motivo": "1", "motivo": "nota fiscal emitida para teste via emissor próprio "},
+                    headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["motivo"] == "nota fiscal emitida para teste via emissor próprio"
+
+
+def test_dps_com_descricao_com_quebras_e_espacos_valida(db, cenario):
+    cenario["rule"].descricao_complementar = "  Referente ao mês\n\nde março   "
+    db.commit()
+    emission.agendar(db, AGORA)
+    job = emission.processar_um(db, fabrica(), agora=AGORA)
+    assert job.status == "autorizado", job.status_motivo
+    assert_valido(storage.read(db.get(FiscalDocument, job.document_id).xml_dps_path), "nfse/DPS_v1.01.xsd")

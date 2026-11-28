@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -248,7 +248,22 @@ def enviar_aprovacao(jid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx("fiscal")), d
 # ------------------------------------------------------------------ cancelamento (evento fiscal)
 class CancelIn(BaseModel):
     codigo_motivo: str = Field(pattern=r"^[129]$")  # TSCodJustCanc: 1 erro na emissão, 2 serviço não prestado, 9 outros
-    motivo: str = Field(min_length=15, max_length=255)
+    motivo: str
+
+    @field_validator("motivo")
+    @classmethod
+    def _motivo(cls, v):
+        # TSMotivo: TSString de 15 a 255 caracteres. Espaço no fim deu E1235 em produção (28/11/2026).
+        from ..services.dps import texto_livre, tsstring_invalida
+        v = texto_livre(v)
+        if len(v) < 15:
+            raise ValueError("a justificativa precisa ter pelo menos 15 caracteres (sem contar espaços nas pontas)")
+        if len(v) > 255:
+            raise ValueError("a justificativa pode ter no máximo 255 caracteres")
+        erro = tsstring_invalida(v)
+        if erro:
+            raise ValueError(erro)
+        return v
 
 
 @router.post("/emissoes/{jid}/cancelar-nfse")
@@ -264,6 +279,13 @@ def cancelar_nfse(jid: uuid.UUID, body: CancelIn, ctx: Ctx = Depends(tenant_ctx(
     if db.scalar(select(FiscalEvent.id).where(FiscalEvent.document_id == doc.id, FiscalEvent.tipo == "cancelamento",
                                               FiscalEvent.status.in_(("pendente", "registrado", "resultado_incerto")))):
         raise HTTPException(409, "Já existe pedido de cancelamento para esta NFS-e")
+    from ..services.dps import validar_xsd_evento
+    from ..services.emission import montar_pedido_cancelamento
+    issuer = db.get(Issuer, doc.issuer_id)
+    xml, _ = montar_pedido_cancelamento(doc, issuer, body.codigo_motivo, body.motivo)
+    erros = validar_xsd_evento(xml, assinado=False, ambiente=doc.ambiente)
+    if erros:  # recusa na hora, sem gastar envio na SEFIN
+        raise HTTPException(422, "Pedido de cancelamento fora do leiaute: " + "; ".join(erros[:3]))
     ev = FiscalEvent(tenant_id=ctx.tenant_id, document_id=doc.id, tipo="cancelamento", codigo_evento="101101",
                      codigo_motivo=body.codigo_motivo, motivo=body.motivo, created_by=ctx.user.id)
     db.add(ev)
