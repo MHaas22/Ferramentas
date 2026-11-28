@@ -9,6 +9,7 @@ import { useEmissores } from '../../comum'
 import { AMBIENTE, dataBR, documentoBR } from '../../format'
 import { avisar, falha, pode } from '../../store'
 import { aplicarCartaoCnpj, somenteCnpj } from '../../cnpj'
+import { avisarInvalido } from '../../validacao'
 
 const { emissores, carregarEmissores } = useEmissores()
 const vazio = () => ({ id: '', cnpj: '', razao_social: '', nome_fantasia: '', inscricao_municipal: '', municipio_ibge: '', municipio_nome: '', uf: 'MS', inscricao_estadual: '', crt: '', cnae: '',
@@ -133,7 +134,7 @@ async function producao(autorizar: boolean) {
   </section>
 
   <Modal v-if="aberto" :titulo="form.id ? 'Editar emissor' : 'Novo emissor'" largo @fechar="aberto = false">
-    <form @submit.prevent="salvar">
+    <form @submit.prevent="salvar" @invalid.capture="avisarInvalido">
       <div class="ct-fields">
         <div class="ct-field span-2"><label>CNPJ</label>
           <div class="flex gap-2"><input v-model="form.cnpj" class="ct-input" required placeholder="00.000.000/0000-00" @input="aoDigitarCnpj" @keydown.enter.prevent="consultarCnpj(true)">
@@ -151,14 +152,14 @@ async function producao(autorizar: boolean) {
             Fonte: {{ cartao.dados.fonte }}. Inscrição municipal, IE e regime tributário não constam do cartão: confira com o contador.
           </Aviso></div>
         <div class="ct-field"><label>Inscrição municipal</label><input v-model="form.inscricao_municipal" class="ct-input"></div>
-        <div class="ct-field"><label>Município (código IBGE)</label><input v-model="form.municipio_ibge" class="ct-input" required pattern="\d{7}" placeholder="5002704"></div>
+        <div class="ct-field"><label>Município (código IBGE)</label><input v-model="form.municipio_ibge" class="ct-input" required pattern="\d{7}" title="7 dígitos" placeholder="5002704"></div>
         <div class="ct-field"><label>Nome do município</label><input v-model="form.municipio_nome" class="ct-input" placeholder="CAMPO GRANDE"></div>
         <div class="ct-field"><label>UF</label><input v-model="form.uf" class="ct-input" required maxlength="2"></div>
         <div class="ct-field"><label>Inscrição estadual (NF-e/NFC-e)</label><input v-model="form.inscricao_estadual" class="ct-input"></div>
         <div class="ct-field"><label>CRT (NF-e)</label><select v-model="form.crt" class="ct-select"><option value="">—</option>
           <option value="1">1 — Simples Nacional</option><option value="2">2 — SN excesso de sublimite</option><option value="3">3 — Regime normal</option><option value="4">4 — MEI</option></select></div>
-        <div class="ct-field"><label>CNAE</label><input v-model="form.cnae" class="ct-input" pattern="\d{7}"></div>
-        <div class="ct-field"><label>CEP</label><input v-model="form.cep" class="ct-input" pattern="\d{8}" placeholder="somente números"></div>
+        <div class="ct-field"><label>CNAE</label><input v-model="form.cnae" class="ct-input" pattern="\d{7}" title="7 dígitos, sem pontuação"></div>
+        <div class="ct-field"><label>CEP</label><input v-model="form.cep" class="ct-input" pattern="\d{8}" title="8 números, sem traço" placeholder="somente números"></div>
         <div class="ct-field"><label>Logradouro</label><input v-model="form.logradouro" class="ct-input"></div>
         <div class="ct-field"><label>Número</label><input v-model="form.numero" class="ct-input"></div>
         <div class="ct-field"><label>Bairro</label><input v-model="form.bairro" class="ct-input"></div>

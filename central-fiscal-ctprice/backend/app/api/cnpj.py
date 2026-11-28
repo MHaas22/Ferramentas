@@ -29,3 +29,21 @@ def consultar_cnpj(cnpj: str, ctx: Ctx = Depends(tenant_ctx("fiscal"))):
     except cnpj_publico.ConsultaIndisponivel:
         raise HTTPException(502, "Consulta de CNPJ indisponível no momento (BrasilAPI e CNPJá sem resposta). "
                                  "Tente de novo em instantes ou preencha manualmente.") from None
+
+
+@router.get("/consulta-cep/{cep}")
+def consultar_cep(cep: str, ctx: Ctx = Depends(tenant_ctx("fiscal"))):
+    s = get_settings()
+    if not s.cnpj_consulta_habilitada:
+        raise HTTPException(503, "Consulta pública desativada (CNPJ_CONSULTA_HABILITADA=false)")
+    doc = "".join(c for c in cep if c.isdigit())
+    if len(doc) != 8:
+        raise HTTPException(422, "CEP deve ter 8 dígitos")
+    rate_limit(f"consulta-cep:{ctx.tenant_id}", 30, 60)
+    try:
+        return cnpj_publico.consultar_cep(doc, timeout=s.cnpj_consulta_timeout_s)
+    except cnpj_publico.CnpjNaoEncontrado:
+        raise HTTPException(404, "CEP não encontrado") from None
+    except cnpj_publico.ConsultaIndisponivel:
+        raise HTTPException(502, "Consulta de CEP indisponível no momento (ViaCEP sem resposta). "
+                                 "Preencha o código IBGE manualmente.") from None
