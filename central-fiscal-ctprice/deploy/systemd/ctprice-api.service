@@ -1,0 +1,21 @@
+[Unit]
+Description=CT Price NFS-e - API
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+User=ctprice
+WorkingDirectory=/opt/ctprice-nfse/backend
+EnvironmentFile=/opt/ctprice-nfse/.env
+Environment=FRONTEND_DIST=/opt/ctprice-nfse/frontend/dist
+ExecStartPre=/opt/ctprice-nfse/.venv/bin/alembic upgrade head
+ExecStart=/opt/ctprice-nfse/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/ctprice-nfse/storage
+
+[Install]
+WantedBy=multi-user.target

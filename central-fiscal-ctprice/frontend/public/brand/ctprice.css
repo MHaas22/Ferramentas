@@ -1,0 +1,136 @@
+/* =====================================================================
+   CT PRICE · Padrão visual das ferramentas internas  (v1 · nov/2026)
+   Uso: <link rel="stylesheet" href="assets/ctprice.css">
+   Estrutura: .ct-header (imagem) > .ct-nav (abas) > .ct-main > .ct-grid > .ct-card
+   Não altere este arquivo dentro de uma ferramenta: personalize no <style> da página.
+   ===================================================================== */
+:root{
+  color-scheme:light;
+  /* Marca */
+  --ct-green-950:#03361B;   /* barra de abas */
+  --ct-green-900:#05471F;   /* botão primário, títulos */
+  --ct-green-700:#0A6E35;   /* verde CT Price */
+  --ct-green-400:#2FBF5C;   /* destaque */
+  --ct-neon:#39E26B;        /* brilho / foco */
+  --ct-mint:#E5F2EA;        /* fundo dos ícones dos cards */
+  /* Neutros */
+  --ct-bg:#F3F5F8; --ct-card:#FFFFFF; --ct-ink:#14202B; --ct-muted:#5B6776;
+  --ct-line:#D9E0E8; --ct-field:#FFFFFF; --ct-field-line:#CBD3DD;
+  --ct-info-bg:#EDF2FB; --ct-info-line:#D6E1F3;
+  --ct-ok:#137A3E; --ct-warn:#9A5B00; --ct-warn-bg:#FFF6E5; --ct-bad:#B42318; --ct-bad-bg:#FDECEA;
+  /* Forma */
+  --ct-radius:14px; --ct-radius-sm:8px; --ct-shadow:0 1px 2px rgba(16,24,40,.05),0 4px 14px rgba(16,24,40,.05);
+  --ct-max:1320px;
+  --ct-font:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
+}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --ct-bg:#0D1512; --ct-card:#141F1A; --ct-ink:#E6EEE9; --ct-muted:#9AABA2; --ct-line:#24342C;
+  --ct-field:#0F1915; --ct-field-line:#2C4036; --ct-mint:#18362A; --ct-green-900:#5FD38A;
+  --ct-info-bg:#14232E; --ct-info-line:#20384A; --ct-warn-bg:#2B2213; --ct-warn:#F0B65A; --ct-bad-bg:#2E1513; --ct-bad:#FF8A80; --ct-ok:#55C08A;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  color-scheme:dark;
+  --ct-bg:#0D1512; --ct-card:#141F1A; --ct-ink:#E6EEE9; --ct-muted:#9AABA2; --ct-line:#24342C;
+  --ct-field:#0F1915; --ct-field-line:#2C4036; --ct-mint:#18362A; --ct-green-900:#5FD38A;
+  --ct-info-bg:#14232E; --ct-info-line:#20384A; --ct-warn-bg:#2B2213; --ct-warn:#F0B65A; --ct-bad-bg:#2E1513; --ct-bad:#FF8A80; --ct-ok:#55C08A;}}
+
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--ct-bg);color:var(--ct-ink);font:15px/1.5 var(--ct-font);-webkit-font-smoothing:antialiased;overflow-x:clip;
+  padding-bottom:env(safe-area-inset-bottom,0px)}
+
+/* ---------- Cabeçalho (imagem oficial) ---------- */
+.ct-header{background:#05471F;padding-top:env(safe-area-inset-top,0px)}
+.ct-header img{display:block;width:100%;height:clamp(110px,16.3vw,320px);object-fit:cover;object-position:left center}
+
+/* ---------- Barra de abas ---------- */
+.ct-nav{background:var(--ct-green-950);border-radius:0 0 18px 18px;padding:8px max(16px,3vw);
+  display:flex;gap:6px;align-items:center;overflow-x:auto;scrollbar-width:none;position:sticky;top:0;z-index:5;
+  box-shadow:0 6px 18px rgba(3,54,27,.25)}
+.ct-nav::-webkit-scrollbar{display:none}
+.ct-tab{flex:none;display:flex;align-items:center;gap:10px;min-height:48px;padding:8px 22px;border:0;border-radius:10px;
+  background:none;color:#fff;font:600 16px/1.2 var(--ct-font);cursor:pointer;position:relative;white-space:nowrap}
+.ct-tab svg{width:24px;height:24px;flex:none}
+.ct-tab + .ct-tab::before{content:"";position:absolute;left:-4px;top:12px;bottom:12px;width:1px;background:rgba(255,255,255,.35)}
+.ct-tab:hover{background:rgba(255,255,255,.08)}
+.ct-tab[aria-selected="true"]{background:#fff;color:#05471F;font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.18)}
+.ct-tab[aria-selected="true"]::before,.ct-tab[aria-selected="true"] + .ct-tab::before{display:none}
+.ct-tab:focus-visible{outline:2px solid var(--ct-neon);outline-offset:2px}
+
+/* ---------- Área principal ---------- */
+.ct-main{max-width:var(--ct-max);margin:0 auto;padding:26px max(16px,3vw) 48px;display:grid;gap:22px}
+.ct-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px;align-items:start}
+.ct-grid--wide{grid-template-columns:minmax(0,5fr) minmax(0,7fr)}
+@media (max-width:900px){.ct-grid,.ct-grid--wide{grid-template-columns:minmax(0,1fr)}}
+
+/* ---------- Card ---------- */
+.ct-card{background:var(--ct-card);border:1px solid var(--ct-line);border-radius:var(--ct-radius);box-shadow:var(--ct-shadow);padding:26px 28px}
+.ct-card-head{display:flex;gap:18px;align-items:center;margin-bottom:22px}
+.ct-ic{flex:none;width:62px;height:62px;border-radius:12px;background:var(--ct-mint);color:#05471F;display:grid;place-items:center}
+:root[data-theme="dark"] .ct-ic{color:var(--ct-green-900)}
+.ct-ic svg{width:32px;height:32px}
+.ct-card-title{margin:0;font-size:22px;line-height:1.15;font-weight:800;letter-spacing:-.01em;text-transform:uppercase;color:var(--ct-green-900);text-wrap:balance}
+.ct-card-sub{margin:4px 0 0;color:var(--ct-muted);font-size:15px}
+@media (max-width:600px){.ct-card{padding:20px 18px}.ct-ic{width:50px;height:50px}.ct-ic svg{width:26px;height:26px}.ct-card-title{font-size:18px}}
+
+/* ---------- Campos ---------- */
+.ct-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px 18px;margin-bottom:18px}
+.ct-field label,.ct-label{display:block;font-weight:700;font-size:15px;margin-bottom:6px;color:var(--ct-ink)}
+.ct-input,.ct-select{width:100%;min-height:48px;font:16px var(--ct-font);color:var(--ct-ink);background:var(--ct-field);
+  border:1px solid var(--ct-field-line);border-radius:var(--ct-radius-sm);padding:10px 14px}
+.ct-input::placeholder{color:#8A95A3}
+.ct-input.num{text-align:right;font-variant-numeric:tabular-nums}
+.ct-select{appearance:none;padding-right:40px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2314202B' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 12px center;background-size:18px}
+.ct-input:focus,.ct-select:focus{outline:2px solid var(--ct-green-400);outline-offset:0;border-color:var(--ct-green-700)}
+.ct-search{position:relative}
+.ct-search .ct-input{padding-right:44px}
+.ct-search svg{position:absolute;right:14px;top:50%;width:20px;height:20px;transform:translateY(-50%);pointer-events:none;color:var(--ct-ink)}
+.ct-inline{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:end}
+@media (max-width:520px){.ct-inline{grid-template-columns:minmax(0,1fr)}}
+
+/* ---------- Botões ---------- */
+.ct-actions{display:flex;flex-wrap:wrap;gap:16px 26px}
+.ct-btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;min-height:52px;padding:10px 26px;border-radius:var(--ct-radius-sm);
+  font:700 17px var(--ct-font);cursor:pointer;border:1px solid var(--ct-field-line);background:var(--ct-card);color:var(--ct-ink);flex:1 1 180px}
+.ct-btn svg{width:22px;height:22px;flex:none}
+.ct-btn:hover{border-color:var(--ct-green-700);background:var(--ct-mint)}
+.ct-btn--primary{background:#05471F;border-color:#05471F;color:#fff}
+.ct-btn--primary:hover{background:#0A5A2E;border-color:#0A5A2E}
+.ct-btn--fit{flex:0 0 auto}
+.ct-btn:disabled{opacity:.45;cursor:not-allowed}
+.ct-btn:focus-visible{outline:2px solid var(--ct-green-400);outline-offset:2px}
+
+/* ---------- Avisos ---------- */
+.ct-info{display:flex;gap:14px;align-items:flex-start;background:var(--ct-info-bg);border:1px solid var(--ct-info-line);border-radius:10px;padding:14px 18px;font-size:15px;margin-top:20px}
+.ct-info svg{flex:none;width:22px;height:22px;margin-top:1px}
+.ct-warn{background:var(--ct-warn-bg);color:var(--ct-warn);border-radius:10px;padding:12px 16px;font-size:14px}
+.ct-alert{border:2px solid var(--ct-bad);background:var(--ct-bad-bg);color:var(--ct-bad);border-radius:10px;padding:12px 16px;font-weight:700}
+
+/* ---------- Resultado / totais ---------- */
+.ct-total{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px;color:#fff;border-radius:12px;padding:16px 20px;margin-top:18px;
+  background:linear-gradient(120deg,#05471F 0%,#0A6E35 70%,#13914A 100%)}
+.ct-total b{font-size:clamp(22px,3vw,30px);font-variant-numeric:tabular-nums;white-space:nowrap}
+.ct-kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-top:16px}
+.ct-kv div{background:var(--ct-bg);border:1px solid var(--ct-line);border-radius:10px;padding:10px 14px}
+.ct-kv span{display:block;font-size:13px;color:var(--ct-muted)}
+.ct-kv b{font-size:18px;font-variant-numeric:tabular-nums}
+
+/* ---------- Tabelas ---------- */
+.ct-table-wrap{overflow-x:auto;border:1px solid var(--ct-line);border-radius:10px}
+.ct-table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:14px}
+.ct-table th{background:var(--ct-mint);color:var(--ct-green-900);font-weight:800;text-align:left;padding:10px 12px;white-space:nowrap}
+.ct-table td{border-top:1px solid var(--ct-line);padding:9px 12px;vertical-align:top}
+.ct-table .n{text-align:right;white-space:nowrap}
+.ct-chip{display:inline-block;font-size:12.5px;font-weight:700;padding:3px 10px;border-radius:999px;background:var(--ct-mint);color:var(--ct-green-900)}
+
+/* ---------- Rodapé ---------- */
+.ct-foot{text-align:center;color:var(--ct-muted);font-size:13px;padding:0 16px 28px}
+
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+@media print{
+  .ct-nav,.ct-actions,.noprint{display:none!important}
+  body{background:#fff}.ct-card{box-shadow:none;break-inside:avoid}
+  .ct-header,.ct-total,.ct-table th{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+}

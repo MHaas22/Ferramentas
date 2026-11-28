@@ -1,0 +1,87 @@
+@import "tailwindcss";
+
+/* Estilos do aplicativo. O padrão visual CT Price vem de /brand/ctprice.css (não alterar). */
+@theme {
+  --color-ct-950: #03361B;
+  --color-ct-900: #05471F;
+  --color-ct-700: #0A6E35;
+  --color-ct-400: #2FBF5C;
+  --color-ct-mint: #E5F2EA;
+  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+}
+
+/* Cabeçalho mais baixo nas telas internas (a imagem oficial é mantida) */
+.ct-header.app img { height: clamp(84px, 10vw, 170px); }
+
+/* Barra superior: abas + seletor de empresa + usuário */
+.ct-nav .nav-dir { margin-left: auto; display: flex; align-items: center; gap: 10px; padding-left: 12px; flex: none }
+.nav-dir select { min-height: 38px; border-radius: 8px; border: 1px solid rgba(255,255,255,.35); background: rgba(255,255,255,.08);
+  color: #fff; font: 600 14px var(--ct-font); padding: 4px 10px; max-width: 240px }
+.nav-dir select option { color: #14202B }
+.nav-dir .usuario { color: rgba(255,255,255,.85); font-size: 13px; white-space: nowrap }
+.nav-btn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid rgba(255,255,255,.35); background: none; color: #fff;
+  border-radius: 8px; min-height: 38px; padding: 4px 12px; font: 600 14px var(--ct-font); cursor: pointer }
+.nav-btn:hover { background: rgba(255,255,255,.1) }
+.nav-btn svg { width: 18px; height: 18px }
+.selo-amb { font: 800 11.5px var(--ct-font); letter-spacing: .04em; padding: 4px 10px; border-radius: 999px; text-transform: uppercase; white-space: nowrap }
+.selo-amb.simulado { background: #E5F2EA; color: #05471F }
+.selo-amb.homologacao { background: #FFF6E5; color: #9A5B00 }
+.selo-amb.producao { background: #FDECEA; color: #B42318 }
+
+/* Sub-abas (dentro de uma aba principal) */
+.sub-abas { display: flex; gap: 8px; flex-wrap: wrap }
+.sub-aba { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--ct-line); background: var(--ct-card); color: var(--ct-ink);
+  border-radius: 999px; padding: 8px 16px; font: 600 14px var(--ct-font); cursor: pointer }
+.sub-aba svg { width: 18px; height: 18px }
+.sub-aba[aria-selected="true"] { background: var(--ct-green-900); border-color: var(--ct-green-900); color: #fff }
+:root[data-theme="dark"] .sub-aba[aria-selected="true"] { color: #0D1512 }
+
+/* Botões compactos para tabelas */
+.ct-btn.sm { min-height: 38px; padding: 6px 14px; font-size: 14px; flex: 0 0 auto; gap: 6px }
+.ct-btn.sm svg { width: 18px; height: 18px }
+.ct-btn.perigo { color: var(--ct-bad); border-color: var(--ct-bad) }
+.icone-btn { display: inline-grid; place-items: center; width: 36px; height: 36px; border-radius: 8px; border: 1px solid var(--ct-line);
+  background: var(--ct-card); color: var(--ct-ink); cursor: pointer }
+.icone-btn:hover { background: var(--ct-mint) }
+.icone-btn svg { width: 18px; height: 18px }
+
+/* Situação */
+.st { white-space: nowrap }
+.st-ok { background: #E3F5EA; color: #137A3E }
+.st-info { background: var(--ct-info-bg); color: #1E4F8C }
+.st-aviso { background: var(--ct-warn-bg); color: var(--ct-warn) }
+.st-erro { background: var(--ct-bad-bg); color: var(--ct-bad) }
+.st-neutro { background: var(--ct-bg); color: var(--ct-muted); border: 1px solid var(--ct-line) }
+
+/* KPIs */
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px }
+.kpi { background: var(--ct-card); border: 1px solid var(--ct-line); border-radius: 12px; padding: 14px 16px; box-shadow: var(--ct-shadow) }
+.kpi span { display: block; font-size: 13px; color: var(--ct-muted); font-weight: 600 }
+.kpi b { display: block; font-size: 24px; font-variant-numeric: tabular-nums; color: var(--ct-green-900); margin-top: 2px }
+.kpi.erro b { color: var(--ct-bad) }
+.kpi.aviso b { color: var(--ct-warn) }
+
+/* Tabelas */
+.ct-table tbody tr:hover td { background: color-mix(in srgb, var(--ct-mint) 45%, transparent) }
+.ct-table td.acoes { white-space: nowrap; text-align: right }
+.ct-table .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px }
+.vazio { text-align: center; color: var(--ct-muted); padding: 28px 12px }
+
+/* Modal */
+.modal-fundo { position: fixed; inset: 0; background: rgba(3, 20, 12, .55); display: grid; place-items: center; z-index: 50; padding: 16px; overflow-y: auto }
+.modal { width: min(640px, 100%); max-height: calc(100vh - 32px); overflow-y: auto }
+.modal-largo { width: min(980px, 100%) }
+
+/* Toasts */
+.toasts { position: fixed; right: 16px; bottom: 16px; display: grid; gap: 8px; z-index: 60; max-width: min(420px, calc(100vw - 32px)) }
+.toast { border-radius: 10px; padding: 12px 16px; font-weight: 600; box-shadow: 0 8px 24px rgba(0,0,0,.18); background: var(--ct-card); border: 1px solid var(--ct-line) }
+.toast.ok { border-left: 5px solid var(--ct-ok) }
+.toast.erro { border-left: 5px solid var(--ct-bad); color: var(--ct-bad) }
+.toast.info { border-left: 5px solid #1E4F8C }
+
+.ct-field .ajuda { display: block; font-size: 12.5px; color: var(--ct-muted); margin-top: 4px }
+.ct-check { display: flex; gap: 10px; align-items: center; font-weight: 600; min-height: 48px }
+.ct-check input { width: 20px; height: 20px; accent-color: var(--ct-green-700) }
+pre.xml { background: var(--ct-bg); border: 1px solid var(--ct-line); border-radius: 10px; padding: 12px; max-height: 340px; overflow: auto;
+  font-size: 12px; white-space: pre-wrap; word-break: break-all }
+.span-2 { grid-column: 1 / -1 }

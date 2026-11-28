@@ -1,0 +1,2 @@
+﻿id_externo;cnpj_emissor;cpf_cnpj_tomador;razao_social;email;cep;logradouro;numero;bairro;codigo_ibge_municipio;uf;descricao_servico;codigo_tributacao_nacional;codigo_tributacao_municipal;nbs;valor_mensal;iss_retido;dia_emissao;hora_emissao;competencia;data_inicio;data_fim;modo;ativo
+EXEMPLO-001;;;CLIENTE ILUSTRATIVO;;;;;;;;Honorarios contabeis;;;;1500,00;NAO;10;08:00;ATUAL;2026-12-01;;APROVACAO;NAO
