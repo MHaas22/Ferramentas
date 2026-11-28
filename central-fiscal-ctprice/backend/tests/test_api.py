@@ -222,3 +222,38 @@ def test_modulos_dfe_desligados_so_nfse(client, db, cenario, monkeypatch):
             assert client.get(url, headers=h).status_code == 200, url
     finally:
         get_settings.cache_clear()
+
+
+def test_danfse_oficial_buscado_no_adn_quando_nao_veio_na_autorizacao(client, db, cenario, monkeypatch):
+    """28/11/2026: NFS-e autorizada em produção sem DANFSe; o download busca no ADN na hora e guarda."""
+    from app.models import FiscalDocument
+    from app.services import emission
+    criar_usuario(db, cenario["tenant"].id)
+    h = login(client, tenant_id=cenario["tenant"].id)
+    corpo = {"issuer_id": str(cenario["issuer"].id), "customer_id": str(cenario["customer"].id),
+             "service_profile_id": str(cenario["service"].id), "valor": "250.00", "competencia": "2026-11-01"}
+    j = client.post("/api/emissoes/avulsa", headers=h, json=corpo).json()
+    client.post(f"/api/emissoes/{j['id']}/enviar-para-aprovacao", headers=h)
+    client.post(f"/api/emissoes/{j['id']}/aprovar", headers=h)
+    job = emission.processar_um(db)
+    doc = db.get(FiscalDocument, job.document_id)
+    doc.ambiente = "producao"  # como a nota real: sem DANFSe guardado
+    db.commit()
+    chamadas = []
+
+    class ClienteFalso:
+        def __init__(self, pdf): self.pdf = pdf
+        def baixar_danfse(self, chave):
+            chamadas.append(chave)
+            if not self.pdf:
+                raise RuntimeError("HTTP 503")
+            return self.pdf
+    monkeypatch.setattr(emission, "material_certificado", lambda db, i, a: object())
+    monkeypatch.setattr(emission, "cliente_padrao", lambda db, a, m: ClienteFalso(None))
+    r = client.get(f"/api/documentos/{doc.id}/danfse", headers=h)
+    assert r.status_code == 502 and "Tente de novo" in r.json()["detail"]
+    monkeypatch.setattr(emission, "cliente_padrao", lambda db, a, m: ClienteFalso(b"%PDF-1.7 oficial"))
+    r = client.get(f"/api/documentos/{doc.id}/danfse", headers=h)
+    assert r.status_code == 200 and r.content.startswith(b"%PDF") and chamadas == [doc.chave_acesso] * 2
+    r = client.get(f"/api/documentos/{doc.id}/danfse", headers=h)  # já guardado: não chama o ADN de novo
+    assert r.status_code == 200 and len(chamadas) == 2

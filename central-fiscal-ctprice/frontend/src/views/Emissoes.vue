@@ -88,6 +88,12 @@ async function cancelar() {
     avisar('Pedido de cancelamento registrado. O worker transmitirá o evento.'); canc.aberto = false; canc.motivo = ''; abrir(det.value)
   } catch (e) { falha(e) }
 }
+const baixandoDanfse = ref(false)
+async function baixarDanfse() {
+  baixandoDanfse.value = true
+  try { await baixar(`/api/documentos/${det.value.documento.id}/danfse`, `DANFSe-${det.value.documento.chave_acesso}.pdf`); await abrir(det.value) }
+  catch (e) { falha(e) } finally { baixandoDanfse.value = false }
+}
 function download(tipo: string) {
   const d = det.value.documento
   const nome = tipo === 'dps' ? `DPS-${d.id_dps}.xml` : tipo === 'nfse' ? `NFSe-${d.chave_acesso}.xml` : `DANFSe-${d.chave_acesso}.pdf`
@@ -267,7 +273,8 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
       <div class="ct-actions mt-3">
         <button class="ct-btn sm" @click="download('dps')"><Icon nome="importar" />XML da DPS</button>
         <button class="ct-btn sm" :disabled="!det.documento.tem_xml_nfse" @click="download('nfse')"><Icon nome="importar" />XML da NFS-e</button>
-        <button class="ct-btn sm" :disabled="!det.documento.tem_danfse" :title="det.documento.tem_danfse ? '' : 'DANFSe oficial ainda não obtido'" @click="download('danfse')"><Icon nome="importar" />DANFSe oficial</button>
+        <button class="ct-btn sm" :disabled="det.status !== 'autorizado' || det.ambiente === 'simulado' || baixandoDanfse"
+                :title="det.documento.tem_danfse ? '' : 'Busca o DANFSe oficial no ADN agora'" @click="baixarDanfse"><Icon nome="importar" />{{ baixandoDanfse ? 'Buscando no ADN…' : 'DANFSe oficial' }}</button>
       </div>
       <div v-if="det.eventos?.length" class="ct-table-wrap mt-4"><table class="ct-table"><thead><tr><th>Evento</th><th>Situação</th><th>Motivo</th><th>Data</th></tr></thead>
         <tbody><tr v-for="e in det.eventos" :key="e.id"><td>{{ e.tipo }}</td><td>{{ e.status }}</td><td>{{ e.motivo }}</td><td>{{ dataHoraBR(e.created_at) }}</td></tr></tbody></table></div>
