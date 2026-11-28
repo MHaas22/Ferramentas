@@ -89,6 +89,19 @@ class LoteIds(BaseModel):
     ids: list[uuid.UUID] = Field(min_length=1, max_length=500)
 
 
+@router.post("/emissoes/situacao")
+def situacao(body: LoteIds, ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
+    """Acompanhamento das notas encaminhadas (barra de processamento): só a situação atual de cada job."""
+    jobs = db.scalars(select(EmissionJob).where(EmissionJob.tenant_id == ctx.tenant_id, EmissionJob.id.in_(body.ids)))
+    out = []
+    for j in jobs:
+        sn = j.snapshot or {}
+        out.append({"id": str(j.id), "status": j.status, "status_motivo": j.status_motivo,
+                    "tomador": sn.get("customer", {}).get("razao_social"), "valor": str(j.valor),
+                    "agendado_para": j.agendado_para.isoformat() if j.agendado_para else None})
+    return {"itens": out}
+
+
 @router.post("/emissoes/aprovar-lote")
 def ac_aprovar_lote(body: LoteIds, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
     ok, erros = 0, []

@@ -173,9 +173,12 @@ def test_fluxo_api_avulsa_simular_aprovar(client, db, cenario):
     assert j["status"] == "rascunho"
     assert client.post(f"/api/emissoes/{j['id']}/enviar-para-aprovacao", headers=h).json()["status"] == "aguardando_aprovacao"
     assert client.post(f"/api/emissoes/{j['id']}/aprovar", headers=h).json()["status"] == "pendente"
+    sit = lambda: client.post("/api/emissoes/situacao", headers=h, json={"ids": [j["id"]]}).json()["itens"]
+    assert [x["status"] for x in sit()] == ["pendente"]  # barra de processamento acompanha a fila
     from app.services import emission
     job = emission.processar_um(db)
     assert job.status == "autorizado"
+    assert sit()[0]["status"] == "autorizado" and sit()[0]["tomador"]
     det = client.get(f"/api/emissoes/{j['id']}", headers=h).json()
     did = det["documento"]["id"]
     assert client.get(f"/api/documentos/{did}/nfse", headers=h).status_code == 200
