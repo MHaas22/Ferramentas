@@ -490,34 +490,31 @@ def test_email_sem_smtp_fica_na_fila_sem_gastar_tentativa(db, cenario, monkeypat
     assert ej.status == "pendente" and ej.tentativas == 0 and "SMTP não configurado" in ej.ultimo_erro
 
 
-def test_email_em_producao_anexa_danfse_quando_ha_e_senao_leva_a_consulta_publica(db, cenario, monkeypatch):
+def test_email_em_producao_anexa_danfse_gerado_e_link_da_consulta_publica(db, cenario):
     j = _autorizado(db)
     doc = db.get(FiscalDocument, j.document_id)
     doc.ambiente = "producao"
-    pdf = {"v": None}
-
-    class ClienteFalso:
-        def baixar_danfse(self, chave):
-            if not pdf["v"]:
-                raise RuntimeError("HTTP 503")  # API nacional do DANFSe desligada (NT 008/2026)
-            return pdf["v"]
-    monkeypatch.setattr(emission, "material_certificado", lambda db, i, a: object())
-    monkeypatch.setattr(emission, "cliente_padrao", lambda db, a, m: ClienteFalso())
-    t = TransporteFake()
     emission.enfileirar_email(db, doc, j.snapshot["customer"], envio="1")
     db.commit()
-    ej = email_svc.processar_um(db, t)  # sem PDF: sai na hora, com XML e link da Consulta Pública
+    t = TransporteFake()
+    ej = email_svc.processar_um(db, t)
     assert ej.status == "enviado" and ej.tentativas == 1
     msg = t.enviados[0]
     nomes = [p.get_filename() for p in msg.iter_attachments()]
-    assert any(n.endswith(".xml") for n in nomes) and not any(n.endswith(".pdf") for n in nomes)
+    assert any(n.endswith(".xml") for n in nomes) and any(n.startswith("DANFSe-") for n in nomes)
     corpo = msg.get_body(("plain",)).get_content()
     assert f"https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave={doc.chave_acesso}" in corpo
-    pdf["v"] = b"%PDF-1.7 oficial"
-    emission.enfileirar_email(db, doc, j.snapshot["customer"], envio="2")
+
+
+def test_email_sem_xml_da_nfse_sai_so_com_o_link(db, cenario):
+    j = _autorizado(db)
+    doc = db.get(FiscalDocument, j.document_id)
+    doc.ambiente, doc.xml_nfse_path = "producao", None
+    emission.enfileirar_email(db, doc, j.snapshot["customer"], envio="1")
     db.commit()
+    t = TransporteFake()
     assert email_svc.processar_um(db, t).status == "enviado"
-    assert any(p.get_filename().startswith("DANFSe-") for p in t.enviados[1].iter_attachments())
+    assert not any(p.get_filename().endswith(".pdf") for p in t.enviados[0].iter_attachments())
 
 
 def test_email_interrompido_nao_reenvia_automaticamente(db, cenario):

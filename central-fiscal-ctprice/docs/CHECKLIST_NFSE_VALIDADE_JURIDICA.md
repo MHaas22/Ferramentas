@@ -52,8 +52,9 @@ Legenda: ✅ pronto e testado · 🟡 pronto, falta prova contra a SEFIN real ·
 
 | Item | Situação | Evidência / observação |
 |---|---|---|
-| DANFSe oficial (PDF do ADN `GET /danfse/{chave}`) | 🟡 | Baixado após a autorização e enviado por e-mail ao tomador. Falta teste real. |
-| DANFSe gerado localmente (NT 008) | ⬜ | Não feito. Só é necessário se o ADN não devolver o PDF. A NFS-e vale pelo XML autorizado; o DANFSe é só a representação. |
+| DANFSe do ADN (`GET /danfse/{chave}`) | — | API suspensa em 03/08/2026 pela NT 008 v1.02; não é mais usada. |
+| DANFSe gerado localmente (NT 008 v1.02) | 🟡 | `app/fiscal/danfse.py`: A4, página única, logomarca oficial, QR Code da Consulta Pública, blocos e frases da NT, marca d'água CANCELADA. Fonte Helvetica no lugar de Arial (mesmas métricas). Testes em `tests/test_danfse.py`. Falta conferir com uma nota real de produção. |
+| E-mail ao tomador | 🟡 | Só pelo botão "Enviar por e-mail" (Michael, 28/11/2026), com XML, DANFSe e link da Consulta Pública. Depende do SMTP no `.env`. |
 
 ## 5. Eventos
 

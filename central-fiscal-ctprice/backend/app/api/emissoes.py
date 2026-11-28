@@ -269,18 +269,14 @@ def cancelar_nfse(jid: uuid.UUID, body: CancelIn, ctx: Ctx = Depends(tenant_ctx(
 
 # ------------------------------------------------------------------ downloads (com autorização)
 def _obter_danfse(db: Session, doc: FiscalDocument) -> str:
-    """Busca o DANFSe oficial no ADN sob demanda e guarda (nunca gera PDF próprio)."""
+    """DANFSe gerado pela Central a partir do XML da NFS-e (NT 008/2026) e guardado."""
     from ..services import emission
-    if doc.status != "autorizado" or not doc.chave_acesso:
+    if doc.status not in ("autorizado", "cancelado") or not doc.chave_acesso:
         raise HTTPException(409, "DANFSe só existe para NFS-e autorizada")
-    if doc.ambiente == "simulado":
-        raise HTTPException(404, "Ambiente simulado não tem DANFSe oficial")
     try:
         caminho = emission.obter_danfse(db, doc)
-    except emission.CertificadoInvalido as e:
-        raise HTTPException(409, f"Certificado do emissor: {e}") from None
     except emission.DanfseIndisponivel as e:
-        raise HTTPException(502, f"O ADN não entregou o DANFSe agora ({e}). Tente de novo em alguns minutos.") from None
+        raise HTTPException(409, f"Não foi possível gerar o DANFSe: {e}. Use a Consulta Pública com a chave.") from None
     db.commit()
     return caminho
 

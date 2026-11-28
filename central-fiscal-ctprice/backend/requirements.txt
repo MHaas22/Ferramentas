@@ -16,3 +16,4 @@ pyotp>=2.9,<3
 requests>=2.32,<3
 tzdata>=2024.1
 qrcode[pil]>=7.4,<9
+reportlab>=4.2,<5

@@ -458,12 +458,7 @@ def _autorizar(db: Session, job: EmissionJob, doc: FiscalDocument, chave: str, x
                 numero = etree.fromstring(xml_nfse).findtext(f".//{{{NS}}}nNFSe")
             except Exception:
                 numero = None
-    try:
-        pdf = client.baixar_danfse(chave)
-        if pdf:
-            doc.danfse_path = storage.write_new_version(f"{base}/{chave}-danfse.pdf", pdf)
-    except Exception:
-        log.warning("DANFSe oficial indisponível para job %s", job.id)
+    # DANFSe: gerado pela Central sob demanda a partir deste XML (NT 008/2026; API nacional suspensa)
     doc.chave_acesso, doc.numero_nfse = chave, numero
     doc.status = job.status = "autorizado"
     doc.autorizado_em = utcnow()
@@ -480,22 +475,27 @@ class DanfseIndisponivel(Exception):
 
 
 def obter_danfse(db: Session, doc: FiscalDocument) -> str:
-    """Busca o DANFSe oficial no ADN e guarda (nunca gera PDF próprio). Devolve o caminho no storage.
-    Levanta CertificadoInvalido ou DanfseIndisponivel; não faz commit."""
+    """DANFSe v2.0 gerado pela Central a partir do XML da NFS-e autorizada, conforme a NT SE/CGNFS-e 008/2026
+    (a API nacional que gerava o PDF foi suspensa em 03/08/2026). Guarda e devolve o caminho no storage.
+    Levanta DanfseIndisponivel quando falta o XML da NFS-e; não faz commit."""
+    from ..fiscal import danfse
     if doc.danfse_path and storage.exists(doc.danfse_path):
         return doc.danfse_path
-    issuer = db.get(Issuer, doc.issuer_id)
+    if not (doc.xml_nfse_path and storage.exists(doc.xml_nfse_path)):
+        raise DanfseIndisponivel("XML da NFS-e não está guardado")
+    nomes = {}
+    for m in (db.get(Issuer, doc.issuer_id), db.get(Customer, doc.customer_id) if doc.customer_id else None):
+        if m is not None and m.municipio_ibge and m.municipio_nome:
+            nomes[m.municipio_ibge] = m.municipio_nome
     try:
-        pdf = cliente_padrao(db, doc.ambiente, material_certificado(db, issuer, doc.ambiente)).baixar_danfse(doc.chave_acesso)
-    except CertificadoInvalido:
-        raise
-    except Exception as e:  # noqa: BLE001 — rede/ADN
-        raise DanfseIndisponivel(str(e)[:200]) from None
-    if not pdf:
-        raise DanfseIndisponivel("resposta vazia")
+        pdf = danfse.gerar(storage.read(doc.xml_nfse_path), municipios=nomes, cancelada=doc.status == "cancelado",
+                           simulado=doc.ambiente == "simulado")
+    except danfse.DanfseErro as e:
+        raise DanfseIndisponivel(str(e)) from None
     base = doc.xml_dps_path.rsplit("/", 1)[0]
     doc.danfse_path = storage.write_new_version(f"{base}/{doc.chave_acesso}-danfse.pdf", pdf)
-    audit.registrar(db, "documento.danfse_obtido", tenant_id=doc.tenant_id, entidade="fiscal_document", entidade_id=doc.id)
+    audit.registrar(db, "documento.danfse_gerado", tenant_id=doc.tenant_id, entidade="fiscal_document", entidade_id=doc.id,
+                    detalhes={"padrao": "NT 008/2026 v1.02"})
     return doc.danfse_path
 
 
@@ -608,6 +608,7 @@ def processar_evento(db: Session, client_factory: ClientFactory | None = None) -
         if res.xml_nfse:
             ev.xml_evento_path = storage.write_new_version(f"{base}/{doc.chave_acesso}-evento-canc-{ev.id.hex[:8]}.xml", res.xml_nfse)
         doc.status = job.status = "cancelado"
+        doc.danfse_path = None  # o próximo DANFSe sai com a marca d'água CANCELADA (NT 008, 2.5.1)
         doc.cancelado_em = utcnow()
         db.execute(update(EmailJob).where(EmailJob.document_id == doc.id, EmailJob.status == "pendente")
                    .values(status="cancelado"))

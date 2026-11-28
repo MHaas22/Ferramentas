@@ -280,11 +280,11 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
       <div class="ct-actions mt-3">
         <button class="ct-btn sm" @click="download('dps')"><Icon nome="importar" />XML da DPS</button>
         <button class="ct-btn sm" :disabled="!det.documento.tem_xml_nfse" @click="download('nfse')"><Icon nome="importar" />XML da NFS-e</button>
-        <button class="ct-btn sm" :disabled="det.status !== 'autorizado' || det.ambiente === 'simulado' || baixandoDanfse"
-                :title="det.documento.tem_danfse ? '' : 'Busca o DANFSe oficial no ADN agora'" @click="baixarDanfse"><Icon nome="importar" />{{ baixandoDanfse ? 'Buscando no ADN…' : 'DANFSe oficial' }}</button>
+        <button class="ct-btn sm" :disabled="!['autorizado', 'cancelado'].includes(det.status) || !det.documento.tem_xml_nfse || baixandoDanfse"
+                title="DANFSe v2.0 gerado pela Central a partir do XML da NFS-e (NT 008/2026)" @click="baixarDanfse"><Icon nome="importar" />{{ baixandoDanfse ? 'Gerando…' : 'DANFSe (PDF)' }}</button>
       </div>
       <div v-if="danfseFalhou && danfseFalhou === det.documento.chave_acesso" class="mt-3">
-        <Aviso tipo="warn">O DANFSe não veio agora. Confira e imprima a nota na Consulta Pública do portal nacional, com a chave já preenchida.</Aviso>
+        <Aviso tipo="warn">Não foi possível gerar o DANFSe. Confira e imprima a nota na Consulta Pública do portal nacional, com a chave já preenchida.</Aviso>
         <div class="ct-actions mt-2">
           <a class="ct-btn ct-btn--primary sm" :href="consultaPublicaUrl(det.documento.chave_acesso)" target="_blank" rel="noopener noreferrer"><Icon nome="olho" />Abrir na Consulta Pública</a>
           <button class="ct-btn sm" @click="copiarChave"><Icon nome="check" />Copiar chave</button>
