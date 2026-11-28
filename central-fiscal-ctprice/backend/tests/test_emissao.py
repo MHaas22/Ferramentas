@@ -584,3 +584,50 @@ def test_cancelamento_incerto_reenvia_o_mesmo_pedido_e_para_em_3(db, cenario):
     assert len(enviados) == 3 and len(set(enviados)) == 1  # sempre o mesmo pedido
     ev = emission.processar_evento(db, fabrica()) or db.scalar(select(FiscalEvent))
     assert db.get(FiscalDocument, j.document_id).status == "autorizado"
+
+
+def test_descartar_nao_queima_competencia_se_reprogramar(db, cenario):
+    """28/11/2026: job recorrente descartado impedia nova nota da competência mesmo após mudar o horário."""
+    emission.agendar(db, AGORA)
+    j = _jobs(db)[0]
+    emission.descartar(db, j)
+    db.commit()
+    # sem reprogramar, o agendador continua sem gerar (evita recriar sozinho o que o usuário descartou)
+    assert emission.agendar(db, AGORA + dt.timedelta(minutes=5)) == []
+    emission.reprogramar(db, j)
+    db.commit()
+    assert j.liberado and "reprogramada" in j.status_motivo
+    novos = emission.agendar(db, AGORA + dt.timedelta(minutes=6))
+    assert len(novos) == 1
+    novo = db.get(EmissionJob, novos[0])
+    assert novo.competencia == j.competencia and novo.status in ("pendente", "aguardando_aprovacao")
+    assert emission.agendar(db, AGORA + dt.timedelta(minutes=7)) == []  # continua idempotente
+    with pytest.raises(emission.AcaoInvalida):
+        emission.reprogramar(db, j)  # só uma vez
+
+
+def test_reprogramar_so_descartada_de_programacao(db, cenario):
+    emission.agendar(db, AGORA)
+    j = _jobs(db)[0]
+    with pytest.raises(emission.AcaoInvalida):
+        emission.reprogramar(db, j)  # não descartada
+    avulsa = _bloqueada_por_cadastro(db, cenario)
+    emission.descartar(db, avulsa)
+    with pytest.raises(emission.AcaoInvalida):
+        emission.reprogramar(db, avulsa)  # avulsa não tem programação
+
+
+def test_api_reprogramar_e_previa(client, db, cenario):
+    from .conftest import criar_usuario, login
+    criar_usuario(db, cenario["tenant"].id)
+    h = login(client, tenant_id=cenario["tenant"].id)
+    emission.agendar(db, AGORA)
+    j = _jobs(db)[0]
+    assert client.post(f"/api/emissoes/{j.id}/descartar", headers=h).status_code == 200
+    p = client.get("/api/recorrencias/previa/mensal?ano=2027&mes=3", headers=h).json()
+    assert p["itens"][0]["descartada"] is True and p["itens"][0]["job_status"] == "cancelado"
+    r = client.post(f"/api/emissoes/{j.id}/reprogramar", headers=h)
+    assert r.status_code == 200, r.text
+    p = client.get("/api/recorrencias/previa/mensal?ano=2027&mes=3", headers=h).json()
+    assert p["itens"][0]["descartada"] is False and p["itens"][0]["job_status"] is None
+    assert client.post(f"/api/emissoes/{j.id}/reprogramar", headers=h).status_code == 409

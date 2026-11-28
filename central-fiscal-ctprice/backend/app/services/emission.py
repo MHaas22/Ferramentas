@@ -213,7 +213,7 @@ def _criar_job_recorrente(db: Session, rule: RecurrenceRule, issuer: Issuer, oc,
         next_attempt_at=oc.quando_utc,
     ).on_conflict_do_nothing(
         index_elements=["tenant_id", "issuer_id", "ambiente", "rule_id", "competencia"],
-        index_where=text("rule_id IS NOT NULL"),
+        index_where=text("rule_id IS NOT NULL AND NOT liberado"),
     ).returning(EmissionJob.id)
     res = db.execute(stmt).scalar()
     if res:
@@ -666,7 +666,39 @@ def descartar(db: Session, job: EmissionJob) -> None:
             raise AcaoInvalida("Documento já transmitido: use consulta/cancelamento fiscal, não descarte local")
     if job.status not in ("rascunho", "aguardando_aprovacao", "bloqueado", "pendente", "rejeitado"):
         raise AcaoInvalida(f"Não é possível descartar job em '{job.status}'")
-    job.status, job.status_motivo = "cancelado", "Descartado pelo usuário (sem efeito fiscal)"
+    job.status, job.status_motivo = "cancelado", DESCARTADO
+
+
+DESCARTADO = "Descartado pelo usuário (sem efeito fiscal)"
+
+
+def reprogramar(db: Session, job: EmissionJob) -> None:
+    """Libera a competência de um job recorrente descartado para o agendador gerá-la de novo.
+
+    Só vale para job descartado (cancelado sem efeito fiscal). O novo job usa a configuração atual da
+    programação (dia, hora, valor); se o horário já passou, entra como atrasado e pede aprovação.
+    """
+    if not job.rule_id:
+        raise AcaoInvalida("Só emissões de programação podem ser reprogramadas; para avulsa, faça nova emissão")
+    if job.status != "cancelado" or job.status_motivo != DESCARTADO:
+        raise AcaoInvalida("Só é possível reprogramar uma emissão descartada")
+    if job.liberado:
+        raise AcaoInvalida("Esta competência já foi reprogramada")
+    if job.document_id:
+        doc = db.get(FiscalDocument, job.document_id)
+        if doc and doc.status in ("autorizado", "cancelado", "resultado_incerto", "transmitindo"):
+            raise AcaoInvalida("Já existe NFS-e para esta emissão: não é possível reprogramar")
+    ativo = db.scalar(select(EmissionJob.id).where(
+        EmissionJob.tenant_id == job.tenant_id, EmissionJob.issuer_id == job.issuer_id,
+        EmissionJob.ambiente == job.ambiente, EmissionJob.rule_id == job.rule_id,
+        EmissionJob.competencia == job.competencia, EmissionJob.liberado.is_(False), EmissionJob.id != job.id))
+    if ativo:
+        raise AcaoInvalida("Já existe outra emissão desta programação para a competência")
+    rule = db.get(RecurrenceRule, job.rule_id)
+    if rule is None or rule.status != "ativa":
+        raise AcaoInvalida("A programação não está ativa")
+    job.liberado = True
+    job.status_motivo = DESCARTADO + " — competência reprogramada"
 
 
 def _dados_atuais(db: Session, job: EmissionJob):

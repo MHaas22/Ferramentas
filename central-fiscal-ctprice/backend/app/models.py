@@ -360,8 +360,9 @@ class EmissionJob(TimestampMixin, Base):
         CheckConstraint(_in("ambiente", AMBIENTES), name="ck_job_ambiente"),
         CheckConstraint("extract(day from competencia) = 1", name="ck_job_competencia"),
         # Idempotência do agendador: um job por (tenant, emissor, ambiente, recorrência, competência)
+        # Job descartado e depois reprogramado pelo usuário (liberado=true) sai do índice, liberando a competência.
         Index("uq_job_recorrente", "tenant_id", "issuer_id", "ambiente", "rule_id", "competencia",
-              unique=True, postgresql_where=text("rule_id IS NOT NULL")),
+              unique=True, postgresql_where=text("rule_id IS NOT NULL AND NOT liberado")),
         Index("ix_job_fila", "status", "next_attempt_at"),
     )
     id: Mapped[uuid.UUID] = PK()
@@ -376,6 +377,8 @@ class EmissionJob(TimestampMixin, Base):
     status_motivo: Mapped[str | None] = mapped_column(String(600))
     agendado_para: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     atrasado: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # True só em job recorrente descartado que o usuário mandou reprogramar (a competência volta a ser gerada)
+    liberado: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
     snapshot: Mapped[dict] = mapped_column(JSONType, nullable=False)  # snapshot fiscal imutável
     valor: Mapped[Decimal] = mapped_column(Numeric(15, 2), nullable=False)
     tentativas: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

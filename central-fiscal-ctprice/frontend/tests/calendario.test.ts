@@ -42,3 +42,13 @@ describe('calendário de emissões', () => {
     expect(hojeNoFuso('America/Campo_Grande', new Date('2026-12-01T03:30:00Z'))).toBe('2026-11-30')
   })
 })
+
+describe('descartadas', () => {
+  it('não contam como programadas, mas aparecem no dia', () => {
+    const itens = [item('2026-11-29', { descartada: true, job_status: 'cancelado' }), item('2026-11-29')]
+    const d = montarCalendario(2026, 11, itens, '2026-11-28').flat().find((x) => x?.dia === 29)!
+    expect(d.qtd).toBe(1)
+    expect(d.descartadas).toBe(1)
+    expect(resumoMes(itens).qtd).toBe(1)
+  })
+})

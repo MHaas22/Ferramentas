@@ -41,7 +41,7 @@ const diaSel = computed<DiaCalendario | null>(() => semanas.value.flat().find((d
 const titulo = computed(() => { const n = NOMES_MES[mes.value - 1]; return `${n[0].toUpperCase()}${n.slice(1)} de ${ano.value}` })
 const situacao = (it: ItemPrevia) => it.job_status ? (STATUS[it.job_status]?.rotulo || it.job_status) : 'Programada'
 const classeSit = (it: ItemPrevia) => it.job_status ? (STATUS[it.job_status]?.classe || 'st-neutro') : 'st-info'
-function clicar(d: DiaCalendario | null) { if (d && d.qtd) selecionado.value = selecionado.value === d.iso ? null : d.iso }
+function clicar(d: DiaCalendario | null) { if (d && (d.qtd || d.descartadas)) selecionado.value = selecionado.value === d.iso ? null : d.iso }
 </script>
 
 <template>
@@ -66,19 +66,21 @@ function clicar(d: DiaCalendario | null) { if (d && d.qtd) selecionado.value = s
       <div v-for="s in ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb']" :key="s" class="cal-dow" role="columnheader">{{ s }}</div>
       <template v-for="(sem, i) in semanas" :key="i">
         <button v-for="(d, j) in sem" :key="`${i}-${j}`" type="button" class="cal-dia" role="gridcell"
-          :class="{ vazio: !d, tem: d && d.qtd, hoje: d?.hoje, passado: d?.passado, sel: d && d.iso === selecionado }"
-          :disabled="!d || !d.qtd" :title="d && d.qtd ? `${d.qtd} nota(s) · ${brl(d.valor)}` : ''" @click="clicar(d)">
+          :class="{ vazio: !d, tem: d && (d.qtd || d.descartadas), hoje: d?.hoje, passado: d?.passado, sel: d && d.iso === selecionado }"
+          :disabled="!d || (!d.qtd && !d.descartadas)" :title="d && d.qtd ? `${d.qtd} nota(s) · ${brl(d.valor)}` : ''" @click="clicar(d)">
           <template v-if="d">
             <span class="cal-num">{{ d.dia }}</span>
             <span v-if="d.qtd" class="cal-qtd">{{ d.qtd }} {{ d.qtd === 1 ? 'nota' : 'notas' }}</span>
             <span v-if="d.qtd" class="cal-val">{{ brl(d.valor) }}</span>
             <span v-if="d.aprovacao" class="cal-aprov">{{ d.aprovacao }} p/ aprovar</span>
+            <span v-if="d.descartadas" class="cal-desc">{{ d.descartadas }} descartada{{ d.descartadas > 1 ? 's' : '' }}</span>
           </template>
         </button>
       </template>
     </div>
 
     <div v-if="diaSel" class="mt-4">
+      <p v-if="diaSel.descartadas" class="ct-warn mb-2" style="font-weight:600">{{ diaSel.descartadas }} nota(s) deste dia foram descartadas e não serão emitidas. Para emitir, abra a nota em NFS-e › Emissões e use Reprogramar.</p>
       <b>{{ diaSel.iso.slice(8, 10) }}/{{ diaSel.iso.slice(5, 7) }}: {{ diaSel.qtd }} {{ diaSel.qtd === 1 ? 'nota' : 'notas' }} · {{ brl(diaSel.valor) }}</b>
       <div class="ct-table-wrap mt-2">
         <table class="ct-table">
@@ -119,10 +121,12 @@ function clicar(d: DiaCalendario | null) { if (d && d.qtd) selecionado.value = s
 .cal-num { font-size: 12px; font-weight: 700 }
 .cal-qtd { font-size: 13px; font-weight: 700; color: var(--ct-green-900) }
 .cal-val { font-size: 11px; color: var(--ct-muted); font-variant-numeric: tabular-nums; white-space: nowrap }
+.cal-desc { font-size: 10px; color: var(--ct-bad, #b00020); font-weight: 600 }
 .cal-aprov { font-size: 10px; color: var(--ct-warn, #b26a00); font-weight: 600 }
 @media (max-width: 640px) {
   .cal-dia { min-height: 48px; padding: 3px }
-  .cal-val, .cal-aprov { display: none }
+  .cal-val, .cal-desc { font-size: 10px; color: var(--ct-bad, #b00020); font-weight: 600 }
+.cal-aprov { display: none }
   .cal-qtd { font-size: 11px }
 }
 </style>

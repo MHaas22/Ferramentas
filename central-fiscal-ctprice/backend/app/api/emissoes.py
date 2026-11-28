@@ -17,7 +17,7 @@ from ..models import Customer, EmailJob, EmissionJob, FiscalDocument, FiscalEven
 from ..services import audit, storage
 from ..services.dps import DpsInvalida, leiaute, montar_dps, serializar, validar_snapshot
 from ..services.emission import (
-    AcaoInvalida, aprovar, conferir, descartar, enfileirar_email, montar_snapshot, reenviar_mesma_dps, reprocessar, tz,
+    AcaoInvalida, aprovar, conferir, descartar, enfileirar_email, montar_snapshot, reenviar_mesma_dps, reprocessar, reprogramar, tz,
 )
 from .common import owned, to_dict
 
@@ -124,6 +124,12 @@ def ac_aprovar_lote(body: LoteIds, ctx: Ctx = Depends(tenant_ctx("fiscal")), db:
 @router.post("/emissoes/{jid}/descartar")
 def ac_descartar(jid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
     return _acao(db, ctx, jid, lambda j: descartar(db, j), "descartado")
+
+
+@router.post("/emissoes/{jid}/reprogramar")
+def ac_reprogramar(jid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
+    """Emissão de programação descartada: libera a competência para o agendador gerar a nota de novo."""
+    return _acao(db, ctx, jid, lambda j: reprogramar(db, j), "reprogramado")
 
 
 @router.post("/emissoes/{jid}/reprocessar")

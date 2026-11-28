@@ -9,12 +9,14 @@ export interface ItemPrevia {
   modo: 'automatico' | 'aprovacao' | string
   job_status: string | null
   job_id: string | null
+  descartada?: boolean
 }
 
 export interface DiaCalendario {
   dia: number
   iso: string
-  itens: ItemPrevia[] // sem as puladas
+  itens: ItemPrevia[] // sem as puladas e as descartadas
+  descartadas: number
   qtd: number
   automaticas: number
   aprovacao: number
@@ -45,8 +47,10 @@ export function montarCalendario(ano: number, mes: number, itens: ItemPrevia[], 
   const diasNoMes = new Date(ano, mes, 0).getDate()
   const primeiroDow = new Date(ano, mes - 1, 1).getDay()
   const porDia = new Map<string, ItemPrevia[]>()
+  const descartadas = new Map<string, number>()
   for (const it of itens) {
     if (it.pulada) continue
+    if (it.descartada) { descartadas.set(it.data, (descartadas.get(it.data) || 0) + 1); continue }
     const l = porDia.get(it.data) || []
     l.push(it)
     porDia.set(it.data, l)
@@ -56,7 +60,7 @@ export function montarCalendario(ano: number, mes: number, itens: ItemPrevia[], 
     const iso = `${ano}-${pad(mes)}-${pad(dia)}`
     const l = (porDia.get(iso) || []).slice().sort((a, b) => a.hora.localeCompare(b.hora))
     celulas.push({
-      dia, iso, itens: l, qtd: l.length,
+      dia, iso, itens: l, qtd: l.length, descartadas: descartadas.get(iso) || 0,
       automaticas: l.filter((i) => i.modo === 'automatico').length,
       aprovacao: l.filter((i) => i.modo !== 'automatico').length,
       valor: l.reduce((s, i) => s + Number(i.valor || 0), 0),
@@ -70,7 +74,7 @@ export function montarCalendario(ano: number, mes: number, itens: ItemPrevia[], 
 }
 
 export function resumoMes(itens: ItemPrevia[]): ResumoMes {
-  const ativos = itens.filter((i) => !i.pulada)
+  const ativos = itens.filter((i) => !i.pulada && !i.descartada)
   return {
     qtd: ativos.length,
     automaticas: ativos.filter((i) => i.modo === 'automatico').length,
