@@ -26,6 +26,7 @@ function editar(s?: any) {
     codigo_trib_municipal: '', nbs: '', municipio_incidencia_ibge: '', trib_issqn: '1', aliquota_iss: '', iss_retido: false,
     vigencia_inicio: '', vigencia_fim: '', ativo: true,
   }, s ? Object.fromEntries(Object.entries(s).map(([k, v]) => [k, v ?? ''])) : {})
+  nac.sug = null
   json.retencoes = JSON.stringify(s?.retencoes || {}, null, 1)
   json.deducoes = JSON.stringify(s?.deducoes || {}, null, 1)
   json.ibs_cbs = JSON.stringify(s?.ibs_cbs || {}, null, 1)
@@ -33,7 +34,7 @@ function editar(s?: any) {
   aberto.value = true
 }
 // Lista de Serviços Nacional (Anexo B oficial da NFS-e): busca por código ou descrição
-const nac = reactive({ q: '', itens: [] as any[], fonte: '', aberta: false, atual: null as any })
+const nac = reactive({ q: '', itens: [] as any[], fonte: '', aberta: false, atual: null as any, sug: null as any })
 let tq: number | undefined
 watch(() => nac.q, () => { clearTimeout(tq); tq = window.setTimeout(buscarNacional, 200) })
 async function buscarNacional() {
@@ -41,10 +42,27 @@ async function buscarNacional() {
   catch (e) { falha(e) }
 }
 function escolherNacional(s: any) {
+  const nomeDe = (d: string) => d.replace(/\.$/, '').slice(0, 120)
+  const anterior = nac.atual?.descricao  // nome/descrição ainda iguais aos do código anterior: troca junto
   form.codigo_trib_nacional = s.codigo
-  if (!form.nome) form.nome = (s.descricao as string).replace(/\.$/, '').slice(0, 120)
-  if (!form.descricao) form.descricao = s.descricao
+  if (!form.nome || (anterior && form.nome === nomeDe(anterior))) form.nome = nomeDe(s.descricao)
+  if (!form.descricao || form.descricao === anterior) form.descricao = s.descricao
   nac.atual = s; nac.aberta = false
+  aplicarSugestao()
+}
+// Ao escolher o cTribNac: NBS (Anexo VIII), município de incidência (o do emissor) e código municipal já usado
+async function aplicarSugestao() {
+  const cod = form.codigo_trib_nacional
+  if (!/^\d{6}$/.test(cod || '')) { nac.sug = null; return }
+  try {
+    const r = await api.get(`/api/lista-nacional/servicos/${cod}/sugestao` + qs({ issuer_id: form.issuer_id }))
+    if (form.codigo_trib_nacional !== cod) return
+    nac.sug = r
+    if (r.nbs) form.nbs = r.nbs
+    else if (!r.nbs_opcoes.some((n: any) => n.codigo === form.nbs)) form.nbs = ''
+    if (r.municipio_incidencia_ibge) form.municipio_incidencia_ibge = r.municipio_incidencia_ibge
+    if (r.codigo_trib_municipal) form.codigo_trib_municipal = r.codigo_trib_municipal
+  } catch { nac.sug = null }
 }
 async function conferirCodigo() {
   nac.atual = null
@@ -112,13 +130,23 @@ async function revisar(s: any) {
         <div class="ct-field"><label>Nome interno</label><input v-model="form.nome" class="ct-input" required></div>
         <div class="ct-field span-2"><label>Descrição do serviço (xDescServ)</label><textarea v-model="form.descricao" class="ct-input" rows="3" required maxlength="2000"></textarea></div>
         <div class="ct-field span-2"><label>Código de tributação nacional (cTribNac)</label>
-          <div class="flex gap-2"><input v-model="form.codigo_trib_nacional" class="ct-input" pattern="\d{6}" title="6 dígitos da Lista de Serviços Nacional" style="max-width:140px" placeholder="000000">
+          <div class="flex gap-2"><input v-model="form.codigo_trib_nacional" class="ct-input" pattern="\d{6}" title="6 dígitos da Lista de Serviços Nacional" style="max-width:140px" placeholder="000000" @change="aplicarSugestao">
             <button type="button" class="ct-btn sm" @click="abrirNacional"><Icon nome="busca" />Buscar na lista nacional</button></div>
           <span v-if="nac.atual" class="ajuda"><b>{{ nac.atual.codigo }}</b> — {{ nac.atual.descricao }}</span>
           <span v-else-if="nac.atual === false" class="ajuda" style="color:var(--ct-bad)">Este código não consta na Lista de Serviços Nacional.</span></div>
-        <div class="ct-field"><label>Código municipal</label><input v-model="form.codigo_trib_municipal" class="ct-input" pattern="\d{1,3}" title="até 3 dígitos"></div>
-        <div class="ct-field"><label>NBS (9 dígitos)</label><input v-model="form.nbs" class="ct-input" pattern="\d{9}" title="9 dígitos, sem pontos"></div>
-        <div class="ct-field"><label>Município de incidência (IBGE)</label><input v-model="form.municipio_incidencia_ibge" class="ct-input" pattern="\d{7}" placeholder="padrão: do emissor"></div>
+        <div class="ct-field"><label>Código municipal</label><input v-model="form.codigo_trib_municipal" class="ct-input" pattern="\d{1,3}" title="até 3 dígitos">
+          <span v-if="nac.sug?.codigo_trib_municipal_origem" class="ajuda">Mesmo código usado em "{{ nac.sug.codigo_trib_municipal_origem }}".</span>
+          <span v-else-if="nac.sug" class="ajuda">Opcional. Não há tabela nacional: só preencha se a prefeitura exigir um desdobro municipal.</span></div>
+        <div class="ct-field" :class="{ 'span-2': (nac.sug?.nbs_opcoes?.length || 0) > 1 }"><label>NBS (9 dígitos)</label>
+          <select v-if="(nac.sug?.nbs_opcoes?.length || 0) > 1" v-model="form.nbs" class="ct-select">
+            <option value="">Escolha entre as {{ nac.sug.nbs_opcoes.length }} NBS ligadas a este serviço…</option>
+            <option v-for="n in nac.sug.nbs_opcoes" :key="n.codigo" :value="n.codigo">{{ n.codigo }} — {{ n.descricao }}</option></select>
+          <input v-else v-model="form.nbs" class="ct-input" pattern="\d{9}" title="9 dígitos, sem pontos">
+          <span v-if="nac.sug?.nbs" class="ajuda">Preenchida pela correlação oficial (Anexo VIII).</span>
+          <span v-else-if="nac.sug && !nac.sug.nbs_opcoes.length" class="ajuda">Sem NBS correlacionada no Anexo VIII.</span></div>
+        <div class="ct-field"><label>Município de incidência (IBGE)</label><input v-model="form.municipio_incidencia_ibge" class="ct-input" pattern="\d{7}" placeholder="padrão: do emissor">
+          <span v-if="nac.sug?.local_incidencia_excecao" class="ajuda" style="color:var(--ct-warn)">Atenção: neste serviço o ISS é devido no {{ nac.sug.local_incidencia_excecao }} (LC 116, art. 3º). Ajuste se for outro município.</span>
+          <span v-else-if="nac.sug" class="ajuda">Município do emissor (regra geral da LC 116, art. 3º).</span></div>
         <div class="ct-field"><label>Tributação ISSQN (tribISSQN)</label><select v-model="form.trib_issqn" class="ct-select">
           <option value="1">1 — Operação tributável</option><option value="2">2 — Imunidade</option><option value="3">3 — Exportação</option><option value="4">4 — Não incidência</option></select></div>
         <div class="ct-field"><label>Alíquota ISS (%)</label><input v-model="form.aliquota_iss" class="ct-input num" inputmode="decimal" placeholder="0,00"></div>
