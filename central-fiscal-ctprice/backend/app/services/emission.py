@@ -35,7 +35,7 @@ from ..models import (
 from ..security import decrypt
 from . import audit, storage
 from .certs import CertificadoInvalido, CertMaterial, assinar, carregar_pfx, material_simulacao, verificar_assinatura, verificar_uso
-from .dps import NS, DpsInvalida, montar_dps, serializar, validar_snapshot, validar_xsd, xsd_disponivel
+from .dps import NS, DpsInvalida, leiaute, montar_dps, serializar, validar_snapshot, validar_xsd, xsd_dir_nfse, xsd_disponivel
 from .scheduling import data_competencia_dps, mes_anterior, ocorrencia_no_mes
 
 log = logging.getLogger("ctprice.emissao")
@@ -52,7 +52,8 @@ def tz() -> ZoneInfo:
 def _dict_issuer(i: Issuer) -> dict:
     return {k: getattr(i, k) for k in (
         "cnpj", "razao_social", "inscricao_municipal", "municipio_ibge", "uf", "telefone", "email",
-        "op_simples_nacional", "reg_ap_trib_sn", "reg_especial_trib")}
+        "op_simples_nacional", "reg_ap_trib_sn", "reg_especial_trib")} | {
+        "p_tot_trib_sn": str(i.p_tot_trib_sn) if i.p_tot_trib_sn is not None else None}
 
 
 def _dict_customer(c: Customer) -> dict:
@@ -97,8 +98,8 @@ def travas(job: EmissionJob, issuer: Issuer, rule: RecurrenceRule | None) -> str
         return None
     if not issuer.emissao_api_confirmada:
         return "Disponibilidade de emissão via API para o município/contribuinte não confirmada no cadastro"
-    if not xsd_disponivel():
-        return "XSD oficial ausente no servidor (XSD_DIR) — transmissão bloqueada"
+    if not xsd_disponivel(job.ambiente):
+        return f"XSD oficial ausente no servidor ({xsd_dir_nfse(job.ambiente)}) — transmissão bloqueada"
     if job.ambiente == "homologacao":
         return None if s.nfse_homologacao_habilitada else "Homologação desabilitada no servidor (NFSE_HOMOLOGACAO_HABILITADA)"
     # produção: todas as travas
@@ -182,7 +183,7 @@ def _criar_job_recorrente(db: Session, rule: RecurrenceRule, issuer: Issuer, oc,
     snap = montar_snapshot(issuer, customer, service, oc.valor, oc.competencia, oc.data,
                            oc.descricao_extra or rule.descricao_complementar)
     atrasado = (agora - oc.quando_utc) > dt.timedelta(minutes=tolerancia_min) or oc.quando_utc < rule.created_at
-    erros = validar_snapshot(snap)
+    erros = validar_snapshot(snap, leiaute_dps=leiaute(issuer.ambiente))
     motivo = None
     if erros:
         status, motivo = "bloqueado", "Cadastro incompleto: " + "; ".join(erros)
@@ -303,14 +304,14 @@ def preparar_documento(db: Session, job: EmissionJob, issuer: Issuer, mat: CertM
     agora_local = utcnow().astimezone(tz()).replace(microsecond=0)
     xml, ident = montar_dps(job.snapshot, ambiente=job.ambiente, serie=issuer.serie_dps, numero=numero, dh_emissao=agora_local)
     obrigatorio = job.ambiente != "simulado"
-    if obrigatorio or xsd_disponivel():
-        erros = validar_xsd(xml, assinado=False)
+    if obrigatorio or xsd_disponivel(job.ambiente):
+        erros = validar_xsd(xml, assinado=False, ambiente=job.ambiente)
         if erros:
             raise DpsInvalida(["XSD (antes da assinatura): " + e for e in erros[:10]])
     assinado = assinar(xml, ident, mat)
     verificar_assinatura(assinado, mat.cert_pem)
-    if obrigatorio or xsd_disponivel():
-        erros = validar_xsd(assinado, assinado=True)
+    if obrigatorio or xsd_disponivel(job.ambiente):
+        erros = validar_xsd(assinado, assinado=True, ambiente=job.ambiente)
         if erros:
             raise DpsInvalida(["XSD (após assinatura): " + e for e in erros[:10]])
     data = serializar(assinado)
@@ -596,7 +597,7 @@ def aprovar(db: Session, job: EmissionJob, user_id, role: str) -> None:
         raise AcaoInvalida("Somente jobs aguardando aprovação/rascunho podem ser aprovados")
     if job.ambiente == "producao" and role != "admin":
         raise AcaoInvalida("Aprovação em produção exige perfil administrador")
-    erros = validar_snapshot(job.snapshot)
+    erros = validar_snapshot(job.snapshot, leiaute_dps=leiaute(job.ambiente))
     if erros:
         raise AcaoInvalida("Cadastro incompleto: " + "; ".join(erros))
     job.status, job.status_motivo = "pendente", None

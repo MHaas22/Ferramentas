@@ -1,7 +1,7 @@
 import { reactive } from 'vue'
 
 export interface Empresa { id: string; nome: string; role: 'admin' | 'fiscal' | 'consulta' }
-export interface Usuario { id: string; email: string; nome: string; is_superadmin: boolean; mfa_ativo: boolean; empresas: Empresa[] }
+export interface Usuario { id: string; email: string; nome: string; is_superadmin: boolean; mfa_ativo: boolean; empresas: Empresa[]; modulos?: { nfse: boolean; dfe: boolean } }
 
 export const sessao = reactive({
   usuario: null as Usuario | null,
@@ -15,6 +15,9 @@ export function empresaAtual(): Empresa | undefined {
 }
 
 export function papel(): string { return empresaAtual()?.role || 'consulta' }
+/** NF-e, NFC-e, CT-e e MDF-e ficam ocultos enquanto o servidor estiver com MODULOS_DFE_HABILITADOS=false. */
+export const moduloDfe = () => !!sessao.usuario?.modulos?.dfe
+
 export const pode = {
   editar: () => ['admin', 'fiscal'].includes(papel()),
   admin: () => papel() === 'admin',

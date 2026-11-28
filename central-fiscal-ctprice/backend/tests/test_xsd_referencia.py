@@ -12,7 +12,7 @@ import pytest
 from lxml import etree
 
 from app.fiscal import dfe
-from app.models import FiscalDocument, FiscalEvent
+from app.models import EmissionJob, FiscalDocument, FiscalEvent
 from app.services import emission, storage
 
 from .fiscal_fixtures import cenario_fiscal, dados_doc
@@ -137,4 +137,95 @@ def test_dps_assinada_em_sha1_valida_e_verifica(db, cenario, monkeypatch):
         verificar_assinatura(etree.fromstring(xml), material_simulacao(storage.root()).cert_pem)
     finally:
         monkeypatch.delenv("NFSE_ASSINATURA_ALGORITMO")
+        get_settings.cache_clear()
+
+
+# ---------------------------------------------------------------- perfil de assinatura e regras da SEFIN
+def test_dps_perfil_assinatura_exc_c14n_e_ptottribsn(db, cenario):
+    """Perfil aceito pela SEFIN (exc-c14n, RSA-SHA256, só o certificado final, sem prefixo, após infDPS) e
+    pTotTribSN no lugar de indTotTrib para ME/EPP (indTotTrib é rejeitado com E0712)."""
+    emission.agendar(db, AGORA)
+    job = emission.processar_um(db, fabrica(), agora=AGORA)
+    doc = db.get(FiscalDocument, job.document_id)
+    raw = storage.read(doc.xml_dps_path)
+    x = etree.fromstring(raw)
+    ds = "{http://www.w3.org/2000/09/xmldsig#}"
+    sig = x.find(f"{ds}Signature")
+    assert sig is not None and sig.getprevious().tag.endswith("infDPS") and b"<ds:" not in raw
+    exc = "http://www.w3.org/2001/10/xml-exc-c14n#"
+    assert sig.find(f".//{ds}CanonicalizationMethod").get("Algorithm") == exc
+    assert [t.get("Algorithm") for t in sig.iter(f"{ds}Transform")] == [
+        "http://www.w3.org/2000/09/xmldsig#enveloped-signature", exc]
+    assert sig.find(f".//{ds}SignatureMethod").get("Algorithm").endswith("rsa-sha256")
+    assert len(sig.findall(f".//{ds}X509Certificate")) == 1
+    ns = "{http://www.sped.fazenda.gov.br/nfse}"
+    assert x.findtext(f".//{ns}totTrib/{ns}pTotTribSN") == "6.00" and x.find(f".//{ns}indTotTrib") is None
+    assert x.find(f"{ns}infDPS/{ns}indDest").text == "0"
+
+
+def test_me_epp_sem_ptottribsn_bloqueia_antes_de_numerar(db, cenario):
+    cenario["issuer"].p_tot_trib_sn = None
+    db.commit()
+    emission.agendar(db, AGORA)
+    assert emission.processar_um(db, fabrica(), agora=AGORA) is None  # nada vai para a fila
+    job = db.query(EmissionJob).one()
+    assert job.status == "bloqueado" and "pTotTribSN" in job.status_motivo and job.document_id is None
+
+
+# ---------------------------------------------------------------- leiaute por ambiente (produção x produção restrita)
+def _dps_direto(cenario, leiaute_dps: str, ibs_cbs: dict | None = None):
+    import datetime as _dt
+    from app.services.dps import montar_dps
+    from app.services.emission import montar_snapshot
+    sv = cenario["service"]
+    if ibs_cbs is not None:
+        sv.ibs_cbs = ibs_cbs
+    snap = montar_snapshot(cenario["issuer"], cenario["customer"], sv, __import__("decimal").Decimal("1500.00"), _dt.date(2026, 11, 1),
+                           _dt.date(2026, 11, 28), None)
+    el, _ = montar_dps(snap, ambiente="homologacao", serie="900", numero=1,
+                       dh_emissao=_dt.datetime(2026, 11, 28, 10, 0, tzinfo=_dt.timezone(_dt.timedelta(hours=-4))),
+                       leiaute_dps=leiaute_dps)
+    return el
+
+
+IBS = {"CST": "000", "cClassTrib": "000001", "indFinal": "0", "cIndOp": "100301", "indDest": "0"}
+
+
+@pytest.mark.parametrize("ibs", [None, IBS])
+def test_dps_leiaute_nt009_valida_so_no_pacote_da_producao_restrita(db, cenario, ibs):
+    el = _dps_direto(cenario, "nt009", ibs)
+    assert_valido(el, "nfse/DPS_v1.01.xsd")
+    assert not schema("nfse-producao/DPS_v1.01.xsd").validate(el)
+
+
+@pytest.mark.parametrize("ibs", [None, IBS])
+def test_dps_leiaute_producao_valida_so_no_pacote_de_producao(db, cenario, ibs):
+    el = _dps_direto(cenario, "v101", ibs)
+    ns = "{http://www.sped.fazenda.gov.br/nfse}"
+    inf = el.find(f"{ns}infDPS")
+    assert inf.find(f"{ns}finNFSe") is None and inf.find(f"{ns}indDest") is None
+    assert el.findtext(f"{ns}infDPS/{ns}serie") == "900"
+    assert_valido(el, "nfse-producao/DPS_v1.01.xsd")
+    assert not schema("nfse/DPS_v1.01.xsd").validate(el)
+
+
+def test_leiaute_producao_exige_cindop_no_ibscbs(db, cenario):
+    from app.services.dps import DpsInvalida
+    with pytest.raises(DpsInvalida, match="cIndOp"):
+        _dps_direto(cenario, "v101", {"CST": "000", "cClassTrib": "000001"})
+
+
+def test_leiaute_e_pasta_xsd_por_ambiente(tmp_path, monkeypatch):
+    from app.config import get_settings
+    from app.services import dps
+    (tmp_path / "nfse-producao").mkdir()
+    (tmp_path / "nfse-producao-restrita").mkdir()
+    monkeypatch.setenv("XSD_DIR", str(tmp_path))
+    get_settings.cache_clear()
+    try:
+        assert dps.leiaute("producao") == "v101"
+        assert dps.leiaute("homologacao") == "nt009" and dps.leiaute("simulado") == "nt009"
+        assert dps.xsd_dir_nfse("producao") == tmp_path / "nfse-producao"
+        assert dps.xsd_dir_nfse("homologacao") == tmp_path / "nfse-producao-restrita"
+    finally:
         get_settings.cache_clear()

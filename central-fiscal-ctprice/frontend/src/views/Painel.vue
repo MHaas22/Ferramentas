@@ -4,7 +4,7 @@ import { api } from '../api'
 import CtCard from '../components/CtCard.vue'
 import Icon from '../components/Icon.vue'
 import { brl, competenciaBR, dataBR, dataHoraBR } from '../format'
-import { falha } from '../store'
+import { falha, moduloDfe } from '../store'
 
 const d = ref<any>(null)
 let timer: number | undefined
@@ -25,7 +25,7 @@ const n = (k: string) => d.value?.por_status?.[k] || 0
     <div class="kpi erro"><span>Rejeitadas</span><b>{{ n('rejeitado') }}</b></div>
     <div class="kpi erro"><span>Bloqueadas / incertas</span><b>{{ n('bloqueado') + n('resultado_incerto') }}</b></div>
   </section>
-  <section v-if="d" class="kpis" aria-label="Indicadores NF-e e NFC-e">
+  <section v-if="d && moduloDfe()" class="kpis" aria-label="Indicadores NF-e e NFC-e">
     <div class="kpi"><span>NF-e autorizadas</span><b>{{ d.dfe_por_status['55:autorizado'] || 0 }}</b></div>
     <div class="kpi"><span>NFC-e autorizadas</span><b>{{ d.dfe_por_status['65:autorizado'] || 0 }}</b></div>
     <div class="kpi aviso"><span>DF-e para aprovar</span><b>{{ ['55','65'].reduce((s, m) => s + (d.dfe_por_status[m + ':aguardando_aprovacao'] || 0), 0) }}</b></div>

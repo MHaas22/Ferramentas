@@ -24,6 +24,7 @@ os.environ["COOKIE_SECURE"] = "false"
 os.environ["APP_ENV"] = "desenvolvimento"
 os.environ["NFSE_HOMOLOGACAO_HABILITADA"] = "false"
 os.environ["NFSE_PRODUCAO_HABILITADA"] = "false"
+os.environ["MODULOS_DFE_HABILITADOS"] = "true"  # suíte cobre também o código guardado de NF-e/CT-e/MDF-e
 
 from alembic import command  # noqa: E402
 from alembic.config import Config  # noqa: E402
@@ -85,7 +86,8 @@ def criar_cenario(db, nome: str, cnpj: str, **regra) -> dict:
     db.add(t)
     db.flush()
     i = Issuer(tenant_id=t.id, cnpj=cnpj, razao_social=f"{nome} LTDA", municipio_ibge="5002704", uf="MS",
-               op_simples_nacional="3", reg_ap_trib_sn="1", reg_especial_trib="0", ambiente="simulado", serie_dps="900")
+               op_simples_nacional="3", reg_ap_trib_sn="1", reg_especial_trib="0", ambiente="simulado", serie_dps="900",
+               p_tot_trib_sn=Decimal("6.00"))
     db.add(i)
     db.flush()
     c = Customer(tenant_id=t.id, issuer_id=i.id, external_id="C1", tipo_documento="CPF", documento="01234567890",

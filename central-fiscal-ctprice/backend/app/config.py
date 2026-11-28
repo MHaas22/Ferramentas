@@ -42,7 +42,7 @@ class Settings(BaseSettings):
     nfse_producao_habilitada: bool = False
 
     # URLs base — CONFIRMAR na documentação oficial vigente antes de habilitar.
-    sefin_url_homologacao: str = "https://sefin.producaorestrita.nfse.gov.br/API/SefinNacional"
+    sefin_url_homologacao: str = "https://sefin.producaorestrita.nfse.gov.br/SefinNacional"
     sefin_url_producao: str = "https://sefin.nfse.gov.br/SefinNacional"
     adn_url_homologacao: str = "https://adn.producaorestrita.nfse.gov.br"
     adn_url_producao: str = "https://adn.nfse.gov.br"
@@ -50,10 +50,24 @@ class Settings(BaseSettings):
     # Pasta com os XSD oficiais baixados manualmente do portal gov.br/nfse
     xsd_dir: Path = Path("./xsd")
     xsd_arquivo_dps: str = "DPS_v1.01.xsd"
+    # NFS-e: os pacotes de produção (esquemas-xsd-v1.01-20260209) e de produção restrita
+    # (esquemas-xsd-producao-restrita-20261124, leiaute NT 009) declaram ambos versao="1.01", mas são
+    # incompatíveis entre si. Cada ambiente tem o seu leiaute e a sua pasta de XSD.
+    #   nt009 = finNFSe/indDest em infDPS; v101 = finNFSe/indDest/cIndOp dentro do grupo IBSCBS.
+    nfse_leiaute_homologacao: Literal["nt009", "v101"] = "nt009"
+    nfse_leiaute_producao: Literal["nt009", "v101"] = "v101"
+    # Pastas dos XSD por ambiente; vazias = XSD_DIR/nfse-producao-restrita e XSD_DIR/nfse-producao
+    # (se a subpasta não existir, usa XSD_DIR, comportamento anterior).
+    xsd_dir_nfse_homologacao: Path | None = None
+    xsd_dir_nfse_producao: Path | None = None
     xsd_arquivo_nfe: str = "nfe_v4.00.xsd"
     xsd_arquivo_cte: str = "cte_v4.00.xsd"
     xsd_arquivo_cteos: str = "cteOS_v4.00.xsd"
     xsd_arquivo_mdfe: str = "mdfe_v3.00.xsd"
+
+    # Módulos NF-e, NFC-e, CT-e, CT-e OS e MDF-e. Desligado: a Central opera só NFS-e Nacional (decisão de
+    # 28/11/2026). O código continua no repositório; a API responde 404 e a interface oculta os menus.
+    modulos_dfe_habilitados: bool = False
 
     # DF-e (NF-e 55 / NFC-e 65) — mesmas travas: homologação e produção desligadas por padrão
     dfe_homologacao_habilitada: bool = False

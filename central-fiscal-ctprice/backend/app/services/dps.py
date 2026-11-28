@@ -89,9 +89,25 @@ def _endereco(parent, c: dict):
     _sub(end, "xBairro", c.get("bairro") or "")
 
 
-def montar_dps(snapshot: dict, *, ambiente: str, serie: str, numero: int, dh_emissao: dt.datetime) -> tuple[etree._Element, str]:
-    """Gera o XML (não assinado) da DPS a partir do snapshot fiscal do job."""
-    erros = validar_snapshot(snapshot)
+LEIAUTES = ("nt009", "v101")
+
+
+def leiaute(ambiente: str) -> str:
+    """Leiaute da DPS por ambiente. Simulado segue o da homologação (produção restrita)."""
+    s = get_settings()
+    return s.nfse_leiaute_producao if ambiente == "producao" else s.nfse_leiaute_homologacao
+
+
+def montar_dps(snapshot: dict, *, ambiente: str, serie: str, numero: int, dh_emissao: dt.datetime,
+               leiaute_dps: str | None = None) -> tuple[etree._Element, str]:
+    """Gera o XML (não assinado) da DPS a partir do snapshot fiscal do job.
+
+    leiaute_dps: "nt009" (produção restrita desde 24/11/2026) ou "v101" (produção, pacote 20260209).
+    Omitido, vem da configuração do ambiente."""
+    lt = leiaute_dps or leiaute(ambiente)
+    if lt not in LEIAUTES:
+        raise DpsInvalida([f"Leiaute de DPS desconhecido: {lt}"])
+    erros = validar_snapshot(snapshot, leiaute_dps=lt)
     if erros:
         raise DpsInvalida(erros)
     s = get_settings()
@@ -109,7 +125,8 @@ def montar_dps(snapshot: dict, *, ambiente: str, serie: str, numero: int, dh_emi
     _sub(inf, "nDPS", str(int(numero)))
     _sub(inf, "dCompet", snapshot["dcompet"])
     _sub(inf, "tpEmit", "1")  # 1 = prestador
-    _sub(inf, "finNFSe", "0")  # 0 = NFS-e regular (único valor admitido no leiaute 1.01)
+    if lt == "nt009":
+        _sub(inf, "finNFSe", "0")  # 0 = NFS-e regular; no leiaute de produção fica dentro de IBSCBS
     _sub(inf, "cLocEmi", em["municipio_ibge"])
 
     prest = _sub(inf, "prest")
@@ -132,6 +149,10 @@ def montar_dps(snapshot: dict, *, ambiente: str, serie: str, numero: int, dh_emi
     _opt(toma, "fone", to.get("telefone"))
     _opt(toma, "email", to.get("email"))
 
+    # Leiaute NT 009 (produção restrita, XSD 24/11/2026): indDest sai do grupo IBSCBS e passa a ser filho
+    # obrigatório de infDPS, logo após toma. 0 = destinatário é o próprio tomador.
+    if lt == "nt009":
+        _sub(inf, "indDest", str((sv.get("ibs_cbs") or {}).get("indDest", "0")))
     serv = _sub(inf, "serv")
     loc = _sub(serv, "locPrest")
     _sub(loc, "cLocPrestacao", sv.get("municipio_incidencia_ibge") or em["municipio_ibge"])
@@ -152,8 +173,11 @@ def montar_dps(snapshot: dict, *, ambiente: str, serie: str, numero: int, dh_emi
         _sub(tm, "pAliq", str(Decimal(sv["aliquota_iss"]).quantize(Decimal("0.01"))))
     _trib_federal(trib, sv.get("retencoes") or {})
     tot = _sub(trib, "totTrib")
-    _sub(tot, "indTotTrib", "0")
-    _ibs_cbs(inf, sv.get("ibs_cbs") or {})
+    if em["op_simples_nacional"] == "3":  # ME/EPP: percentual do Simples (indTotTrib é rejeitado, E0712)
+        _sub(tot, "pTotTribSN", str(Decimal(em["p_tot_trib_sn"]).quantize(Decimal("0.01"))))
+    else:
+        _sub(tot, "indTotTrib", "0")
+    _ibs_cbs(inf, sv.get("ibs_cbs") or {}, lt)
     return root, ident
 
 
@@ -176,28 +200,45 @@ def _trib_federal(trib, ret: dict) -> None:
         _sub(tf, k, _money(ret[k]))
 
 
-def _ibs_cbs(inf, d: dict) -> None:
+def _ibs_cbs(inf, d: dict, lt: str) -> None:
     if not (d.get("CST") and d.get("cClassTrib")):
         return
     g = _sub(inf, "IBSCBS")
+    if lt == "v101":  # produção (20260209): finNFSe, cIndOp (obrigatório) e indDest ficam no grupo
+        _sub(g, "finNFSe", "0")
+        _opt(g, "indFinal", d.get("indFinal"))
+        _sub(g, "cIndOp", d["cIndOp"])
+        _sub(g, "indDest", str(d.get("indDest", "0")))
+        trib = _sub(_sub(g, "valores"), "trib")
+        gi = _sub(trib, "gIBSCBS")
+        _sub(gi, "CST", d["CST"])
+        _sub(gi, "cClassTrib", d["cClassTrib"])
+        return
     _opt(g, "indFinal", d.get("indFinal"))
     _opt(g, "cIndOp", d.get("cIndOp"))
-    _sub(g, "indDest", str(d.get("indDest", "0")))
     trib = _sub(_sub(g, "valores"), "trib")
     _sub(trib, "CST", d["CST"])
     _sub(trib, "cClassTrib", d["cClassTrib"])
 
 
 
-def validar_snapshot(sn: dict) -> list[str]:
+def validar_snapshot(sn: dict, *, leiaute_dps: str = "nt009") -> list[str]:
     e: list[str] = []
     em, to, sv = sn.get("issuer", {}), sn.get("customer", {}), sn.get("service", {})
+    ib = sv.get("ibs_cbs") or {}
+    if leiaute_dps == "v101" and ib.get("CST") and ib.get("cClassTrib") and not ib.get("cIndOp"):
+        e.append("IBS/CBS: o leiaute de produção exige o código do indicador da operação (cIndOp) no perfil de serviço")
     if not em.get("cnpj"):
         e.append("Emissor sem CNPJ")
     if not (em.get("municipio_ibge") or "").isdigit() or len(em.get("municipio_ibge") or "") != 7:
         e.append("Município IBGE do emissor inválido (7 dígitos)")
     if em.get("op_simples_nacional") not in ("1", "2", "3"):
         e.append("Opção pelo Simples Nacional não informada no emissor")
+    if em.get("op_simples_nacional") == "3":
+        if not em.get("reg_ap_trib_sn"):
+            e.append("ME/EPP do Simples Nacional: informe o regime de apuração (regApTribSN) no emissor")
+        if em.get("p_tot_trib_sn") in (None, ""):
+            e.append("ME/EPP do Simples Nacional: informe o % aproximado dos tributos do Simples (pTotTribSN) no emissor")
     if not to.get("razao_social"):
         e.append("Tomador sem nome/razão social")
     if to.get("tipo_documento") == "EXTERIOR":
@@ -219,31 +260,44 @@ def validar_snapshot(sn: dict) -> list[str]:
 
 
 # ------------------------------------------------------------------------- XSD
-def xsd_path() -> Path:
+def xsd_dir_nfse(ambiente: str = "homologacao") -> Path:
+    """Pasta do pacote XSD da NFS-e do ambiente. Produção e produção restrita usam pacotes diferentes
+    com os mesmos nomes de arquivo, por isso cada um tem a sua subpasta."""
     s = get_settings()
-    return Path(s.xsd_dir) / s.xsd_arquivo_dps
+    if ambiente == "producao":
+        cfg, sub = s.xsd_dir_nfse_producao, "nfse-producao"
+    else:
+        cfg, sub = s.xsd_dir_nfse_homologacao, "nfse-producao-restrita"
+    if cfg:
+        return Path(cfg)
+    d = Path(s.xsd_dir) / sub
+    return d if d.is_dir() else Path(s.xsd_dir)
 
 
-def xsd_disponivel() -> bool:
-    return xsd_path().is_file()
+def xsd_path(ambiente: str = "homologacao") -> Path:
+    return xsd_dir_nfse(ambiente) / get_settings().xsd_arquivo_dps
+
+
+def xsd_disponivel(ambiente: str = "homologacao") -> bool:
+    return xsd_path(ambiente).is_file()
 
 
 _schema_cache: dict[str, etree.XMLSchema] = {}
 
 
-def _schema() -> etree.XMLSchema:
-    p = str(xsd_path().resolve())
+def _schema(ambiente: str) -> etree.XMLSchema:
+    p = str(xsd_path(ambiente).resolve())
     if p not in _schema_cache:
         doc = etree.parse(p, etree.XMLParser(resolve_entities=False, no_network=True))
         _schema_cache[p] = etree.XMLSchema(doc)
     return _schema_cache[p]
 
 
-def validar_xsd(xml: etree._Element, *, assinado: bool) -> list[str]:
-    """Valida contra o XSD oficial. Antes da assinatura, ignora apenas a falta de Signature."""
-    if not xsd_disponivel():
-        return ["XSD oficial não encontrado em XSD_DIR"]
-    sch = _schema()
+def validar_xsd(xml: etree._Element, *, assinado: bool, ambiente: str = "homologacao") -> list[str]:
+    """Valida contra o XSD oficial do ambiente. Antes da assinatura, ignora apenas a falta de Signature."""
+    if not xsd_disponivel(ambiente):
+        return [f"XSD oficial não encontrado em {xsd_dir_nfse(ambiente)}"]
+    sch = _schema(ambiente)
     if sch.validate(xml):
         return []
     erros = [f"linha {er.line}: {er.message}" for er in sch.error_log]

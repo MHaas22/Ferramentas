@@ -8,7 +8,7 @@ Atualizada em 24/11/2026. A mesma matriz fica no sistema (**Administração › 
 
 | Modelo | Versão | UF | Adaptador implementado | Testes locais | Homologação comprovada | Produção habilitada | Fonte | Pendência |
 |---|---|---|---|---|---|---|---|---|
-| NFS-e Nacional (DPS) | 1.00 (a confirmar) | Nacional | Sim — `nfse_nacional` (DPS, assinatura RSA-SHA256, SEFIN mTLS, consulta, cancelamento, DANFSe oficial) | Sim (simulador) | **Não** | **Não** | gov.br/nfse | XSD/Swagger vigentes não conferidos; IBS/CBS e retenções federais não serializados; nunca transmitido ao governo |
+| NFS-e Nacional (DPS) | 1.01 — leiaute NT 009 (XSD produção restrita 24/11/2026) | Nacional | Sim — `nfse_nacional` (DPS, assinatura exc-C14N + RSA-SHA256, SEFIN mTLS, consulta, cancelamento, DANFSe oficial do ADN) | Sim (simulador + XSD de referência) | **Não** | **Não** | gov.br/nfse | Nunca transmitido ao governo: falta o 1º teste na produção restrita com o certificado do emissor. Perfil de assinatura e URL base vêm de integrações que já emitem lá (não de manual oficial). Produção oficial muda para o leiaute NT 009 em 01/12/2026 (a confirmar). DANFSe local (NT 008) e parâmetros municipais não implementados |
 | NF-e | 4.00 | MS | Sim — `nfe_ms` (build, assinatura RSA-SHA1, SOAP 1.2 mTLS, síncrono/assíncrono, consulta, cancelamento, CC-e, inutilização, distribuição DF-e, devolução, DANFE HTML) | Sim (simulador) | **Não** | **Não** | Portal NF-e (MOC 7.0/NT), SEFAZ-MS | XSD do PL vigente não carregado; URLs MS a confirmar; IBS/CBS (RTC) não serializado; SVC e manifestação do destinatário não implementadas; DANFE não conferido com o Anexo II do MOC; grupos ICMS limitados |
 | NFC-e | 4.00 | MS | Sim — `nfce_ms` (build, assinatura, QR Code v2, contingência offline, consulta, cancelamento, inutilização, DANFCE HTML) | Sim (simulador) | **Não** | **Não** | Portal NF-e, SEFAZ-MS | Versão de QR exigida por MS a confirmar (v3 bloqueada); URLs MS a confirmar; regras de contingência da UF a confirmar |
 | CT-e (57) | — | MS | Não | Não | Não | Não | MODELOS.md | Fase 3 |
@@ -25,7 +25,7 @@ Todo modelo sem adaptador é **bloqueado** na criação (teste `test_modelo_sem_
 
 | Fase | Situação |
 |---|---|
-| 1 — Docker Compose, login, núcleo multiempresa, catálogo, cadastros, importação, recorrência NFS-e, emissão simulada | ✅ concluída (Docker Compose validado; *build* da imagem não executado no ambiente de desenvolvimento — Docker Hub bloqueado) |
+| 1 — Docker Compose, login, núcleo multiempresa, catálogo, cadastros, importação, recorrência NFS-e, emissão simulada | ✅ concluída (Docker Compose validado; imagem Docker construída e testada em 28/11/2026) |
 | 2 — NFS-e, NF-e, NFC-e em homologação | ⚠️ adaptadores prontos e **bloqueados**; dependem de XSD oficiais, confirmação de URLs, credenciamento e certificado do operador (ver CHECKLIST_HOMOLOGACAO.md) |
 | 3 — CT-e, CT-e OS, MDF-e e demais | ⏳ não iniciada (catálogo + bloqueio) |
 | 4 — Distribuição XML, relatórios, SMTP, monitoramento, integração contábil, operação | ✅ distribuição DF-e (simulador), relatórios, ZIP, contábil, auditoria, pausa geral, backup/restauração · ⚠️ SMTP real e distribuição real não testados |
@@ -84,3 +84,7 @@ Lista completa com resultado em [EVIDENCIAS_TESTES.txt](EVIDENCIAS_TESTES.txt): 
 - Os portais gov.br/nfe.fazenda/dfe.ms não estavam acessíveis no desenvolvimento: leiautes, URLs e códigos estão marcados "a confirmar" em [REFERENCIAS_OFICIAIS.md](REFERENCIAS_OFICIAIS.md).
 - Arredondamento ROUND_HALF_UP por item e bases de PIS/COFINS conforme a regra cadastrada — conferir com o responsável fiscal.
 - Rate limit de login é por processo.
+
+## Escopo atual (28/11/2026)
+
+Somente NFS-e Nacional. NF-e, NFC-e, CT-e e MDF-e ficam desligados por `MODULOS_DFE_HABILITADOS=false` (código mantido). O que falta para emitir com validade jurídica está em [CHECKLIST_NFSE_VALIDADE_JURIDICA.md](CHECKLIST_NFSE_VALIDADE_JURIDICA.md).

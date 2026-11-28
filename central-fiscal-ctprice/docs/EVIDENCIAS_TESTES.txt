@@ -115,3 +115,11 @@ tests/test_worker.py::test_dps_gerada_tem_campos_do_leiaute PASSED       [100%]
 
 Frontend: cd frontend && npm test → 2 passed; npm run build (vue-tsc + vite) → OK
 Navegador (Chrome headless): login → nova NF-e → cálculo → aprovação → autorização pelo worker → detalhe/trilha → DANFE; matriz de capacidades; celular 390 px.
+
+=== 28/11/2026 (tarde) — NFS-e Nacional: perfil de assinatura e leiaute de homologação ===
+backend: pytest (PostgreSQL 16) — 118 passed, 2 skipped (testes externos opt-in)
+  novos: test_dps_perfil_assinatura_exc_c14n_e_ptottribsn, test_me_epp_sem_ptottribsn_bloqueia_antes_de_numerar
+  test_xsd_referencia.py valida DPS, DPS com retenções/IBS-CBS, DPS SHA-1 e pedido de cancelamento contra o XSD
+  da produção restrita de 24/11/2026 (xsd/referencia/nfse)
+frontend: vue-tsc sem erros; vitest 2 passed; vite build ok
+Nenhuma transmissão real foi feita.

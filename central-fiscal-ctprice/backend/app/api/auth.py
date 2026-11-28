@@ -39,7 +39,8 @@ def _set_cookies(resp: Response, token: str, csrf: str):
 def _me(db: Session, user: User) -> dict:
     ms = db.execute(select(Membership, Tenant).join(Tenant, Tenant.id == Membership.tenant_id)
                     .where(Membership.user_id == user.id, Tenant.ativo.is_(True))).all()
-    return {"id": str(user.id), "email": user.email, "nome": user.nome, "is_superadmin": user.is_superadmin,
+    return {"modulos": {"nfse": True, "dfe": get_settings().modulos_dfe_habilitados},
+            "id": str(user.id), "email": user.email, "nome": user.nome, "is_superadmin": user.is_superadmin,
             "mfa_ativo": bool(user.mfa_secret_enc),
             "empresas": [{"id": str(t.id), "nome": t.nome, "role": m.role} for m, t in ms]}
 

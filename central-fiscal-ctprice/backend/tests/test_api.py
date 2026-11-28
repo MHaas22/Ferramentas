@@ -197,3 +197,25 @@ def test_previa_mensal(client, db, cenario):
     p = client.get("/api/recorrencias/previa/mensal?ano=2027&mes=2", headers=h).json()
     assert p["total"] == "1500.00" and p["itens"][0]["data"] == "2027-02-10"
     assert db.scalar(select(func.count()).select_from(EmissionJob)) == 0
+
+
+def test_modulos_dfe_desligados_so_nfse(client, db, cenario, monkeypatch):
+    """Com MODULOS_DFE_HABILITADOS=false (padrão de produção desta fase) só a NFS-e fica acessível."""
+    from app.config import get_settings
+    monkeypatch.setenv("MODULOS_DFE_HABILITADOS", "false")
+    get_settings.cache_clear()
+    try:
+        criar_usuario(db, cenario["tenant"].id)
+        h = login(client, tenant_id=cenario["tenant"].id)
+        assert client.get("/api/auth/me", headers=h).json()["modulos"] == {"nfse": True, "dfe": False}
+        iid = cenario["issuer"].id
+        for url in ("/api/dfe", "/api/dfe-inutilizacoes", "/api/recebidos", "/api/produtos", "/api/transportadores",
+                    "/api/veiculos", "/api/regras-fiscais", "/api/capacidades", "/api/relatorios/dfe",
+                    "/api/relatorios/dfe.csv", "/api/relatorios/contabil.csv", f"/api/emissores/{iid}/habilitacoes"):
+            assert client.get(url, headers=h).status_code == 404, url
+        assert client.post("/api/transporte", json={}, headers=h).status_code == 404
+        # NFS-e segue disponível
+        for url in ("/api/emissores", "/api/emissoes", "/api/relatorios/documentos", "/api/dashboard"):
+            assert client.get(url, headers=h).status_code == 200, url
+    finally:
+        get_settings.cache_clear()
