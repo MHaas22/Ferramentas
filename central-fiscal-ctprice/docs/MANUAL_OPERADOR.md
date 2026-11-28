@@ -1,0 +1,111 @@
+# Manual do operador — CT Price · Central de Documentos Fiscais Eletrônicos
+
+Módulos ativos: **NFS-e Nacional** (com carteira recorrente), **NF-e** e **NFC-e** de Mato Grosso do Sul. Os demais modelos aparecem na matriz de capacidades como não implementados e estão bloqueados.
+
+## 1. Perfis de acesso
+
+| Perfil | Pode |
+|---|---|
+| **Administrador** | Tudo do fiscal + emissores, certificados, autorização de produção, usuários, auditoria |
+| **Fiscal** | Tomadores, serviços, programações, importação, aprovar/descartar/reprocessar emissões, cancelar NFS-e (fora da produção) |
+| **Consulta** | Somente leitura e downloads |
+
+Ative o MFA em **Administração › Minha conta**.
+
+## 2. Primeiro uso (ordem recomendada)
+
+1. **Cadastros › Emissores** — CNPJ, município IBGE, IM, regime (opSimpNac etc.), série da DPS. Comece em **Simulado**.
+2. **Cadastros › Serviços** — descrição, código de tributação nacional (6 dígitos), municipal, NBS, alíquota, retenção. Peça ao responsável fiscal para **marcar como revisado**.
+3. **Cadastros › Tomadores** — manual ou via **Importar planilha** (`modelos/modelo_clientes.xlsx`).
+4. **Recorrências › Programações** — valor, dia, horário (Campo Grande), competência (atual/anterior), modo (aprovação/automática).
+5. **Recorrências › Prévia do mês** — confira o que será emitido.
+
+## 3. Como a emissão automática funciona
+
+- O **worker** roda no servidor a cada minuto. Quando chega a data/hora de uma programação **ativa**, ele cria uma emissão na fila (uma só por programação e competência — duplicidade é impossível).
+- Modo **automática**: segue direto para transmissão. Modo **com aprovação**: aguarda alguém aprovar em **Emissões › Fila › Para aprovar** (é possível aprovar em lote).
+- **Atrasos**: se o servidor ficou parado e a data passou (mais de 6 h, configurável), a emissão entra como *aguardando aprovação* (ou *bloqueada*, conforme a política da programação). Meses anteriores **nunca** são emitidos automaticamente — use **Gerar competência específica** (sempre exige aprovação).
+- **Dia 29/30/31** em meses curtos: usa o último dia do mês. Por padrão emite inclusive em fins de semana e feriados; a programação pode **antecipar** ou **postergar** para dia útil (feriados extras em **Cadastros › Feriados**).
+- **Exceção de uma competência**: ícone de calendário na programação — pular o mês, mudar valor, dia ou texto **sem alterar o contrato**.
+- **Reajuste**: ícone de cédula — novo valor a partir de uma competência (histórico preservado).
+
+## 4. Situações da fila
+
+| Situação | Significado | O que fazer |
+|---|---|---|
+| Rascunho | Avulsa ainda não enviada | Enviar para aprovação |
+| Aguardando aprovação | Requer conferência | Abrir, conferir e **Aprovar** (ou **Descartar**) |
+| Pendente / Transmitindo | Na fila do worker | Aguardar |
+| **Resultado incerto** | Timeout/queda depois do envio | O sistema **consulta a situação pelo Id da DPS** antes de qualquer reenvio. Aguarde |
+| **Bloqueada** | Cadastro incompleto, certificado vencido, trava de ambiente, hash divergente ou consulta sem certeza | Leia o motivo. Corrija o cadastro e **Reprocessar**. Se já existe DPS assinada e o portal confirma que ela **não** foi registrada, o administrador pode **Reenviar a mesma DPS** (nunca gera outro número) |
+| Rejeitada | O Sistema Nacional recusou | Ver código/mensagem. **Não é reenviada automaticamente**. Corrija e crie nova emissão |
+| Autorizada | NFS-e emitida | XML disponível; e-mail enviado ao tomador |
+| Cancelada | Evento de cancelamento registrado, ou descarte local antes de transmitir | — |
+
+**Descartar ≠ cancelar.** Descartar só vale para o que nunca foi transmitido e não tem efeito fiscal. NFS-e autorizada só é cancelada por **evento fiscal** (botão *Cancelar NFS-e*, com motivo), sujeito às regras/prazos do município.
+
+## 5. Documentos e e-mail
+
+- Downloads: XML da DPS assinada, XML da NFS-e e **DANFSe oficial** (somente quando obtido do ADN; o sistema não gera PDF próprio).
+- E-mail: enviado uma única vez após a autorização, com o XML (e o DANFSe oficial, se houver). Em simulação/homologação o assunto traz **[SIMULAÇÃO]/[HOMOLOGAÇÃO]**. Falhas aparecem no detalhe da emissão; *Reenviar e-mail* não reenvia o que já foi entregue.
+- **Relatórios**: filtros por emissor, competência, cliente, situação e ambiente; totais separados (autorizado × cancelado × pendente × rejeitado); exportação Excel/CSV; ZIP dos XML.
+
+## 6. Certificado digital A1
+
+Administrador: **Emissores › ícone de certificado**. O arquivo e a senha são criptografados no servidor; o sistema confere validade e se o CNPJ do certificado pertence ao emissor (mesma raiz). O painel avisa 30 dias antes do vencimento; com certificado vencido as emissões ficam **bloqueadas** sem consumir numeração.
+
+## 7. Homologação e produção (NFS-e)
+
+Siga o [checklist de homologação](CHECKLIST_HOMOLOGACAO.md). NFS-e: `APP_ENV=producao`, `NFSE_PRODUCAO_HABILITADA=true`, autorização do emissor e de cada programação. NF-e/NFC-e: `APP_ENV=producao`, `DFE_PRODUCAO_HABILITADA=true`, homologação comprovada e produção habilitada na matriz, e autorização do emissor por modelo.
+
+## 8. NF-e e NFC-e (Mato Grosso do Sul)
+
+**Antes de emitir:** emissor com IE, CRT, município (código e nome) e endereço; produtos (NCM, unidade, origem); destinatários com indicador de IE; **regras fiscais aprovadas** (Cadastros › Regras fiscais). Sem regra aprovada e vigente, ou com duas regras igualmente específicas, o documento fica bloqueado — o sistema nunca presume alíquota.
+
+**Fluxo:** NF-e / NFC-e › Nova → *Criar rascunho e calcular* (mostra CFOP e a trilha de cálculo por item) → *Enviar para aprovação* → *Aprovar* → o worker numera, assina, valida e transmite.
+
+| Situação | O que fazer |
+|---|---|
+| Aguardando retorno | Lote assíncrono: o worker consulta o recibo sozinho |
+| Resultado incerto | O worker consulta pela chave antes de qualquer reenvio. Se continuar sem certeza → *Bloqueada*; confira no portal e só então o administrador usa *Reenviar o mesmo XML* |
+| Rejeitada | Não é reenviada. Corrija cadastro/regra e crie novo documento; o número rejeitado pode ser **inutilizado** |
+| Denegada | Uso denegado pela SEFAZ: o número fica consumido |
+| Contingência offline (NFC-e) | Emitida offline (tpEmis 9) com DANFCE impresso; o worker transmite quando a SEFAZ voltar |
+
+**Eventos:** *Cancelar* (justificativa 15–255) e *Carta de correção* (somente NF-e, até 20). A CC-e não corrige valores, impostos, quantidades, partes nem data.
+**Inutilização:** NF-e / NFC-e › Inutilização. A faixa não pode conter número transmitido; a numeração seguinte pula a faixa automaticamente.
+**Contingência:** só NFC-e, com autorização na habilitação do emissor e documento ainda não preparado. Nunca use para contornar um envio incerto.
+**XML recebidos e devolução:** importe o procNFe da compra (ou aguarde a distribuição DF-e automática) → abra → informe quantidades (limitadas ao saldo) e o CFOP → o espelho de devolução nasce com impostos proporcionais e **exige revisão fiscal** antes da aprovação.
+**DANFE/DANFCE:** gerados do XML armazenado (HTML imprimível). O documento fiscal é o XML autorizado.
+
+## 9. Matriz de capacidades e habilitações
+
+- **Administração › Matriz de capacidades**: situação de cada modelo/UF (adaptador, testes, homologação, produção, fonte, pendência). Somente o superadministrador registra homologação (com evidências) e habilita produção do modelo.
+- **Cadastros › Emissores › Habilitações**: por emissor/modelo/ambiente — série, credenciamento, CSC (não é exibido depois de salvo), contingência e autorização de produção (digitando o CNPJ).
+- **Pausa geral** (Administração › Sistema): qualquer administrador pausa todas as transmissões, eventos e inutilizações; somente o superadministrador retoma. Documentos autorizados não são alterados.
+
+## 10. Rollback
+
+| Situação | Ação | Efeito |
+|---|---|---|
+| Pausar tudo imediatamente | **Pausa geral** na tela (Administração › Sistema), ou `WORKER_PAUSADO=true` e reiniciar o worker, ou `docker compose stop worker` / `systemctl stop ctprice-worker` / `nssm stop CTPriceNFSeWorker` | Nada novo é transmitido; documentos autorizados ficam intactos; ao religar, os jobs vencidos são recuperados **sem duplicar** |
+| Tirar um emissor da produção | Emissores › cadeado › **Desativar produção** | Volta para homologação; jobs de produção pendentes ficam bloqueados (ambiente divergente) |
+| Desligar produção no servidor | `NFSE_PRODUCAO_HABILITADA=false` | Toda transmissão de produção é bloqueada |
+| Voltar versão do software | Reimplantar a imagem/tag anterior; migrações de banco só "para frente" (faça backup antes) | — |
+
+## 11. Backup e restauração
+
+```bash
+echo 'senha-forte-do-backup' > /root/.ctprice-backup-pass && chmod 600 /root/.ctprice-backup-pass
+BACKUP_SENHA_ARQUIVO=/root/.ctprice-backup-pass ./scripts/backup.sh /backups      # agende diariamente (cron)
+# Teste de restauração (em banco VAZIO de teste):
+BACKUP_SENHA_ARQUIVO=... DATABASE_URL_PG=postgresql://.../ctprice_restore STORAGE_DIR=/tmp/restore ./scripts/restaurar.sh /backups/arquivo.enc
+DATABASE_URL=postgresql+psycopg://.../ctprice_restore STORAGE_DIR=/tmp/restore python -m app.cli verificar-hashes
+```
+Guarde também, em local separado e seguro, a **MASTER_KEY** (sem ela os certificados salvos não podem ser lidos).
+
+## 12. Monitoramento
+
+- `GET /api/health` (API e banco) e `python -m app.cli saude` (worker deu sinal nos últimos 5 min) — use em um monitor externo.
+- O **Painel** mostra: worker sem sinal, fila parada (>15 min), bloqueadas/incertas/rejeitadas, certificados vencendo e e-mails com falha.
+- **Administração › Auditoria**: quem fez o quê e quando.

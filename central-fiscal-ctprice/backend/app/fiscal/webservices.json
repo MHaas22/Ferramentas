@@ -1,0 +1,57 @@
+{
+  "_aviso": "Conferido em 28/11/2026: NF-e 55 MS e Ambiente Nacional na 'Relação de Serviços Web' do Portal NF-e (www.nfe.fazenda.gov.br e hom.nfe.fazenda.gov.br/portal/webServices.aspx); NFC-e 65 MS (NFeAutorizacao4 e urlQRCode) na página NFC-e do site da SEFAZ-MS (sefaz.ms.gov.br/documentos-fiscais-eletronicos/nfc-e). Demais serviços NFC-e seguem o mesmo padrão de caminho e devem ser conferidos na mesma página. Contingência NF-e de MS: SVC-RS (não implementada). Reconferir antes de habilitar.",
+  "55": {
+    "MS": {
+      "homologacao": {
+        "NFeAutorizacao4": "https://hom.nfe.sefaz.ms.gov.br/ws/NFeAutorizacao4",
+        "NFeRetAutorizacao4": "https://hom.nfe.sefaz.ms.gov.br/ws/NFeRetAutorizacao4",
+        "NFeConsultaProtocolo4": "https://hom.nfe.sefaz.ms.gov.br/ws/NFeConsultaProtocolo4",
+        "NFeRecepcaoEvento4": "https://hom.nfe.sefaz.ms.gov.br/ws/NFeRecepcaoEvento4",
+        "NFeInutilizacao4": "https://hom.nfe.sefaz.ms.gov.br/ws/NFeInutilizacao4",
+        "NFeStatusServico4": "https://hom.nfe.sefaz.ms.gov.br/ws/NFeStatusServico4"
+      },
+      "producao": {
+        "NFeAutorizacao4": "https://nfe.sefaz.ms.gov.br/ws/NFeAutorizacao4",
+        "NFeRetAutorizacao4": "https://nfe.sefaz.ms.gov.br/ws/NFeRetAutorizacao4",
+        "NFeConsultaProtocolo4": "https://nfe.sefaz.ms.gov.br/ws/NFeConsultaProtocolo4",
+        "NFeRecepcaoEvento4": "https://nfe.sefaz.ms.gov.br/ws/NFeRecepcaoEvento4",
+        "NFeInutilizacao4": "https://nfe.sefaz.ms.gov.br/ws/NFeInutilizacao4",
+        "NFeStatusServico4": "https://nfe.sefaz.ms.gov.br/ws/NFeStatusServico4"
+      }
+    },
+    "AN": {
+      "homologacao": {
+        "NFeDistribuicaoDFe": "https://hom1.nfe.fazenda.gov.br/NFeDistribuicaoDFe/NFeDistribuicaoDFe.asmx",
+        "RecepcaoEvento4": "https://hom1.nfe.fazenda.gov.br/NFeRecepcaoEvento4/NFeRecepcaoEvento4.asmx"
+      },
+      "producao": {
+        "NFeDistribuicaoDFe": "https://www1.nfe.fazenda.gov.br/NFeDistribuicaoDFe/NFeDistribuicaoDFe.asmx",
+        "RecepcaoEvento4": "https://www.nfe.fazenda.gov.br/NFeRecepcaoEvento4/NFeRecepcaoEvento4.asmx"
+      }
+    }
+  },
+  "65": {
+    "MS": {
+      "homologacao": {
+        "NFeAutorizacao4": "https://hom.nfce.sefaz.ms.gov.br/ws/NFeAutorizacao4",
+        "NFeRetAutorizacao4": "https://hom.nfce.sefaz.ms.gov.br/ws/NFeRetAutorizacao4",
+        "NFeConsultaProtocolo4": "https://hom.nfce.sefaz.ms.gov.br/ws/NFeConsultaProtocolo4",
+        "NFeRecepcaoEvento4": "https://hom.nfce.sefaz.ms.gov.br/ws/NFeRecepcaoEvento4",
+        "NFeInutilizacao4": "https://hom.nfce.sefaz.ms.gov.br/ws/NFeInutilizacao4",
+        "NFeStatusServico4": "https://hom.nfce.sefaz.ms.gov.br/ws/NFeStatusServico4",
+        "urlQRCode": "http://www.dfe.ms.gov.br/nfce/qrcode",
+        "urlChave": "www.dfe.ms.gov.br/nfce/consulta"
+      },
+      "producao": {
+        "NFeAutorizacao4": "https://nfce.sefaz.ms.gov.br/ws/NFeAutorizacao4",
+        "NFeRetAutorizacao4": "https://nfce.sefaz.ms.gov.br/ws/NFeRetAutorizacao4",
+        "NFeConsultaProtocolo4": "https://nfce.sefaz.ms.gov.br/ws/NFeConsultaProtocolo4",
+        "NFeRecepcaoEvento4": "https://nfce.sefaz.ms.gov.br/ws/NFeRecepcaoEvento4",
+        "NFeInutilizacao4": "https://nfce.sefaz.ms.gov.br/ws/NFeInutilizacao4",
+        "NFeStatusServico4": "https://nfce.sefaz.ms.gov.br/ws/NFeStatusServico4",
+        "urlQRCode": "http://www.dfe.ms.gov.br/nfce/qrcode",
+        "urlChave": "www.dfe.ms.gov.br/nfce/consulta"
+      }
+    }
+  }
+}

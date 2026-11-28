@@ -1,0 +1,176 @@
+"""Comandos administrativos.
+
+python -m app.cli gerar-chave            → imprime uma MASTER_KEY nova (guarde fora do git)
+python -m app.cli bootstrap              → cria empresa + administrador inicial (BOOTSTRAP_ADMIN_*)
+python -m app.cli demo                   → dados ILUSTRATIVOS no ambiente simulado (sem dados reais)
+python -m app.cli ciclo                  → executa um ciclo do worker (diagnóstico)
+python -m app.cli verificar-hashes       → confere integridade dos XML assinados
+python -m app.cli registrar-xsd M V "F"  → registra hash/versão/fonte dos XSD oficiais
+python -m app.cli catalogo               → sincroniza a matriz de capacidades
+python -m app.cli saude                  → healthcheck do worker (código de saída)
+"""
+from __future__ import annotations
+
+import datetime as dt
+import sys
+from decimal import Decimal
+
+from cryptography.fernet import Fernet
+from sqlalchemy import select
+
+from .config import get_settings
+from .db import session_scope
+
+
+def gerar_chave():
+    print(Fernet.generate_key().decode())
+
+
+def bootstrap():
+    from .models import Membership, Tenant, User
+    from .security import hash_password
+    s = get_settings()
+    if not s.bootstrap_admin_email or not s.bootstrap_admin_password:
+        sys.exit("Defina BOOTSTRAP_ADMIN_EMAIL e BOOTSTRAP_ADMIN_PASSWORD no .env")
+    with session_scope() as db:
+        if db.scalar(select(User).where(User.email == s.bootstrap_admin_email.lower())):
+            print("Administrador já existe — nada a fazer.")
+            return
+        t = Tenant(nome="CT Price Organização Contábil")
+        u = User(email=s.bootstrap_admin_email.lower(), nome="Administrador", is_superadmin=True,
+                 password_hash=hash_password(s.bootstrap_admin_password))
+        db.add_all([t, u])
+        db.flush()
+        db.add(Membership(tenant_id=t.id, user_id=u.id, role="admin"))
+    print("Empresa e administrador criados. Troque a senha no primeiro acesso e ative o MFA.")
+
+
+def demo():
+    """Cadastros fictícios para conhecer o sistema no ambiente SIMULADO."""
+    from .models import Customer, Issuer, Membership, RecurrenceRule, ServiceProfile, Tenant, User
+    with session_scope() as db:
+        u = db.scalar(select(User).where(User.is_superadmin.is_(True)))
+        if not u:
+            sys.exit("Rode `bootstrap` antes.")
+        t = db.get(Tenant, db.scalar(select(Membership.tenant_id).where(Membership.user_id == u.id)))
+        if db.scalar(select(Issuer).where(Issuer.tenant_id == t.id, Issuer.cnpj == "11222333000181")):
+            print("Dados de demonstração já existem.")
+            return
+        i = Issuer(tenant_id=t.id, cnpj="11222333000181", razao_social="EMPRESA DEMONSTRAÇÃO LTDA (FICTÍCIA)",
+                   inscricao_municipal="000000", municipio_ibge="5002704", uf="MS", op_simples_nacional="3",
+                   municipio_nome="CAMPO GRANDE", inscricao_estadual="280000000", crt="3", cep="79002000",
+                   logradouro="RUA FICTICIA", numero="100", bairro="CENTRO",
+                   reg_ap_trib_sn="1", reg_especial_trib="0", ambiente="simulado", serie_dps="900",
+                   email="financeiro@exemplo.com.br")
+        db.add(i)
+        db.flush()
+        sv = ServiceProfile(tenant_id=t.id, issuer_id=i.id, nome="Honorários contábeis (exemplo)",
+                            descricao="Serviços de contabilidade - honorários mensais",
+                            codigo_trib_nacional="000000", aliquota_iss=Decimal("2.00"), iss_retido=False,
+                            retencoes={}, deducoes={}, ibs_cbs={})
+        db.add(sv)
+        db.flush()
+        hoje = dt.date.today()
+        for n, (doc, nome, dia, valor, modo) in enumerate([
+            ("12345678909", "CLIENTE ILUSTRATIVO UM", 5, "1500.00", "aprovacao"),
+            ("11444777000161", "CLIENTE ILUSTRATIVO DOIS LTDA", 10, "2350.75", "automatico"),
+            ("98765432100", "CLIENTE ILUSTRATIVO TRÊS", 31, "980.00", "aprovacao"),
+        ], start=1):
+            c = Customer(tenant_id=t.id, issuer_id=i.id, external_id=f"DEMO-{n:03d}", razao_social=nome,
+                         tipo_documento="CPF" if len(doc) == 11 else "CNPJ", documento=doc,
+                         email=f"cliente{n}@exemplo.com.br", cep="79002000", logradouro="Rua Exemplo", numero=str(n * 10),
+                         bairro="Centro", municipio_ibge="5002704", uf="MS")
+            db.add(c)
+            db.flush()
+            db.add(RecurrenceRule(tenant_id=t.id, issuer_id=i.id, customer_id=c.id, service_profile_id=sv.id,
+                                  external_id=f"DEMO-{n:03d}", valor=Decimal(valor), dia=dia, hora=dt.time(8, 0),
+                                  data_inicio=hoje.replace(day=1), modo=modo))
+        # ---- DF-e (NF-e/NFC-e): produtos, destinatário contribuinte e regras FICTÍCIAS
+        import datetime as _dt
+        from .fiscal import catalogo
+        from .models_fiscal import IssuerEnablement, Product, TaxRule, TaxRuleVersion
+        catalogo.sincronizar(db)
+        db.add_all([Product(tenant_id=t.id, issuer_id=i.id, codigo="DEMO-01", descricao="PRODUTO DEMONSTRACAO A",
+                            ncm="22030000", unidade="UN", origem="0", valor_unitario=Decimal("12.90")),
+                    Product(tenant_id=t.id, issuer_id=i.id, codigo="DEMO-02", descricao="PRODUTO DEMONSTRACAO B",
+                            ncm="61091000", unidade="UN", origem="0", valor_unitario=Decimal("49.90"))])
+        db.add(Customer(tenant_id=t.id, issuer_id=i.id, external_id="DEMO-PJ", razao_social="DESTINATARIO CONTRIBUINTE FICTICIO",
+                        tipo_documento="CNPJ", documento="11444777000161", inscricao_estadual="281234567", ind_ie_dest="1",
+                        cep="79002000", logradouro="AV FICTICIA", numero="1", bairro="CENTRO", municipio_ibge="5002704",
+                        municipio_nome="CAMPO GRANDE", uf="MS", email="destinatario@exemplo.com.br"))
+        for modelo in ("55", "65"):
+            r = TaxRule(tenant_id=t.id, nome=f"EXEMPLO FICTÍCIO — venda interna {modelo}", modelo=modelo, operacao="venda",
+                        cfop="5102", uf_origem="MS")
+            db.add(r)
+            db.flush()
+            db.add(TaxRuleVersion(tenant_id=t.id, rule_id=r.id, versao=1, vigencia_inicio=_dt.date(2026, 1, 1),
+                                  parametros={"icms_cst": "00", "icms_aliquota": "17", "pis_cst": "01", "pis_aliquota": "1.65",
+                                              "cofins_cst": "01", "cofins_aliquota": "7.6"}, status="aprovada",
+                                  fundamento="DADOS FICTÍCIOS PARA DEMONSTRAÇÃO — não usar em emissão real"))
+            db.add(IssuerEnablement(tenant_id=t.id, issuer_id=i.id, modelo=modelo, ambiente="simulado", serie="1"))
+    print("Demonstração criada (ambiente SIMULADO). Códigos e alíquotas são FICTÍCIOS: ajuste com o responsável fiscal.")
+
+
+def saude():
+    """Healthcheck do worker: falha se nenhum worker deu sinal nos últimos 5 minutos."""
+    from sqlalchemy import text
+    with session_scope() as db:
+        n = db.execute(text("select count(*) from worker_heartbeats where visto_em > now() - interval '5 minutes'")).scalar()
+    sys.exit(0 if n else 1)
+
+
+def verificar_hashes():
+    """Confere o SHA-256 de todos os XML de DPS assinados (integridade após restauração)."""
+    from .models import FiscalDocument
+    from .services import storage
+    ok = ruim = 0
+    with session_scope() as db:
+        for d in db.scalars(select(FiscalDocument)):
+            if storage.exists(d.xml_dps_path) and storage.sha256(storage.read(d.xml_dps_path)) == d.xml_dps_sha256:
+                ok += 1
+            else:
+                ruim += 1
+                print(f"DIVERGENTE/AUSENTE: {d.id_dps}")
+    print(f"{ok} íntegro(s), {ruim} com problema")
+    sys.exit(1 if ruim else 0)
+
+
+def registrar_xsd():
+    """Registra (modelo, versão, arquivo, SHA-256, fonte) dos XSD presentes em XSD_DIR.
+    Uso: python -m app.cli registrar-xsd <modelo> <versao> "<fonte/URL e data de download>" """
+    from pathlib import Path
+    from .models_fiscal import SchemaVersion
+    from .services.storage import sha256
+    if len(sys.argv) < 5:
+        sys.exit('Uso: python -m app.cli registrar-xsd <modelo: NFSE|55|65> <versao> "<fonte e data>"')
+    modelo, versao, fonte = sys.argv[2], sys.argv[3], sys.argv[4]
+    d = Path(get_settings().xsd_dir)
+    n = 0
+    with session_scope() as db:
+        for f in sorted(d.glob("*.xsd")):
+            h = sha256(f.read_bytes())
+            if not db.scalar(select(SchemaVersion).where(SchemaVersion.arquivo == f.name, SchemaVersion.sha256 == h,
+                                                         SchemaVersion.modelo == modelo)):
+                db.add(SchemaVersion(modelo=modelo, versao=versao, arquivo=f.name, sha256=h, fonte=fonte,
+                                     registrado_por="cli"))
+                n += 1
+    print(f"{n} arquivo(s) registrado(s) para {modelo} {versao}.")
+
+
+def sincronizar_catalogo():
+    from .fiscal import catalogo
+    with session_scope() as db:
+        print(f"{catalogo.sincronizar(db)} modelo(s) novo(s) no catálogo.")
+
+
+def ciclo():
+    from .worker import ciclo as c
+    print(c())
+
+
+if __name__ == "__main__":
+    cmds = {"gerar-chave": gerar_chave, "bootstrap": bootstrap, "demo": demo, "ciclo": ciclo, "saude": saude, "verificar-hashes": verificar_hashes,
+            "registrar-xsd": registrar_xsd, "catalogo": sincronizar_catalogo}
+    if len(sys.argv) < 2 or sys.argv[1] not in cmds:
+        sys.exit(__doc__)
+    cmds[sys.argv[1]]()

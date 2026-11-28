@@ -1,0 +1,10 @@
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+frontend/dist
+backend/.env
+.env
+**/*.pfx
+**/*.p12
+storage
+backups

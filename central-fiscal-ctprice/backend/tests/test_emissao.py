@@ -1,0 +1,413 @@
+"""Agendador, fila, estados, idempotência, ambiente, certificado, cancelamento e e-mail."""
+import datetime as dt
+import threading
+from decimal import Decimal
+
+import pytest
+from lxml import etree
+from sqlalchemy import func, select, text
+
+from app.db import SessionLocal
+from app.models import (
+    Certificate, EmailJob, EmissionJob, FiscalDocument, FiscalEvent, RecurrenceAdjustment, RecurrenceOverride,
+    SimulatedSefinRecord,
+)
+from app.security import encrypt
+from app.services import email as email_svc
+from app.services import emission, storage
+from app.services.certs import gerar_pfx_teste, material_simulacao, verificar_assinatura
+from app.services.sefin import SimuladorSefin
+
+from .conftest import criar_cenario, local
+
+AGORA = local(2027, 3, 10, 9, 0)  # 10/03/2027 09:00 em Campo Grande (regra: dia 10 às 08:00)
+
+
+def fabrica(falha=None, consulta=None):
+    def f(db, ambiente, mat):
+        s = SimuladorSefin(db, falha=falha)
+        if consulta:
+            s.consultar_dps = consulta
+        return s
+    return f
+
+
+def _jobs(db):
+    return db.scalars(select(EmissionJob)).all()
+
+
+# ------------------------------------------------------------------ agendamento
+def test_agenda_e_autoriza_no_simulador(db, cenario):
+    assert emission.agendar(db, AGORA)
+    job = emission.processar_um(db, fabrica(), agora=AGORA)
+    assert job.status == "autorizado"
+    doc = db.get(FiscalDocument, job.document_id)
+    assert doc.numero_dps == 1 and doc.chave_acesso and doc.competencia == dt.date(2027, 3, 1)
+    assert doc.valor_servico == Decimal("1500.00")
+    # XML assinado é imutável e confere com o hash
+    xml = storage.read(doc.xml_dps_path)
+    assert storage.sha256(xml) == doc.xml_dps_sha256
+    verificar_assinatura(etree.fromstring(xml), material_simulacao(storage.root()).cert_pem)
+    assert b"<tpAmb>2</tpAmb>" in xml  # nunca tpAmb=1 fora de produção
+
+
+def test_nao_agenda_antes_do_horario(db, cenario):
+    assert emission.agendar(db, local(2027, 3, 10, 7, 59)) == []
+    assert emission.agendar(db, local(2027, 3, 10, 8, 0))
+
+
+def test_agendador_idempotente_e_sem_meses_anteriores(db, cenario):
+    emission.agendar(db, AGORA)
+    emission.agendar(db, AGORA)
+    emission.agendar(db, AGORA + dt.timedelta(days=5))
+    jobs = _jobs(db)
+    assert len(jobs) == 1 and jobs[0].competencia == dt.date(2027, 3, 1)  # jan/fev de 2027 não foram criados
+
+
+def test_pausa_nao_gera_job(db, cenario):
+    cenario["rule"].status = "pausada"
+    db.commit()
+    assert emission.agendar(db, AGORA) == []
+
+
+def test_excecao_mensal_altera_so_uma_competencia(db, cenario):
+    r = cenario["rule"]
+    db.add(RecurrenceOverride(tenant_id=r.tenant_id, rule_id=r.id, competencia=dt.date(2027, 3, 1),
+                              valor=Decimal("99.90"), descricao="Ajuste de março"))
+    db.add(RecurrenceOverride(tenant_id=r.tenant_id, rule_id=r.id, competencia=dt.date(2027, 4, 1), pular=True))
+    db.commit()
+    emission.agendar(db, AGORA)
+    emission.agendar(db, local(2027, 4, 10, 9))
+    emission.agendar(db, local(2027, 5, 10, 9))
+    jobs = sorted(_jobs(db), key=lambda j: j.competencia)
+    assert [j.competencia.month for j in jobs] == [3, 5]  # abril pulado
+    assert jobs[0].valor == Decimal("99.90") and "Ajuste de março" in jobs[0].snapshot["descricao"]
+    assert jobs[1].valor == Decimal("1500.00")
+    db.refresh(r)
+    assert r.valor == Decimal("1500.00")  # contrato inalterado
+
+
+def test_reajuste_aplicado_no_snapshot(db, cenario):
+    r = cenario["rule"]
+    db.add(RecurrenceAdjustment(tenant_id=r.tenant_id, rule_id=r.id, vigente_desde=dt.date(2027, 3, 1), valor=Decimal("1650.00")))
+    db.commit()
+    emission.agendar(db, AGORA)
+    assert _jobs(db)[0].snapshot["valor"] == "1650.00"
+
+
+def test_dia_31_em_fevereiro_agenda_no_ultimo_dia(db):
+    criar_cenario(db, "B", "11444777000161", dia=31)
+    assert emission.agendar(db, local(2027, 2, 27, 23)) == []
+    assert emission.agendar(db, local(2027, 2, 28, 8, 1))
+
+
+def test_competencia_anterior_em_janeiro(db):
+    criar_cenario(db, "B", "11444777000161", competencia_ref="anterior", dia=5)
+    emission.agendar(db, local(2027, 1, 5, 9))
+    j = _jobs(db)[0]
+    assert j.competencia == dt.date(2026, 12, 1) and j.snapshot["dcompet"] == "2026-12-31"
+
+
+def test_atraso_exige_aprovacao(db, cenario):
+    emission.agendar(db, local(2027, 3, 25, 9))  # 15 dias depois (servidor parado)
+    j = _jobs(db)[0]
+    assert j.atrasado and j.status == "aguardando_aprovacao"
+    assert emission.processar_um(db, fabrica(), agora=local(2027, 3, 25, 9)) is None
+
+
+def test_modo_aprovacao(db):
+    c = criar_cenario(db, "B", "11444777000161", modo="aprovacao")
+    emission.agendar(db, AGORA)
+    j = _jobs(db)[0]
+    assert j.status == "aguardando_aprovacao"
+    from .conftest import criar_usuario
+    u = criar_usuario(db, c["tenant"].id, role="fiscal")
+    emission.aprovar(db, j, u.id, "fiscal")
+    db.commit()
+    assert emission.processar_um(db, fabrica(), agora=AGORA).status == "autorizado"
+
+
+def test_cadastro_incompleto_bloqueia(db, cenario):
+    cenario["service"].codigo_trib_nacional = None
+    db.commit()
+    emission.agendar(db, AGORA)
+    j = _jobs(db)[0]
+    assert j.status == "bloqueado" and "cTribNac" in j.status_motivo
+
+
+# ------------------------------------------------------------------ concorrência
+def test_regras_concorrentes_agendadores_paralelos_criam_um_job(db, cenario):
+    erros = []
+
+    def rodar():
+        s = SessionLocal()
+        try:
+            emission.agendar(s, AGORA)
+        except Exception as e:  # pragma: no cover
+            erros.append(e)
+        finally:
+            s.close()
+
+    ts = [threading.Thread(target=rodar) for _ in range(6)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert not erros
+    assert db.scalar(select(func.count()).select_from(EmissionJob)) == 1
+
+
+def test_workers_paralelos_numeracao_sem_duplicidade(db):
+    base = criar_cenario(db, "B", "11444777000161")
+    for n in range(2, 9):  # 8 programações do mesmo emissor
+        db.execute(text("""insert into recurrence_rules (id, tenant_id, issuer_id, customer_id, service_profile_id,
+            external_id, valor, dia, hora, competencia_ref, data_inicio, status, modo, politica_dia_nao_util,
+            politica_atraso, producao_autorizada, enviar_email, created_at, updated_at)
+            values (gen_random_uuid(), :t, :i, :c, :s, :e, 100, 10, '08:00', 'atual', '2026-01-01', 'ativa',
+            'automatico', 'emitir', 'aprovacao', false, false, '2025-01-01', now())"""),
+                   {"t": base["tenant"].id, "i": base["issuer"].id, "c": base["customer"].id, "s": base["service"].id,
+                    "e": f"R{n}"})
+    db.commit()
+    emission.agendar(db, AGORA)
+
+    def worker():
+        s = SessionLocal()
+        try:
+            while emission.processar_um(s, fabrica(), worker=f"w{threading.get_ident()}", agora=AGORA):
+                pass
+        finally:
+            s.close()
+
+    ts = [threading.Thread(target=worker) for _ in range(4)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    nums = sorted(int(n) for n in db.scalars(select(FiscalDocument.numero_dps)))
+    assert nums == list(range(1, 9))
+    assert all(j.status == "autorizado" for j in _jobs(db))
+
+
+# ------------------------------------------------------------------ falhas e reinício
+def test_timeout_apos_autorizacao_consulta_e_nao_duplica(db, cenario):
+    emission.agendar(db, AGORA)
+    j = emission.processar_um(db, fabrica("timeout_apos_autorizar"), agora=AGORA)
+    assert j.status == "resultado_incerto"
+    doc = db.get(FiscalDocument, j.document_id)
+    numero, ident = doc.numero_dps, doc.id_dps
+    # nada é reenviado como 'pendente'
+    assert emission.processar_um(db, fabrica(), agora=AGORA + dt.timedelta(minutes=5)) is None
+    j = emission.resolver_incerto(db, fabrica(), agora=AGORA + dt.timedelta(minutes=5))
+    assert j.status == "autorizado"
+    doc = db.get(FiscalDocument, j.document_id)
+    assert doc.numero_dps == numero and doc.id_dps == ident and doc.chave_acesso
+    assert db.scalar(select(func.count()).select_from(SimulatedSefinRecord)) == 1
+    assert db.scalar(select(func.count()).select_from(FiscalDocument)) == 1
+
+
+def test_incerto_sem_certeza_bloqueia_para_revisao(db, cenario):
+    from app.services.sefin import Consulta
+    emission.agendar(db, AGORA)
+    # timeout sem que o servidor tenha registrado → consulta nunca encontra
+    j = emission.processar_um(db, fabrica("timeout_apos_autorizar"), agora=AGORA)
+    db.execute(text("delete from sim_sefin_registros"))
+    db.commit()
+    t = AGORA
+    for _ in range(3):
+        t += dt.timedelta(minutes=10)
+        j = emission.resolver_incerto(db, fabrica(consulta=lambda _id: Consulta("erro", detalhe="503")), agora=t)
+    assert j.status == "bloqueado" and "Revisão manual" in j.status_motivo
+    # reenvio manual reutiliza a MESMA DPS (sem novo número)
+    doc_id = j.document_id
+    emission.reenviar_mesma_dps(db, j, "admin")
+    db.commit()
+    j = emission.processar_um(db, fabrica(), agora=t)
+    assert j.status == "autorizado" and j.document_id == doc_id
+    assert db.scalar(select(func.max(FiscalDocument.numero_dps))) == 1
+
+
+def test_reinicio_durante_transmissao_recupera_sem_duplicar(db, cenario):
+    emission.agendar(db, AGORA)
+    # simula queda: job 'transmitindo', documento já transmitido, lease vencido
+    j = emission.processar_um(db, fabrica("timeout_apos_autorizar"), agora=AGORA)
+    db.execute(text("update emission_jobs set status='transmitindo', lease_until = now() - interval '1 hour'"))
+    db.commit()
+    assert emission.recuperar_leases(db, AGORA + dt.timedelta(hours=1)) == 1
+    db.refresh(j)
+    assert j.status == "resultado_incerto"
+    j = emission.resolver_incerto(db, fabrica(), agora=AGORA + dt.timedelta(hours=2))
+    assert j.status == "autorizado"
+    # novo ciclo do agendador após reinício não cria outro job
+    emission.agendar(db, AGORA + dt.timedelta(hours=2))
+    assert db.scalar(select(func.count()).select_from(EmissionJob)) == 1
+
+
+def test_queda_antes_do_envio_volta_para_pendente(db, cenario):
+    emission.agendar(db, AGORA)
+    db.execute(text("update emission_jobs set status='transmitindo', lease_until = now() - interval '1 hour'"))
+    db.commit()
+    emission.recuperar_leases(db)
+    assert _jobs(db)[0].status == "pendente"
+
+
+def test_falha_transitoria_retry_com_mesmo_numero(db, cenario):
+    emission.agendar(db, AGORA)
+    j = emission.processar_um(db, fabrica("indisponivel"), agora=AGORA)
+    assert j.status == "pendente" and j.next_attempt_at > AGORA
+    doc_id = j.document_id
+    j = emission.processar_um(db, fabrica(), agora=j.next_attempt_at + dt.timedelta(seconds=1))
+    assert j.status == "autorizado" and j.document_id == doc_id
+
+
+def test_rejeicao_nao_e_reenviada(db, cenario):
+    emission.agendar(db, AGORA)
+    j = emission.processar_um(db, fabrica("rejeitar"), agora=AGORA)
+    assert j.status == "rejeitado" and "SIM-REJ" in j.status_motivo
+    assert emission.processar_um(db, fabrica(), agora=AGORA + dt.timedelta(days=1)) is None
+
+
+def test_hash_alterado_bloqueia(db, cenario):
+    emission.agendar(db, AGORA)
+    j = emission.processar_um(db, fabrica("indisponivel"), agora=AGORA)
+    doc = db.get(FiscalDocument, j.document_id)
+    p = storage._safe(doc.xml_dps_path)
+    p.chmod(0o600)
+    p.write_bytes(p.read_bytes().replace(b"1500.00", b"9500.00"))
+    j = emission.processar_um(db, fabrica(), agora=j.next_attempt_at + dt.timedelta(seconds=1))
+    assert j.status == "bloqueado" and "Hash" in j.status_motivo
+
+
+# ------------------------------------------------------------------ certificado / ambiente / produção
+def test_certificado_vencido_bloqueia(db, monkeypatch, cenario):
+    import os
+    i = cenario["issuer"]
+    pfx = gerar_pfx_teste(i.cnpj, "teste123", dias=30, inicio=dt.datetime(2025, 1, 1, tzinfo=dt.timezone.utc))
+    from app.services.certs import carregar_pfx
+    info = carregar_pfx(pfx, "teste123").info
+    db.add(Certificate(tenant_id=i.tenant_id, issuer_id=i.id, pfx_enc=encrypt(pfx), senha_enc=encrypt(b"teste123"),
+                       subject=info.subject, cnpj_titular=info.cnpj, not_before=info.not_before, not_after=info.not_after,
+                       fingerprint_sha256=info.fingerprint))
+    i.ambiente, i.emissao_api_confirmada = "homologacao", True
+    db.commit()
+    # XSD presente e homologação habilitada: o único impedimento deve ser o certificado
+    xsd = os.path.join(os.environ["XSD_DIR"], "DPS_v1.01.xsd")
+    open(xsd, "w").write('<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"/>')
+    monkeypatch.setenv("NFSE_HOMOLOGACAO_HABILITADA", "true")
+    from app.config import get_settings
+    get_settings.cache_clear()
+    try:
+        emission.agendar(db, AGORA)
+        j = emission.processar_um(db, fabrica(), agora=AGORA)
+        assert j.status == "bloqueado" and "vencido" in j.status_motivo.lower()
+        assert j.document_id is None  # nenhum número consumido
+    finally:
+        os.remove(xsd)
+        monkeypatch.setenv("NFSE_HOMOLOGACAO_HABILITADA", "false")
+        get_settings.cache_clear()
+
+
+def test_ambiente_incorreto_bloqueia(db, cenario):
+    emission.agendar(db, AGORA)
+    cenario["issuer"].ambiente = "homologacao"  # mudou depois de o job ser criado
+    db.commit()
+    j = emission.processar_um(db, fabrica(), agora=AGORA)
+    assert j.status == "bloqueado" and "difere" in j.status_motivo
+
+
+def test_homologacao_bloqueada_por_padrao(db, cenario):
+    cenario["issuer"].ambiente = "homologacao"
+    cenario["issuer"].emissao_api_confirmada = True
+    db.commit()
+    emission.agendar(db, AGORA)
+    j = emission.processar_um(db, fabrica(), agora=AGORA)
+    assert j.status == "bloqueado"
+    assert "XSD" in j.status_motivo or "Homologação desabilitada" in j.status_motivo
+
+
+def test_bloqueio_de_producao(db, cenario):
+    i, r = cenario["issuer"], cenario["rule"]
+    # o banco recusa ambiente 'producao' sem autorização
+    i.ambiente = "producao"
+    with pytest.raises(Exception):
+        db.commit()
+    db.rollback()
+    # mesmo autorizado no emissor e na regra, o servidor bloqueia sem NFSE_PRODUCAO_HABILITADA
+    i = db.get(type(i), i.id)
+    i.producao_autorizada, i.ambiente, i.emissao_api_confirmada = True, "producao", True
+    r = db.get(type(r), r.id)
+    r.producao_autorizada = True
+    db.commit()
+    emission.agendar(db, AGORA)
+    j = emission.processar_um(db, fabrica(), agora=AGORA)
+    assert j.status == "bloqueado"
+    assert db.scalar(select(func.count()).select_from(FiscalDocument)) == 0
+
+
+def test_producao_sem_autorizacao_da_programacao(db, cenario):
+    i = cenario["issuer"]
+    i.producao_autorizada, i.ambiente = True, "producao"
+    db.commit()
+    emission.agendar(db, AGORA)
+    j = _jobs(db)[0]
+    assert j.status == "bloqueado" and "não autorizada" in j.status_motivo
+
+
+# ------------------------------------------------------------------ cancelamento e e-mail
+def _autorizado(db):
+    emission.agendar(db, AGORA)
+    return emission.processar_um(db, fabrica(), agora=AGORA)
+
+
+def test_cancelamento_por_evento(db, cenario):
+    j = _autorizado(db)
+    with pytest.raises(emission.AcaoInvalida):
+        emission.descartar(db, j)  # descarte local não substitui cancelamento fiscal
+    db.add(FiscalEvent(tenant_id=j.tenant_id, document_id=j.document_id, tipo="cancelamento",
+                       codigo_motivo="1", motivo="Erro na emissão do documento de teste"))
+    db.commit()
+    ev = emission.processar_evento(db, fabrica())
+    assert ev.status == "registrado"
+    doc = db.get(FiscalDocument, j.document_id)
+    assert doc.status == "cancelado" and doc.cancelado_em and storage.exists(ev.xml_pedido_path)
+    assert db.get(EmissionJob, j.id).status == "cancelado"
+    # documento continua existindo (cancelamento ≠ exclusão)
+    assert db.scalar(select(func.count()).select_from(FiscalDocument)) == 1
+
+
+class TransporteFake:
+    def __init__(self):
+        self.enviados = []
+
+    def enviar(self, msg):
+        self.enviados.append(msg)
+
+
+def test_email_somente_apos_autorizacao_e_sem_duplicidade(db, cenario):
+    emission.agendar(db, AGORA)
+    j = emission.processar_um(db, fabrica("rejeitar"), agora=AGORA)
+    assert db.scalar(select(func.count()).select_from(EmailJob)) == 0  # rejeitada: sem e-mail
+
+
+def test_email_duplicado_nao_reenvia(db, cenario):
+    j = _autorizado(db)
+    doc = db.get(FiscalDocument, j.document_id)
+    emission.enfileirar_email(db, doc, j.snapshot["customer"])
+    emission.enfileirar_email(db, doc, j.snapshot["customer"])
+    db.commit()
+    assert db.scalar(select(func.count()).select_from(EmailJob)) == 1
+    t = TransporteFake()
+    while email_svc.processar_um(db, t):
+        pass
+    while email_svc.processar_um(db, t):
+        pass
+    assert len(t.enviados) == 1
+    msg = t.enviados[0]
+    assert "[SIMULAÇÃO]" in msg["Subject"]
+    nomes = [p.get_filename() for p in msg.iter_attachments()]
+    assert any(n.endswith(".xml") for n in nomes) and not any(n.endswith(".pdf") for n in nomes)  # sem PDF falso
+
+
+def test_email_interrompido_nao_reenvia_automaticamente(db, cenario):
+    j = _autorizado(db)
+    db.execute(text("update email_jobs set status='enviando', lease_until = now() - interval '1 hour'"))
+    db.commit()
+    t = TransporteFake()
+    email_svc.processar_um(db, t)
+    assert t.enviados == []
+    assert db.scalar(select(EmailJob.status)) == "falhou"

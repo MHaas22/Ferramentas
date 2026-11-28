@@ -1,0 +1,109 @@
+<script setup lang="ts">
+import { reactive, ref, watch } from 'vue'
+import { api, qs } from '../../api'
+import CtCard from '../../components/CtCard.vue'
+import Modal from '../../components/Modal.vue'
+import Aviso from '../../components/Aviso.vue'
+import Icon from '../../components/Icon.vue'
+import { useEmissores } from '../../comum'
+import { dataHoraBR } from '../../format'
+import { avisar, falha, pode } from '../../store'
+
+const { emissores } = useEmissores()
+const filtro = ref('')
+const lista = ref<any[]>([])
+const form = reactive<any>({})
+const aberto = ref(false)
+const json = reactive({ retencoes: '{}', deducoes: '{}', ibs_cbs: '{}' })
+
+async function carregar() { try { lista.value = await api.get('/api/servicos' + qs({ issuer_id: filtro.value })) } catch (e) { falha(e) } }
+watch(filtro, carregar, { immediate: true })
+
+function editar(s?: any) {
+  Object.assign(form, {
+    id: '', issuer_id: filtro.value || emissores.value[0]?.id || '', nome: '', descricao: '', codigo_trib_nacional: '',
+    codigo_trib_municipal: '', nbs: '', municipio_incidencia_ibge: '', trib_issqn: '1', aliquota_iss: '', iss_retido: false,
+    vigencia_inicio: '', vigencia_fim: '', ativo: true,
+  }, s ? Object.fromEntries(Object.entries(s).map(([k, v]) => [k, v ?? ''])) : {})
+  json.retencoes = JSON.stringify(s?.retencoes || {}, null, 1)
+  json.deducoes = JSON.stringify(s?.deducoes || {}, null, 1)
+  json.ibs_cbs = JSON.stringify(s?.ibs_cbs || {}, null, 1)
+  if (form.aliquota_iss) form.aliquota_iss = String(form.aliquota_iss).replace('.', ',')
+  aberto.value = true
+}
+async function salvar() {
+  const body: any = { ...form }
+  for (const k of ['codigo_trib_nacional', 'codigo_trib_municipal', 'nbs', 'municipio_incidencia_ibge', 'vigencia_inicio', 'vigencia_fim'])
+    if (body[k] === '') body[k] = null
+  body.aliquota_iss = body.aliquota_iss === '' ? null : String(body.aliquota_iss).replace(',', '.')
+  try {
+    body.retencoes = JSON.parse(json.retencoes || '{}'); body.deducoes = JSON.parse(json.deducoes || '{}'); body.ibs_cbs = JSON.parse(json.ibs_cbs || '{}')
+  } catch { return falha('Os campos de retenções/deduções/IBS-CBS devem ser JSON válido') }
+  for (const k of ['id', 'tenant_id', 'versao', 'revisado_por', 'revisado_em', 'created_at', 'updated_at']) delete body[k]
+  try {
+    if (form.id) await api.put(`/api/servicos/${form.id}`, body)
+    else await api.post('/api/servicos', body)
+    avisar('Serviço salvo. Uma nova revisão fiscal é necessária.'); aberto.value = false; carregar()
+  } catch (e) { falha(e) }
+}
+async function revisar(s: any) {
+  try { await api.post(`/api/servicos/${s.id}/revisar`); avisar('Revisão fiscal registrada.'); carregar() } catch (e) { falha(e) }
+}
+</script>
+
+<template>
+  <section class="ct-grid" style="grid-template-columns:minmax(0,1fr)">
+    <CtCard titulo="Serviços" sub="Perfis fiscais: códigos de tributação, NBS, ISS, retenções e grupo IBS/CBS, com versão e revisão." icone="servico">
+      <template #acoes><button v-if="pode.editar()" class="ct-btn ct-btn--primary sm" :disabled="!emissores.length" @click="editar()"><Icon nome="mais" />Novo serviço</button></template>
+      <div class="ct-fields"><div class="ct-field"><label>Emissor</label>
+        <select v-model="filtro" class="ct-select"><option value="">Todos</option><option v-for="e in emissores" :key="e.id" :value="e.id">{{ e.razao_social }}</option></select></div></div>
+      <div class="ct-table-wrap">
+        <table class="ct-table">
+          <thead><tr><th>Serviço</th><th>cTribNac</th><th>cTribMun</th><th>NBS</th><th class="n">ISS %</th><th>Retido</th><th>Versão</th><th>Revisão fiscal</th><th></th></tr></thead>
+          <tbody>
+            <tr v-for="s in lista" :key="s.id">
+              <td><b>{{ s.nome }}</b><br><small style="color:var(--ct-muted)">{{ s.descricao }}</small></td>
+              <td class="mono">{{ s.codigo_trib_nacional || '—' }}</td><td class="mono">{{ s.codigo_trib_municipal || '—' }}</td>
+              <td class="mono">{{ s.nbs || '—' }}</td>
+              <td class="n">{{ s.aliquota_iss ? Number(s.aliquota_iss).toLocaleString('pt-BR', { minimumFractionDigits: 2 }) : '—' }}</td>
+              <td>{{ s.iss_retido ? 'Sim' : 'Não' }}</td><td>v{{ s.versao }}</td>
+              <td><span class="ct-chip st" :class="s.revisado_em ? 'st-ok' : 'st-aviso'">{{ s.revisado_em ? dataHoraBR(s.revisado_em) : 'pendente' }}</span></td>
+              <td class="acoes" v-if="pode.editar()">
+                <button class="icone-btn" title="Editar" @click="editar(s)"><Icon nome="editar" /></button>
+                <button v-if="!s.revisado_em" class="icone-btn ml-1" title="Marcar como revisado" @click="revisar(s)"><Icon nome="check" /></button>
+              </td><td v-else></td>
+            </tr>
+            <tr v-if="!lista.length"><td colspan="9" class="vazio">Nenhum serviço cadastrado.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <Aviso>Códigos, alíquotas e retenções devem ser preenchidos e validados pelo responsável fiscal conforme os parâmetros municipais vigentes para a competência. O sistema não deduz tributação automaticamente.</Aviso>
+    </CtCard>
+  </section>
+
+  <Modal v-if="aberto" :titulo="form.id ? `Editar serviço (v${form.versao})` : 'Novo serviço'" largo @fechar="aberto = false">
+    <form @submit.prevent="salvar">
+      <div class="ct-fields">
+        <div class="ct-field"><label>Emissor</label><select v-model="form.issuer_id" class="ct-select" required :disabled="!!form.id">
+          <option v-for="e in emissores" :key="e.id" :value="e.id">{{ e.razao_social }}</option></select></div>
+        <div class="ct-field"><label>Nome interno</label><input v-model="form.nome" class="ct-input" required></div>
+        <div class="ct-field span-2"><label>Descrição do serviço (xDescServ)</label><textarea v-model="form.descricao" class="ct-input" rows="3" required maxlength="2000"></textarea></div>
+        <div class="ct-field"><label>Código de tributação nacional (6 dígitos)</label><input v-model="form.codigo_trib_nacional" class="ct-input" pattern="\d{6}"></div>
+        <div class="ct-field"><label>Código municipal</label><input v-model="form.codigo_trib_municipal" class="ct-input" pattern="\d{1,3}"></div>
+        <div class="ct-field"><label>NBS (9 dígitos)</label><input v-model="form.nbs" class="ct-input" pattern="\d{9}"></div>
+        <div class="ct-field"><label>Município de incidência (IBGE)</label><input v-model="form.municipio_incidencia_ibge" class="ct-input" pattern="\d{7}" placeholder="padrão: do emissor"></div>
+        <div class="ct-field"><label>Tributação ISSQN (tribISSQN)</label><select v-model="form.trib_issqn" class="ct-select">
+          <option value="1">1 — Operação tributável</option><option value="2">2 — Imunidade</option><option value="3">3 — Exportação</option><option value="4">4 — Não incidência</option></select></div>
+        <div class="ct-field"><label>Alíquota ISS (%)</label><input v-model="form.aliquota_iss" class="ct-input num" inputmode="decimal" placeholder="0,00"></div>
+        <label class="ct-check"><input v-model="form.iss_retido" type="checkbox"> ISS retido pelo tomador</label>
+        <div class="ct-field"><label>Vigência — início</label><input v-model="form.vigencia_inicio" class="ct-input" type="date"></div>
+        <div class="ct-field"><label>Vigência — fim</label><input v-model="form.vigencia_fim" class="ct-input" type="date"></div>
+        <div class="ct-field span-2"><label>Retenções federais (JSON)</label><textarea v-model="json.retencoes" class="ct-input mono" rows="2"></textarea></div>
+        <div class="ct-field"><label>Deduções (JSON)</label><textarea v-model="json.deducoes" class="ct-input mono" rows="2"></textarea></div>
+        <div class="ct-field"><label>IBS/CBS — classificação (JSON)</label><textarea v-model="json.ibs_cbs" class="ct-input mono" rows="2"></textarea>
+          <span class="ajuda">Armazenado e versionado; só será enviado na DPS após validação contra o XSD oficial do leiaute com IBS/CBS.</span></div>
+      </div>
+      <div class="ct-actions"><button class="ct-btn ct-btn--primary">Salvar</button><button type="button" class="ct-btn" @click="aberto = false">Cancelar</button></div>
+    </form>
+  </Modal>
+</template>

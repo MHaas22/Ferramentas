@@ -1,0 +1,39 @@
+# CT Price — Emissor Nacional de NFS-e
+
+## Missão
+Construir uma aplicação web multiempresa de emissão nacional de NFS-e, com carteira de clientes recorrentes e execução autônoma em servidor. Interface em português brasileiro, responsiva, verde escuro #134e3b, moeda BRL, fuso America/Campo_Grande. O protótipo em `prototipo/` é apenas referência experimental de transporte DPS em homologação, não é código validado para produção.
+
+## Instruções ao agente
+Implemente efetivamente os arquivos, testes, migrações e Docker Compose; não entregue somente explicações. Primeiro verifique documentação oficial vigente, registre URLs, versão e data dos XSDs e exemplos. Não invente endpoints, tags, alíquotas ou regras municipais. Não use credenciais reais nos testes. Trabalhe incrementalmente, rode testes a cada etapa e mantenha README atualizado. Nunca faça emissão fiscal real durante desenvolvimento. Bloqueie produção por padrão e exija autorização administrativa explícita para habilitar cada emissor e programação.
+
+## Arquitetura proposta
+Vue 3 + TypeScript + Tailwind; Python FastAPI; PostgreSQL; worker independente com fila persistente e agendador periódico; Docker Compose; armazenamento privado de XML/PDF; SMTP configurável. Usar migrações Alembic, testes pytest e testes de interface. Pode usar PostgreSQL do Supabase após configurar conexão e isolamento. Não depender de chat, navegador aberto ou automação do Claude. Em produção usar HTTPS, backups, monitoramento e serviços com reinício automático.
+
+## Documentação de referência (confirmar vigência e URLs)
+- https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/documentacao-atual
+- https://www.nfse.gov.br/EmissorNacional/
+- https://sefin.nfse.gov.br/SefinNacional/docs/index
+- https://sefin.producaorestrita.nfse.gov.br/API/SefinNacional/docs/index
+Verificar API SEFIN, ADN, parâmetros municipais, esquemas DPS/NFS-e/eventos e DANFSe, autenticação mTLS, assinatura XMLDSig, algoritmos e compactação exigidos. Confirmar disponibilidade de emissão API para município, contribuinte, regime e competência. Usar XSD oficial versionado; validar antes e após assinar. Consultar parâmetros fiscais vigentes para competência, não inferir tributação automaticamente do regime.
+
+## Módulos
+1. Dashboard: emitidas, pendentes, rejeitadas, faturamento, vencimento certificados, fila e próxima emissão.
+2. Emissores: CNPJ, IM, município IBGE, regime, enquadramento, ambiente, certificado, série e numeração DPS, permissões e parâmetros fiscais.
+3. Tomadores: CPF/CNPJ, nome, endereço completo, contatos, e-mail, identificação exterior se aplicável. Cadastro vinculado à empresa e busca.
+4. Serviços: código nacional/municipal, NBS quando exigido, descrição, município de incidência, ISS, retenções, deduções, IBS/CBS e classificações conforme leiaute vigente; vigência e revisão fiscal.
+5. Recorrências: cliente, emissor, serviço, valor decimal, dia 1–31, horário, competência atual/anterior, início/fim, ativa/pausada, aprovação prévia ou automática. Prévia mensal e edição de uma única competência sem alterar contrato. Permitir múltiplos contratos por tomador. Reajustes versionados. Para dia inexistente, usar último dia do mês; padrão inclui feriados e fins de semana, permitir política alternativa explícita. Horário local padrão 08:00. Não emitir períodos anteriores automaticamente sem autorização. Se data já passou, registrar atraso e solicitar aprovação conforme política configurada.
+6. Importação CSV UTF-8 e XLSX: prévia, validação por linha, mapeamento, relatório de erros, confirmação transacional, atualização pela chave externa por emissor; preservar zeros à esquerda. Nunca emitir ao importar.
+7. Emissão avulsa/lote: rascunho, simulação, validação, revisão, autorização, transmissão, consulta, XML, DANFSe oficial quando disponível, eventos de cancelamento conforme regras aplicáveis. Não confundir cancelamento com exclusão local. Sem geração de PDF falso como documento autorizado.
+8. E-mail: somente após autorização confirmada, anexos oficiais, fila separada, controle de duplicidade e retry; SMTP seguro e logs sem dados sensíveis.
+9. Relatórios: filtros por empresa/competência/cliente/status; total autorizado separado de cancelado e pendente; exportação XLSX/CSV; download ZIP de documentos com autorização de acesso.
+
+## Dados e segurança
+Tabelas tenants, users, memberships, issuers, certificates, customers, service_profiles, recurrence_rules, recurrence_overrides, emission_jobs, dps_sequences, fiscal_documents, fiscal_events, email_jobs, audit_logs. Todas entidades de negócio com tenant_id e FK coerente; isolamento testado. Valores NUMERIC/Decimal; datas de competência e timestamp UTC com conversão para fuso local. Identificadores únicos (tenant, emissor, ambiente, recorrência, competência) para job recorrente; também chave única da DPS por emissor/ambiente/série/número conforme especificação. Numeração transacional com lock; guardar XML assinado e hash imutável antes de transmitir.
+Autenticação segura, sessões com cookies HttpOnly/Secure/SameSite e proteção CSRF quando aplicável; RBAC administrador/fiscal/consulta, MFA recomendado. Segredos fora do git, certificado A1 e senha criptografados em repouso com chave mestra externa ou secret manager; descriptografar somente no worker, verificar validade e titularidade/autorização; nunca registrar chave, senha, XML integral em logs ou expor certificados ao frontend. TLS verificado, XML parser sem entidades externas, limites de upload e rate limiting. LGPD, auditoria de acesso e alteração, backups criptografados e restauração testada. Nada de certificado real enviado ao Claude ou incluído neste pacote.
+
+## Agendador e confiabilidade
+A cada minuto, selecionar regras vencidas, criar jobs de forma transacional com constraint única e snapshot fiscal; workers concorrentes usam lock/lease e recuperação após falha. Estados: rascunho, aguardando_aprovacao, pendente, transmitindo, resultado_incerto, autorizado, rejeitado, bloqueado, cancelado. Em timeout ou queda após POST: estado resultado_incerto, consultar situação pelo identificador DPS conforme API oficial antes de qualquer reenvio; se não houver certeza, bloquear para revisão manual. Nunca gerar outro número para contornar resposta ambígua. Retry com backoff e jitter para falhas transitórias; rejeição fiscal não deve ser reenviada cegamente. Persistir resposta, chave, protocolo quando existir e timestamps. E-mail possui fila idempotente própria. Ao reiniciar servidor, recuperar jobs devidos sem duplicar notas. Alertar falhas, certificado vencendo e filas paradas.
+
+## Entregas e critérios de aceite
+Fase 1: aplicação local em Docker, login, cadastro multiempresa, clientes, serviços, recorrências, importação, dashboard e emissão simulada sem rede. Fase 2: integração real apenas em produção restrita, teste com certificado fornecido localmente pelo operador e DPS compatível com XSD; consulta, XML, DANFSe e eventos. Fase 3: worker resiliente, SMTP, observabilidade, relatórios, segurança e documentação de implantação. Fase 4: produção somente após aceite fiscal e técnico, validação municipal e ativação explícita pelo responsável. Documentar rollback que pause o worker sem cancelar documentos autorizados.
+Testes obrigatórios: importação inválida, CPF/CNPJ textual, decimal, dia 31 em fevereiro, ano bissexto, competência anterior em janeiro, pausa, exceção mensal, regras concorrentes, reinício, timeout após autorização, rejeição, certificado vencido, isolamento entre empresas, cancelamento, e-mail duplicado, ambiente incorreto e bloqueio de produção. Testes externos devem ser opt-in. Incluir `.env.example` sem segredos, README de instalação Windows/Linux/Docker, manual de operador, planilha modelo e checklist homologação. Identificar claramente o que foi implementado, simulado ou ainda não testado.

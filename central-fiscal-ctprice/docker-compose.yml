@@ -1,0 +1,70 @@
+# CT Price — Central de Documentos Fiscais Eletrônicos
+# Uso: cp .env.example .env  (preencha)  →  docker compose up -d --build
+# HTTPS público: docker compose --profile https up -d  (requer DOMINIO no .env e DNS apontado)
+name: ctprice-central-fiscal
+
+x-app: &app
+  build: .
+  image: ctprice-central-fiscal:latest
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql+psycopg://ctprice:${POSTGRES_PASSWORD}@db:5432/ctprice
+  volumes:
+    - storage:/data/storage
+    - ./xsd:/data/xsd:ro
+  restart: unless-stopped
+  depends_on:
+    db: { condition: service_healthy }
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ctprice
+      POSTGRES_USER: ctprice
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
+      TZ: America/Campo_Grande
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ctprice -d ctprice"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  migrate:
+    <<: *app
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+
+  api:
+    <<: *app
+    ports: ["${API_PORTA:-127.0.0.1:8000}:8000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  # Emissão autônoma: roda 24h no servidor, independente de navegador/computador do usuário.
+  worker:
+    <<: *app
+    command: ["python", "-m", "app.worker"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.cli", "saude"]
+      interval: 60s
+      start_period: 90s
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  https:
+    profiles: ["https"]
+    image: caddy:2-alpine
+    ports: ["80:80", "443:443"]
+    environment: { DOMINIO: "${DOMINIO:-localhost}" }
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on: [api]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  storage:
+  caddy_data:

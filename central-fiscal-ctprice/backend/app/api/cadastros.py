@@ -1,0 +1,342 @@
+"""Emissores, certificados, tomadores, perfis de serviço e feriados."""
+from __future__ import annotations
+
+import datetime as dt
+import uuid
+from decimal import Decimal
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from ..config import get_settings
+from ..db import get_db
+from ..deps import Ctx, tenant_ctx
+from ..models import Certificate, Customer, Holiday, Issuer, RecurrenceRule, ServiceProfile, utcnow
+from ..security import cnpj_valido, encrypt, limpar_documento, tipo_documento
+from ..services import audit
+from ..services.certs import CertificadoInvalido, carregar_pfx
+from .common import apply, owned, to_dict
+
+router = APIRouter(prefix="/api", tags=["cadastros"])
+
+
+def _commit(db: Session, msg: str = "Registro duplicado ou referência inválida"):
+    try:
+        db.commit()
+    except IntegrityError as e:
+        db.rollback()
+        raise HTTPException(409, msg) from e
+
+
+# ================================================================== emissores
+class IssuerIn(BaseModel):
+    cnpj: str
+    razao_social: str = Field(min_length=2, max_length=200)
+    nome_fantasia: str | None = None
+    inscricao_municipal: str | None = None
+    municipio_ibge: str = Field(pattern=r"^\d{7}$")
+    municipio_nome: str | None = Field(None, max_length=60)
+    uf: str = Field(pattern=r"^[A-Z]{2}$")
+    inscricao_estadual: str | None = Field(None, pattern=r"^(\d{2,14}|ISENTO)$")
+    crt: str | None = Field(None, pattern=r"^[1-4]$")
+    cnae: str | None = Field(None, pattern=r"^\d{7}$")
+    cep: str | None = Field(None, pattern=r"^\d{8}$")
+    logradouro: str | None = None
+    numero: str | None = None
+    complemento: str | None = None
+    bairro: str | None = None
+    telefone: str | None = None
+    email: str | None = None
+    op_simples_nacional: str = Field(pattern=r"^[123]$")
+    reg_ap_trib_sn: str | None = Field(None, pattern=r"^[123]$")
+    reg_especial_trib: str = Field("0", pattern=r"^\d$")
+    enquadramento: str | None = None
+    serie_dps: str = Field("1", pattern=r"^\d{1,5}$")
+    ambiente: str = Field("simulado", pattern=r"^(simulado|homologacao|producao)$")
+    emissao_api_confirmada: bool = False
+    ativo: bool = True
+
+    @field_validator("cnpj")
+    @classmethod
+    def _cnpj(cls, v):
+        v = limpar_documento(v)
+        if not cnpj_valido(v):
+            raise ValueError("CNPJ inválido")
+        return v
+
+
+CAMPOS_ISSUER = tuple(IssuerIn.model_fields)
+
+
+@router.get("/emissores")
+def listar_emissores(ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
+    agora = utcnow()
+    out = []
+    for i in db.scalars(select(Issuer).where(Issuer.tenant_id == ctx.tenant_id).order_by(Issuer.razao_social)):
+        d = to_dict(i)
+        c = db.scalar(select(Certificate).where(Certificate.issuer_id == i.id, Certificate.ativo.is_(True))
+                      .order_by(Certificate.not_after.desc()))
+        d["certificado"] = ({"subject": c.subject, "cnpj_titular": c.cnpj_titular, "validade": c.not_after.isoformat(),
+                             "dias_restantes": (c.not_after - agora).days} if c else None)
+        out.append(d)
+    return out
+
+
+@router.post("/emissores")
+def criar_emissor(body: IssuerIn, ctx: Ctx = Depends(tenant_ctx("admin")), db: Session = Depends(get_db)):
+    if body.ambiente == "producao":
+        raise HTTPException(409, "Produção só pode ser habilitada pela autorização administrativa do emissor")
+    i = Issuer(tenant_id=ctx.tenant_id, **body.model_dump())
+    db.add(i)
+    _commit(db, "Já existe emissor com este CNPJ nesta empresa")
+    audit.registrar(db, "emissor.criado", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="issuer", entidade_id=i.id)
+    db.commit()
+    return to_dict(i)
+
+
+@router.put("/emissores/{iid}")
+def editar_emissor(iid: uuid.UUID, body: IssuerIn, ctx: Ctx = Depends(tenant_ctx("admin")), db: Session = Depends(get_db)):
+    i = owned(db, Issuer, iid, ctx.tenant_id)
+    antes = i.ambiente
+    if body.ambiente == "producao" and not i.producao_autorizada:
+        raise HTTPException(409, "Produção só pode ser habilitada pela autorização administrativa do emissor")
+    if i.ambiente == "producao" and body.ambiente != "producao":
+        # rollback de produção: desabilita sem afetar documentos autorizados
+        i.producao_autorizada = False
+    apply(i, body.model_dump(), CAMPOS_ISSUER)
+    audit.registrar(db, "emissor.alterado", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="issuer",
+                    entidade_id=i.id, detalhes={"ambiente_antes": antes, "ambiente": i.ambiente})
+    _commit(db)
+    return to_dict(i)
+
+
+class ProducaoIn(BaseModel):
+    autorizar: bool
+    confirmacao: str = ""
+
+
+@router.post("/emissores/{iid}/producao")
+def autorizar_producao(iid: uuid.UUID, body: ProducaoIn, ctx: Ctx = Depends(tenant_ctx("admin")),
+                       db: Session = Depends(get_db)):
+    """Autorização administrativa EXPLÍCITA. Exige digitar o CNPJ como confirmação."""
+    i = owned(db, Issuer, iid, ctx.tenant_id)
+    s = get_settings()
+    if body.autorizar:
+        if body.confirmacao != i.cnpj:
+            raise HTTPException(400, "Digite o CNPJ do emissor para confirmar")
+        if not s.nfse_producao_habilitada or s.app_env != "producao":
+            raise HTTPException(409, "Produção está bloqueada neste servidor (APP_ENV/NFSE_PRODUCAO_HABILITADA)")
+        if not i.emissao_api_confirmada:
+            raise HTTPException(409, "Confirme antes a disponibilidade de emissão via API para o município")
+        i.producao_autorizada, i.producao_autorizada_por, i.producao_autorizada_em = True, ctx.user.id, utcnow()
+        i.ambiente = "producao"
+    else:
+        i.ambiente = "homologacao" if i.ambiente == "producao" else i.ambiente
+        i.producao_autorizada = False
+    audit.registrar(db, "emissor.producao", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="issuer",
+                    entidade_id=i.id, detalhes={"autorizada": body.autorizar})
+    db.commit()
+    return to_dict(i)
+
+
+@router.post("/emissores/{iid}/certificado")
+async def enviar_certificado(iid: uuid.UUID, arquivo: UploadFile = File(...), senha: str = Form(...),
+                             ctx: Ctx = Depends(tenant_ctx("admin")), db: Session = Depends(get_db)):
+    i = owned(db, Issuer, iid, ctx.tenant_id)
+    data = await arquivo.read(200_001)
+    if len(data) > 200_000:
+        raise HTTPException(413, "Arquivo de certificado muito grande")
+    try:
+        mat = carregar_pfx(data, senha)
+    except CertificadoInvalido as e:
+        raise HTTPException(400, str(e)) from None
+    info = mat.info
+    if info.not_after < utcnow():
+        raise HTTPException(400, f"Certificado vencido em {info.not_after:%d/%m/%Y}")
+    if info.cnpj and info.cnpj[:8] != i.cnpj[:8]:
+        raise HTTPException(400, "CNPJ do certificado não corresponde ao emissor")
+    for c in db.scalars(select(Certificate).where(Certificate.issuer_id == i.id, Certificate.ativo.is_(True))):
+        c.ativo = False
+    c = Certificate(tenant_id=ctx.tenant_id, issuer_id=i.id, pfx_enc=encrypt(data), senha_enc=encrypt(senha.encode()),
+                    subject=info.subject, cnpj_titular=info.cnpj, not_before=info.not_before, not_after=info.not_after,
+                    fingerprint_sha256=info.fingerprint)
+    db.add(c)
+    audit.registrar(db, "certificado.enviado", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="issuer",
+                    entidade_id=i.id, detalhes={"fingerprint": info.fingerprint, "validade": info.not_after.isoformat()})
+    db.commit()
+    # nunca devolve o certificado nem a senha
+    return {"subject": info.subject, "cnpj_titular": info.cnpj, "validade": info.not_after.isoformat()}
+
+
+# ================================================================== tomadores
+class CustomerIn(BaseModel):
+    issuer_id: uuid.UUID
+    external_id: str = Field(min_length=1, max_length=60)
+    documento: str | None = None
+    nif: str | None = None
+    cod_pais: str | None = Field(None, pattern=r"^[A-Z]{2}$")
+    razao_social: str = Field(min_length=2, max_length=200)
+    email: str | None = None
+    emails_copia: str | None = None
+    telefone: str | None = None
+    cep: str | None = None
+    logradouro: str | None = None
+    numero: str | None = None
+    complemento: str | None = None
+    bairro: str | None = None
+    municipio_ibge: str | None = Field(None, pattern=r"^\d{7}$")
+    municipio_nome: str | None = Field(None, max_length=60)
+    uf: str | None = None
+    cidade_exterior: str | None = None
+    inscricao_estadual: str | None = Field(None, pattern=r"^(\d{2,14}|ISENTO)$")
+    ind_ie_dest: str | None = Field(None, pattern=r"^[129]$")
+    exterior: bool = False
+    ativo: bool = True
+
+
+def _norm_customer(body: CustomerIn) -> dict:
+    d = body.model_dump(exclude={"exterior"})
+    if body.exterior:
+        if not body.nif:
+            raise HTTPException(422, "Tomador no exterior exige NIF")
+        d["tipo_documento"], d["documento"] = "EXTERIOR", None
+    else:
+        doc = limpar_documento(body.documento)
+        t = tipo_documento(doc)
+        if not t:
+            raise HTTPException(422, "CPF/CNPJ inválido")
+        d["tipo_documento"], d["documento"] = t, doc
+    if d.get("cep"):
+        d["cep"] = limpar_documento(d["cep"])
+    return d
+
+
+@router.get("/tomadores")
+def listar_tomadores(issuer_id: uuid.UUID | None = None, q: str | None = None, limit: int = Query(200, le=1000),
+                     offset: int = 0, ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
+    st = select(Customer).where(Customer.tenant_id == ctx.tenant_id)
+    if issuer_id:
+        st = st.where(Customer.issuer_id == issuer_id)
+    if q:
+        like = f"%{q.strip()}%"
+        st = st.where(or_(Customer.razao_social.ilike(like), Customer.documento.ilike(f"%{limpar_documento(q)}%"),
+                          Customer.external_id.ilike(like), Customer.email.ilike(like)))
+    total = db.scalar(select(func.count()).select_from(st.subquery()))
+    itens = [to_dict(c) for c in db.scalars(st.order_by(Customer.razao_social).limit(limit).offset(offset))]
+    return {"total": total, "itens": itens}
+
+
+@router.post("/tomadores")
+def criar_tomador(body: CustomerIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
+    owned(db, Issuer, body.issuer_id, ctx.tenant_id)
+    c = Customer(tenant_id=ctx.tenant_id, **_norm_customer(body))
+    db.add(c)
+    _commit(db, "Já existe tomador com este id externo para o emissor")
+    audit.registrar(db, "tomador.criado", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="customer", entidade_id=c.id)
+    db.commit()
+    return to_dict(c)
+
+
+@router.put("/tomadores/{cid}")
+def editar_tomador(cid: uuid.UUID, body: CustomerIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
+    c = owned(db, Customer, cid, ctx.tenant_id)
+    if body.issuer_id != c.issuer_id:
+        raise HTTPException(400, "Não é possível mover o tomador para outro emissor")
+    for k, v in _norm_customer(body).items():
+        setattr(c, k, v)
+    audit.registrar(db, "tomador.alterado", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="customer", entidade_id=c.id)
+    _commit(db)
+    return to_dict(c)
+
+
+# ================================================================== serviços
+class ServiceIn(BaseModel):
+    issuer_id: uuid.UUID
+    nome: str = Field(min_length=2, max_length=120)
+    descricao: str = Field(min_length=2, max_length=2000)
+    codigo_trib_nacional: str | None = Field(None, pattern=r"^\d{6}$")
+    codigo_trib_municipal: str | None = Field(None, pattern=r"^\d{1,3}$")
+    nbs: str | None = Field(None, pattern=r"^\d{9}$")
+    municipio_incidencia_ibge: str | None = Field(None, pattern=r"^\d{7}$")
+    trib_issqn: str = Field("1", pattern=r"^[1-4]$")
+    aliquota_iss: Decimal | None = Field(None, ge=0, le=100)
+    iss_retido: bool = False
+    retencoes: dict = {}
+    deducoes: dict = {}
+    ibs_cbs: dict = {}
+    vigencia_inicio: dt.date | None = None
+    vigencia_fim: dt.date | None = None
+    ativo: bool = True
+
+
+@router.get("/servicos")
+def listar_servicos(issuer_id: uuid.UUID | None = None, ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
+    st = select(ServiceProfile).where(ServiceProfile.tenant_id == ctx.tenant_id)
+    if issuer_id:
+        st = st.where(ServiceProfile.issuer_id == issuer_id)
+    return [to_dict(s) for s in db.scalars(st.order_by(ServiceProfile.nome))]
+
+
+@router.post("/servicos")
+def criar_servico(body: ServiceIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
+    owned(db, Issuer, body.issuer_id, ctx.tenant_id)
+    s = ServiceProfile(tenant_id=ctx.tenant_id, **body.model_dump())
+    db.add(s)
+    _commit(db)
+    audit.registrar(db, "servico.criado", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="service", entidade_id=s.id)
+    db.commit()
+    return to_dict(s)
+
+
+@router.put("/servicos/{sid}")
+def editar_servico(sid: uuid.UUID, body: ServiceIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
+    s = owned(db, ServiceProfile, sid, ctx.tenant_id)
+    if body.issuer_id != s.issuer_id:
+        raise HTTPException(400, "Não é possível mover o serviço para outro emissor")
+    apply(s, body.model_dump(), tuple(ServiceIn.model_fields))
+    s.versao += 1
+    s.revisado_por = s.revisado_em = None  # alteração exige nova revisão fiscal
+    audit.registrar(db, "servico.alterado", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="service",
+                    entidade_id=s.id, detalhes={"versao": s.versao})
+    _commit(db)
+    return to_dict(s)
+
+
+@router.post("/servicos/{sid}/revisar")
+def revisar_servico(sid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
+    s = owned(db, ServiceProfile, sid, ctx.tenant_id)
+    s.revisado_por, s.revisado_em = ctx.user.id, utcnow()
+    audit.registrar(db, "servico.revisado", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="service",
+                    entidade_id=s.id, detalhes={"versao": s.versao})
+    db.commit()
+    return to_dict(s)
+
+
+# ================================================================== feriados
+class HolidayIn(BaseModel):
+    data: dt.date
+    municipio_ibge: str | None = Field(None, pattern=r"^\d{7}$")
+    descricao: str = Field(min_length=2, max_length=120)
+
+
+@router.get("/feriados")
+def listar_feriados(ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
+    return [to_dict(h) for h in db.scalars(select(Holiday).where(Holiday.tenant_id == ctx.tenant_id).order_by(Holiday.data))]
+
+
+@router.post("/feriados")
+def criar_feriado(body: HolidayIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
+    h = Holiday(tenant_id=ctx.tenant_id, **body.model_dump())
+    db.add(h)
+    _commit(db, "Feriado já cadastrado")
+    return to_dict(h)
+
+
+@router.delete("/feriados/{hid}")
+def remover_feriado(hid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
+    db.delete(owned(db, Holiday, hid, ctx.tenant_id))
+    db.commit()
+    return {"ok": True}
