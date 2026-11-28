@@ -63,10 +63,21 @@ async function aprovarLote() {
 const det = ref<any>(null)
 const canc = reactive({ aberto: false, codigo_motivo: '1', motivo: '' })
 watch(sub, () => { det.value = null; canc.aberto = false })
-async function abrir(j: any) { try { det.value = await api.get(`/api/emissoes/${j.id}`) } catch (e) { falha(e) } }
+async function abrir(j: any) { if (det.value?.id !== j.id) repro.value = null; try { det.value = await api.get(`/api/emissoes/${j.id}`) } catch (e) { falha(e) } }
+const repro = ref<{ correcoes: string[]; pendencias: any[] } | null>(null)
+const ROTA_CADASTRO: Record<string, string> = { emissor: 'emissores', tomador: 'tomadores', servico: 'servicos' }
+function irCorrigir(p: any) {
+  if (!ROTA_CADASTRO[p.onde]) return
+  router.push({ path: '/cadastros/' + ROTA_CADASTRO[p.onde], query: p.id ? { editar: p.id } : {} })
+}
 async function acao(nome: string, msg: string) {
   try {
-    await api.post(`/api/emissoes/${det.value.id}/${nome}`); avisar(msg)
+    const r = await api.post(`/api/emissoes/${det.value.id}/${nome}`)
+    if (nome === 'reprocessar') {
+      repro.value = { correcoes: r.correcoes || [], pendencias: r.pendencias || [] }
+      msg = r.pendencias?.length ? 'Ainda há pendências: veja onde corrigir e reprocesse de novo.' : 'Reprocessada. Confira e aprove.'
+      avisar(msg, r.pendencias?.length ? 'erro' : 'ok')
+    } else avisar(msg)
     if (nome === 'aprovar' || nome === 'reenviar-mesma-dps') acompanhar([det.value.id])
     await abrir(det.value); carregar()
   } catch (e) { falha(e) }
@@ -223,6 +234,19 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
       <span class="ct-chip">{{ det.origem }}</span><span v-if="det.atrasado" class="ct-chip st st-aviso">atrasada</span>
     </div>
     <div v-if="det.status_motivo" :class="['bloqueado', 'rejeitado', 'resultado_incerto'].includes(det.status) ? 'ct-alert' : 'ct-warn'" class="mb-3">{{ det.status_motivo }}</div>
+    <div v-if="repro?.correcoes.length" class="ct-warn mb-3"><b>Corrigido automaticamente no cadastro:</b>
+      <ul class="lista-pend"><li v-for="c in repro.correcoes" :key="c">{{ c }}</li></ul></div>
+    <div v-if="(repro?.pendencias || det.pendencias || []).length" class="ct-alert mb-3">
+      <b>O que falta corrigir antes de reprocessar:</b>
+      <ul class="lista-pend">
+        <li v-for="p in (repro?.pendencias || det.pendencias)" :key="p.mensagem">
+          {{ p.mensagem }}
+          <button v-if="ROTA_CADASTRO[p.onde]" class="ct-btn sm ml-2" @click="irCorrigir(p)">Corrigir em {{ p.onde_rotulo }}</button>
+          <span v-else class="ajuda"> ({{ p.onde_rotulo }})</span>
+        </li>
+      </ul>
+      <small>Depois de corrigir, volte aqui e clique em Reprocessar.</small>
+    </div>
     <div class="ct-kv" style="margin-top:0">
       <div><span>Valor</span><b>{{ brl(det.valor) }}</b></div>
       <div><span>Competência</span><b>{{ competenciaBR(det.competencia) }}</b></div>

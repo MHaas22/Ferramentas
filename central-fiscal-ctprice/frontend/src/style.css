@@ -86,3 +86,5 @@
 pre.xml { background: var(--ct-bg); border: 1px solid var(--ct-line); border-radius: 10px; padding: 12px; max-height: 340px; overflow: auto;
   font-size: 12px; white-space: pre-wrap; word-break: break-all }
 .span-2 { grid-column: 1 / -1 }
+
+.lista-pend { margin: 6px 0 4px 18px; list-style: disc; display: grid; gap: 6px }

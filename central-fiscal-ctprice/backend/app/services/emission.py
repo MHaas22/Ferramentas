@@ -626,20 +626,8 @@ def descartar(db: Session, job: EmissionJob) -> None:
     job.status, job.status_motivo = "cancelado", "Descartado pelo usuário (sem efeito fiscal)"
 
 
-def reprocessar(db: Session, job: EmissionJob) -> None:
-    """Bloqueado sem documento → refaz o snapshot com o cadastro atual e pede aprovação.
-    Bloqueado com documento → volta para consulta (resultado_incerto), sem novo número.
-    Rejeitado pela SEFIN (rejeição definitiva, nenhuma NFS-e gerada) → a DPS rejeitada fica guardada como
-    histórico e o job volta para aprovação com o cadastro atual; a nova DPS recebe o próximo número."""
-    if job.status not in ("bloqueado", "rejeitado"):
-        raise AcaoInvalida("Somente notas bloqueadas ou rejeitadas podem ser reprocessadas")
-    if job.status == "rejeitado":
-        job.document_id = None  # o documento rejeitado continua no banco (status rejeitado) para auditoria
-    elif job.document_id:
-        job.status, job.status_motivo = "resultado_incerto", "Reprocessamento manual: consultar situação"
-        job.consultas_incerto = 0
-        job.next_attempt_at = utcnow()
-        return
+def _dados_atuais(db: Session, job: EmissionJob):
+    """Cadastro atual do job (emissor, tomador, serviço, valor) para refazer ou conferir a nota."""
     issuer = db.get(Issuer, job.issuer_id)
     if job.rule_id:
         rule = db.get(RecurrenceRule, job.rule_id)
@@ -653,11 +641,112 @@ def reprocessar(db: Session, job: EmissionJob) -> None:
         cust = db.get(Customer, job.customer_id)
         serv = db.get(ServiceProfile, uuid.UUID(job.snapshot["service"]["id"]))
         valor, desc, data_em = job.valor, job.snapshot.get("descricao_extra"), utcnow().astimezone(tz()).date()
+    return issuer, cust, serv, valor, desc, data_em
+
+
+ONDE = {
+    "emissor": "Cadastros › Emissores",
+    "tomador": "Cadastros › Tomadores",
+    "servico": "Cadastros › Serviços (NFS-e)",
+    "nota": "a própria nota: descarte e crie de novo com o valor certo",
+}
+
+
+def _onde(msg: str) -> str:
+    m = msg.lower()
+    if "tomador" in m:
+        return "tomador"
+    if "valor do serviço" in m:
+        return "nota"
+    if "emissor" in m and "perfil de serviço" not in m or "simples nacional" in m or "me/epp" in m:
+        return "emissor"
+    return "servico"
+
+
+def diagnosticar(snapshot: dict, job: EmissionJob, ambiente: str) -> list[dict]:
+    """Pendências do cadastro com o lugar onde corrigir (emissor, tomador, serviço ou a própria nota)."""
+    ids = {"emissor": str(job.issuer_id), "tomador": str(job.customer_id) if job.customer_id else None,
+           "servico": (snapshot.get("service") or {}).get("id"), "nota": str(job.id)}
+    out = []
+    for e in validar_snapshot(snapshot, leiaute_dps=leiaute(ambiente)):
+        onde = _onde(e)
+        out.append({"mensagem": e, "onde": onde, "onde_rotulo": ONDE[onde], "id": ids[onde]})
+    return out
+
+
+def corrigir_cadastro(db: Session, issuer: Issuer, serv: ServiceProfile) -> list[str]:
+    """Correções que têm uma única resposta certa a partir de dado oficial; o resto fica para o usuário.
+    Nunca completa código com zero nem escolhe entre várias opções."""
+    from ..fiscal import amarracao, lista_servicos
+    feitas: list[str] = []
+    ctn, ctm = serv.codigo_trib_nacional, serv.codigo_trib_municipal
+    if ctm and issuer.op_simples_nacional == "2":
+        serv.codigo_trib_municipal = None
+        feitas.append(f"Código municipal {ctm} retirado do serviço: emissor MEI não informa código municipal (E0313)")
+    elif ctm == amarracao.SEM_DESDOBRO:
+        serv.codigo_trib_municipal = None
+        feitas.append("Código municipal 000 (sem desdobro) retirado do serviço: ele não vai na nota")
+    elif ctn and issuer.op_simples_nacional != "2":
+        lista = amarracao.codigos_municipais(db, serv.municipio_incidencia_ibge or issuer.municipio_ibge, ctn)
+        if lista is not None:
+            validos = [c["codigo"] for c in lista if c["codigo"] != amarracao.SEM_DESDOBRO]
+            if ctm not in validos and len(validos) == 1:
+                serv.codigo_trib_municipal = validos[0]
+                feitas.append(f"Código municipal {'trocado de ' + ctm + ' para' if ctm else 'preenchido com'} "
+                              f"{validos[0]}, o único que o município administra para o cTribNac {ctn} (ADN)")
+            elif ctm and not validos:
+                serv.codigo_trib_municipal = None
+                feitas.append(f"Código municipal {ctm} retirado: o município não tem desdobro para o cTribNac {ctn} (ADN)")
+    if ctn and lista_servicos.servico(ctn):
+        nbs = [n["codigo"] for n in lista_servicos.nbs_correlatas(ctn)]
+        if len(nbs) == 1 and serv.nbs != nbs[0]:
+            feitas.append(f"NBS {'trocada de ' + serv.nbs + ' para' if serv.nbs else 'preenchida com'} {nbs[0]}, "
+                          f"a única ligada ao cTribNac {ctn} no Anexo VIII")
+            serv.nbs = nbs[0]
+    if feitas:
+        serv.versao += 1
+        serv.revisado_por = serv.revisado_em = None  # alteração exige nova revisão fiscal
+        audit.registrar(db, "servico.corrigido_automaticamente", tenant_id=serv.tenant_id, entidade="service",
+                        entidade_id=serv.id, detalhes={"correcoes": feitas})
+    return feitas
+
+
+def reprocessar(db: Session, job: EmissionJob) -> dict:
+    """Bloqueado sem documento → aplica as correções seguras, refaz o snapshot com o cadastro atual e confere.
+    Sem pendências volta para aprovação; com pendências fica bloqueado dizendo onde corrigir.
+    Bloqueado com documento → volta para consulta (resultado_incerto), sem novo número.
+    Rejeitado pela SEFIN (rejeição definitiva, nenhuma NFS-e gerada) → a DPS rejeitada fica guardada como
+    histórico e o job segue como o bloqueado sem documento; a nova DPS recebe o próximo número."""
+    if job.status not in ("bloqueado", "rejeitado"):
+        raise AcaoInvalida("Somente notas bloqueadas ou rejeitadas podem ser reprocessadas")
+    if job.status == "rejeitado":
+        job.document_id = None  # o documento rejeitado continua no banco (status rejeitado) para auditoria
+    elif job.document_id:
+        job.status, job.status_motivo = "resultado_incerto", "Reprocessamento manual: consultar situação"
+        job.consultas_incerto = 0
+        job.next_attempt_at = utcnow()
+        return {"correcoes": [], "pendencias": []}
+    issuer, cust, serv, valor, desc, data_em = _dados_atuais(db, job)
+    correcoes = corrigir_cadastro(db, issuer, serv)
+    db.flush()
     job.snapshot = montar_snapshot(issuer, cust, serv, valor, job.competencia, data_em, desc)
     job.valor = Decimal(valor)
     job.ambiente = issuer.ambiente
-    job.status, job.status_motivo = "aguardando_aprovacao", "Reprocessado — confira e aprove"
     job.tentativas = 0
+    pend = diagnosticar(job.snapshot, job, job.ambiente)
+    if pend:
+        job.status = "bloqueado"
+        job.status_motivo = ("Reprocessada com pendências. Corrija e reprocesse de novo: "
+                             + "; ".join(f"{p['mensagem']} (em {p['onde_rotulo']})" for p in pend))[:600]
+    else:
+        job.status, job.status_motivo = "aguardando_aprovacao", "Reprocessado — confira e aprove"
+    return {"correcoes": correcoes, "pendencias": pend}
+
+
+def conferir(db: Session, job: EmissionJob) -> list[dict]:
+    """Pendências que o cadastro atual ainda tem para esta nota (sem alterar nada)."""
+    issuer, cust, serv, valor, desc, data_em = _dados_atuais(db, job)
+    return diagnosticar(montar_snapshot(issuer, cust, serv, valor, job.competencia, data_em, desc), job, issuer.ambiente)
 
 
 def reenviar_mesma_dps(db: Session, job: EmissionJob, role: str) -> None:
