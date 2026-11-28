@@ -182,7 +182,9 @@ def test_fluxo_api_avulsa_simular_aprovar(client, db, cenario):
     det = client.get(f"/api/emissoes/{j['id']}", headers=h).json()
     did = det["documento"]["id"]
     assert client.get(f"/api/documentos/{did}/nfse", headers=h).status_code == 200
-    assert client.get(f"/api/documentos/{did}/danfse", headers=h).status_code == 404  # sem PDF falso
+    from .test_danfse import _texto
+    r = client.get(f"/api/documentos/{did}/danfse", headers=h)  # simulação: marca d'água, sem valor fiscal
+    assert r.status_code == 200 and "SIMULAÇÃO - SEM VALOR FISCAL" in _texto(r.content)
     # relatórios
     rel = client.get("/api/relatorios/documentos", headers=h).json()
     assert rel["totais"]["autorizado"] == "250.00"
@@ -224,8 +226,8 @@ def test_modulos_dfe_desligados_so_nfse(client, db, cenario, monkeypatch):
         get_settings.cache_clear()
 
 
-def test_danfse_oficial_buscado_no_adn_quando_nao_veio_na_autorizacao(client, db, cenario, monkeypatch):
-    """28/11/2026: NFS-e autorizada em produção sem DANFSe; o download busca no ADN na hora e guarda."""
+def test_danfse_gerado_pela_central_conforme_nt_008(client, db, cenario):
+    """NT 008/2026: a API nacional do DANFSe foi suspensa; a Central gera o PDF a partir do XML da NFS-e."""
     from app.models import FiscalDocument
     from app.services import emission
     criar_usuario(db, cenario["tenant"].id)
@@ -237,26 +239,13 @@ def test_danfse_oficial_buscado_no_adn_quando_nao_veio_na_autorizacao(client, db
     client.post(f"/api/emissoes/{j['id']}/aprovar", headers=h)
     job = emission.processar_um(db)
     doc = db.get(FiscalDocument, job.document_id)
-    doc.ambiente = "producao"  # como a nota real: sem DANFSe guardado
-    db.commit()
-    chamadas = []
-
-    class ClienteFalso:
-        def __init__(self, pdf): self.pdf = pdf
-        def baixar_danfse(self, chave):
-            chamadas.append(chave)
-            if not self.pdf:
-                raise RuntimeError("HTTP 503")
-            return self.pdf
-    monkeypatch.setattr(emission, "material_certificado", lambda db, i, a: object())
-    monkeypatch.setattr(emission, "cliente_padrao", lambda db, a, m: ClienteFalso(None))
     r = client.get(f"/api/documentos/{doc.id}/danfse", headers=h)
-    assert r.status_code == 502 and "Tente de novo" in r.json()["detail"]
-    monkeypatch.setattr(emission, "cliente_padrao", lambda db, a, m: ClienteFalso(b"%PDF-1.7 oficial"))
-    r = client.get(f"/api/documentos/{doc.id}/danfse", headers=h)
-    assert r.status_code == 200 and r.content.startswith(b"%PDF") and chamadas == [doc.chave_acesso] * 2
-    r = client.get(f"/api/documentos/{doc.id}/danfse", headers=h)  # já guardado: não chama o ADN de novo
-    assert r.status_code == 200 and len(chamadas) == 2
+    assert r.status_code == 200 and r.content.startswith(b"%PDF")
+    db.refresh(doc)
+    caminho = doc.danfse_path
+    r2 = client.get(f"/api/documentos/{doc.id}/danfse", headers=h)  # guardado: não gera de novo
+    db.refresh(doc)
+    assert r2.content == r.content and doc.danfse_path == caminho
 
 
 def test_email_da_nota_so_sai_pelo_botao_e_sem_duplicar_na_fila(client, db, cenario):
@@ -274,3 +263,32 @@ def test_email_da_nota_so_sai_pelo_botao_e_sem_duplicar_na_fila(client, db, cena
     r = client.post(f"/api/emissoes/{j['id']}/enviar-email", headers=h)
     assert r.status_code == 200 and r.json()["envio"] == 1
     assert client.post(f"/api/emissoes/{j['id']}/enviar-email", headers=h).status_code == 409  # já na fila
+
+
+def test_avisos_na_tela_de_nota_autorizada_e_cancelamento(client, db, cenario):
+    """Michael (28/11/2026): a página avisa assim que a nota é autorizada e quando o cancelamento é homologado."""
+    import datetime as dt
+
+    from app.services import emission
+    criar_usuario(db, cenario["tenant"].id)
+    h = login(client, tenant_id=cenario["tenant"].id)
+    antes = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=5)).isoformat()
+    corpo = {"issuer_id": str(cenario["issuer"].id), "customer_id": str(cenario["customer"].id),
+             "service_profile_id": str(cenario["service"].id), "valor": "250.00", "competencia": "2026-11-01"}
+    j = client.post("/api/emissoes/avulsa", headers=h, json=corpo).json()
+    client.post(f"/api/emissoes/{j['id']}/enviar-para-aprovacao", headers=h)
+    client.post(f"/api/emissoes/{j['id']}/aprovar", headers=h)
+    assert client.get("/api/notificacoes", headers=h, params={"desde": antes}).json()["itens"] == []
+    emission.processar_um(db)
+    r = client.get("/api/notificacoes", headers=h, params={"desde": antes}).json()
+    assert [i["tipo"] for i in r["itens"]] == ["autorizada"] and r["itens"][0]["job_id"] == j["id"]
+    assert r["itens"][0]["numero"] and r["itens"][0]["tomador"]
+    depois = r["agora"]
+    assert client.get("/api/notificacoes", headers=h, params={"desde": depois}).json()["itens"] == []  # não repete
+    assert client.post(f"/api/emissoes/{j['id']}/cancelar-nfse", headers=h,
+                       json={"codigo_motivo": "3", "motivo": "Motivo fora da tabela oficial"}).status_code == 422
+    assert client.post(f"/api/emissoes/{j['id']}/cancelar-nfse", headers=h,
+                       json={"codigo_motivo": "1", "motivo": "Erro na emissão da nota de teste"}).status_code == 200
+    emission.processar_evento(db)
+    itens = client.get("/api/notificacoes", headers=h, params={"desde": depois}).json()["itens"]
+    assert [i["tipo"] for i in itens] == ["cancelada"]

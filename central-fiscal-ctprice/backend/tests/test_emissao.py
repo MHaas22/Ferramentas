@@ -10,7 +10,7 @@ from sqlalchemy import func, select, text
 from app.db import SessionLocal
 from app.models import (
     Certificate, EmailJob, EmissionJob, FiscalDocument, FiscalEvent, RecurrenceAdjustment, RecurrenceOverride,
-    SimulatedSefinRecord,
+    SimulatedSefinRecord, utcnow,
 )
 from app.security import encrypt
 from app.services import email as email_svc
@@ -490,34 +490,31 @@ def test_email_sem_smtp_fica_na_fila_sem_gastar_tentativa(db, cenario, monkeypat
     assert ej.status == "pendente" and ej.tentativas == 0 and "SMTP não configurado" in ej.ultimo_erro
 
 
-def test_email_em_producao_anexa_danfse_quando_ha_e_senao_leva_a_consulta_publica(db, cenario, monkeypatch):
+def test_email_em_producao_anexa_danfse_gerado_e_link_da_consulta_publica(db, cenario):
     j = _autorizado(db)
     doc = db.get(FiscalDocument, j.document_id)
     doc.ambiente = "producao"
-    pdf = {"v": None}
-
-    class ClienteFalso:
-        def baixar_danfse(self, chave):
-            if not pdf["v"]:
-                raise RuntimeError("HTTP 503")  # API nacional do DANFSe desligada (NT 008/2026)
-            return pdf["v"]
-    monkeypatch.setattr(emission, "material_certificado", lambda db, i, a: object())
-    monkeypatch.setattr(emission, "cliente_padrao", lambda db, a, m: ClienteFalso())
-    t = TransporteFake()
     emission.enfileirar_email(db, doc, j.snapshot["customer"], envio="1")
     db.commit()
-    ej = email_svc.processar_um(db, t)  # sem PDF: sai na hora, com XML e link da Consulta Pública
+    t = TransporteFake()
+    ej = email_svc.processar_um(db, t)
     assert ej.status == "enviado" and ej.tentativas == 1
     msg = t.enviados[0]
     nomes = [p.get_filename() for p in msg.iter_attachments()]
-    assert any(n.endswith(".xml") for n in nomes) and not any(n.endswith(".pdf") for n in nomes)
+    assert any(n.endswith(".xml") for n in nomes) and any(n.startswith("DANFSe-") for n in nomes)
     corpo = msg.get_body(("plain",)).get_content()
     assert f"https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave={doc.chave_acesso}" in corpo
-    pdf["v"] = b"%PDF-1.7 oficial"
-    emission.enfileirar_email(db, doc, j.snapshot["customer"], envio="2")
+
+
+def test_email_sem_xml_da_nfse_sai_so_com_o_link(db, cenario):
+    j = _autorizado(db)
+    doc = db.get(FiscalDocument, j.document_id)
+    doc.ambiente, doc.xml_nfse_path = "producao", None
+    emission.enfileirar_email(db, doc, j.snapshot["customer"], envio="1")
     db.commit()
+    t = TransporteFake()
     assert email_svc.processar_um(db, t).status == "enviado"
-    assert any(p.get_filename().startswith("DANFSe-") for p in t.enviados[1].iter_attachments())
+    assert not any(p.get_filename().endswith(".pdf") for p in t.enviados[0].iter_attachments())
 
 
 def test_email_interrompido_nao_reenvia_automaticamente(db, cenario):
@@ -556,3 +553,34 @@ def test_reprocessar_rejeitada_por_e0120_desliga_envio_da_im(db, cenario):
     r = emission.reprocessar(db, j)
     assert cenario["issuer"].enviar_im_prestador is False and "E0120" in r["correcoes"][0]
     assert j.status == "aguardando_aprovacao" and j.snapshot["issuer"]["enviar_im_prestador"] is False
+
+
+def test_cancelamento_incerto_reenvia_o_mesmo_pedido_e_para_em_3(db, cenario):
+    """Rede caiu no envio do evento: reenvia o MESMO pedido assinado depois de 5 min, no máximo 3 envios."""
+    j = _autorizado(db)
+    db.add(FiscalEvent(tenant_id=j.tenant_id, document_id=j.document_id, tipo="cancelamento",
+                       codigo_motivo="1", motivo="Erro na emissão do documento de teste"))
+    db.commit()
+    enviados = []
+
+    class Cai(SimuladorSefin):
+        def registrar_evento(self, chave, xml):
+            enviados.append(xml)
+            raise ConnectionError("conexão interrompida")
+
+    def f(db_, amb, mat):
+        return Cai(db_)
+    ev = emission.processar_evento(db, f)
+    assert ev.status == "resultado_incerto" and ev.resposta["envios"] == 1
+    assert emission.processar_evento(db, f) is None  # espera 5 minutos
+    t = utcnow() + dt.timedelta(minutes=6)
+    assert emission.processar_evento(db, f, agora=t).resposta["envios"] == 2
+    db.execute(text("update fiscal_events set updated_at = now() - interval '1 hour'"))
+    db.commit()
+    assert emission.processar_evento(db, f, agora=t + dt.timedelta(hours=1)).resposta["envios"] == 3
+    db.execute(text("update fiscal_events set updated_at = now() - interval '2 hour'"))
+    db.commit()
+    assert emission.processar_evento(db, f, agora=t + dt.timedelta(hours=2)) is None  # parou: conferir no portal
+    assert len(enviados) == 3 and len(set(enviados)) == 1  # sempre o mesmo pedido
+    ev = emission.processar_evento(db, fabrica()) or db.scalar(select(FiscalEvent))
+    assert db.get(FiscalDocument, j.document_id).status == "autorizado"

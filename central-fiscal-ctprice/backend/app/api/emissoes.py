@@ -241,7 +241,7 @@ def enviar_aprovacao(jid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx("fiscal")), d
 
 # ------------------------------------------------------------------ cancelamento (evento fiscal)
 class CancelIn(BaseModel):
-    codigo_motivo: str = Field(pattern=r"^\d{1,2}$")
+    codigo_motivo: str = Field(pattern=r"^[129]$")  # TSCodJustCanc: 1 erro na emissão, 2 serviço não prestado, 9 outros
     motivo: str = Field(min_length=15, max_length=255)
 
 
@@ -269,18 +269,14 @@ def cancelar_nfse(jid: uuid.UUID, body: CancelIn, ctx: Ctx = Depends(tenant_ctx(
 
 # ------------------------------------------------------------------ downloads (com autorização)
 def _obter_danfse(db: Session, doc: FiscalDocument) -> str:
-    """Busca o DANFSe oficial no ADN sob demanda e guarda (nunca gera PDF próprio)."""
+    """DANFSe gerado pela Central a partir do XML da NFS-e (NT 008/2026) e guardado."""
     from ..services import emission
-    if doc.status != "autorizado" or not doc.chave_acesso:
+    if doc.status not in ("autorizado", "cancelado") or not doc.chave_acesso:
         raise HTTPException(409, "DANFSe só existe para NFS-e autorizada")
-    if doc.ambiente == "simulado":
-        raise HTTPException(404, "Ambiente simulado não tem DANFSe oficial")
     try:
         caminho = emission.obter_danfse(db, doc)
-    except emission.CertificadoInvalido as e:
-        raise HTTPException(409, f"Certificado do emissor: {e}") from None
     except emission.DanfseIndisponivel as e:
-        raise HTTPException(502, f"O ADN não entregou o DANFSe agora ({e}). Tente de novo em alguns minutos.") from None
+        raise HTTPException(409, f"Não foi possível gerar o DANFSe: {e}. Use a Consulta Pública com a chave.") from None
     db.commit()
     return caminho
 
@@ -302,3 +298,35 @@ def baixar(did: uuid.UUID, tipo: str, ctx: Ctx = Depends(tenant_ctx()), db: Sess
     db.commit()
     return Response(storage.read(caminho), media_type=mime,
                     headers={"Content-Disposition": f'attachment; filename="{nome}"', "Cache-Control": "no-store"})
+
+
+# ------------------------------------------------------------------ avisos na tela
+@router.get("/notificacoes")
+def notificacoes(desde: dt.datetime, ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
+    """O que aconteceu com as notas desde `desde` (autorizada, rejeitada, cancelamento homologado ou recusado),
+    para a tela avisar em qualquer página. Mais antigo primeiro, até 30 itens."""
+    if desde.tzinfo is None:
+        desde = desde.replace(tzinfo=dt.timezone.utc)
+    desde = max(desde, utcnow() - dt.timedelta(days=1))  # nunca despeja o histórico inteiro
+    itens = []
+    for d in db.scalars(select(FiscalDocument).where(FiscalDocument.tenant_id == ctx.tenant_id,
+                                                     FiscalDocument.autorizado_em > desde).limit(30)):
+        itens.append({"tipo": "autorizada", "quando": d.autorizado_em, "job_id": d.job_id, "numero": d.numero_nfse,
+                      "tomador": d.tomador_nome, "valor": d.valor_servico, "ambiente": d.ambiente})
+    for j in db.scalars(select(EmissionJob).where(EmissionJob.tenant_id == ctx.tenant_id, EmissionJob.status == "rejeitado",
+                                                  EmissionJob.updated_at > desde).limit(30)):
+        itens.append({"tipo": "rejeitada", "quando": j.updated_at, "job_id": j.id, "numero": None,
+                      "tomador": (j.snapshot.get("customer") or {}).get("razao_social"),
+                      "valor": j.snapshot.get("valor"), "ambiente": j.ambiente, "mensagem": j.status_motivo})
+    for ev, d in db.execute(select(FiscalEvent, FiscalDocument).join(FiscalDocument, FiscalDocument.id == FiscalEvent.document_id)
+                            .where(FiscalEvent.tenant_id == ctx.tenant_id, FiscalEvent.tipo == "cancelamento",
+                                   FiscalEvent.status.in_(("registrado", "rejeitado")), FiscalEvent.updated_at > desde)
+                            .limit(30)):
+        msgs = (ev.resposta or {}).get("mensagens") or []
+        texto = "; ".join(f"{m.get('Codigo') or m.get('codigo') or ''} {m.get('Descricao') or m.get('descricao') or ''}".strip()
+                          for m in msgs if isinstance(m, dict)) or (ev.resposta or {}).get("erro")
+        itens.append({"tipo": "cancelada" if ev.status == "registrado" else "cancelamento_recusado", "quando": ev.updated_at,
+                      "job_id": d.job_id, "numero": d.numero_nfse, "tomador": d.tomador_nome, "valor": d.valor_servico,
+                      "ambiente": d.ambiente, "mensagem": None if ev.status == "registrado" else (texto or "")[:300]})
+    itens.sort(key=lambda i: i["quando"])
+    return {"agora": utcnow(), "itens": itens[-30:]}

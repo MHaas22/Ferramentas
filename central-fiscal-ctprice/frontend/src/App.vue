@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from './components/Icon.vue'
+import AvisosNotas from './components/AvisosNotas.vue'
 import { ABAS } from './router'
 import { api } from './api'
 import { avisos, empresaAtual, pode, sessao, trocarEmpresa, moduloDfe } from './store'
@@ -69,6 +70,7 @@ function teclado(e: KeyboardEvent, i: number) {
   </main>
   <footer class="ct-foot">CT Price Organização Contábil · Campo Grande/MS</footer>
 
+  <AvisosNotas v-if="logado" />
   <div class="toasts" aria-live="polite">
     <div v-for="a in avisos" :key="a.id" class="toast" :class="a.tipo">{{ a.texto }}</div>
   </div>

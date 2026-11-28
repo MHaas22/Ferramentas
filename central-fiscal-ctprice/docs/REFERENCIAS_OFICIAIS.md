@@ -10,7 +10,7 @@
 | Série da DPS | `TSSerieDPS` do XSD de 24/11 | Séries 90000–99999 passam a ser recusadas: bloqueado no cadastro |
 | ME/EPP do Simples Nacional | Teste empírico citado abaixo (E0712) | `indTotTrib` é rejeitado para opSimpNac=3: a DPS passa a levar `pTotTribSN` (novo campo do emissor, informado pelo contador) e `regApTribSN` passa a ser exigido |
 | Data do novo leiaute em produção | t3wv/nfse PR #76 e comunicado CGNFS-e de 29/10/2026 | Produção passa a exigir o leiaute NT 009 em **01/12/2026** (releases 1 a 3) — confirmar no portal |
-| DANFSe e parâmetros municipais | Swagger SEFIN | Movidos para o ADN (`/danfse/{chave}` e `/parametrizacao`); o download do DANFSe já usa o ADN |
+| DANFSe e parâmetros municipais | Swagger SEFIN | Parâmetros municipais no ADN (`/parametrizacao`). A API `/danfse/{chave}` foi suspensa em 03/08/2026 (NT 008 v1.02): o DANFSe é gerado pela Central |
 
 
 Desta vez parte das fontes oficiais pôde ser lida (por serviço de leitura de páginas; o servidor de desenvolvimento
@@ -24,7 +24,7 @@ continua sem acesso direto aos portais). Resultado:
 | Rotas da API SEFIN | Manual de Contribuintes – API Emissor Público v1.0 (17/03/2025) | **Confirmadas**: `POST /nfse`, `GET /nfse/{chave}`, `GET/HEAD /dps/{id}`, `POST/GET /nfse/{chave}/eventos`. Há também `GET /parametros_municipais/...` (ainda não usado) |
 | URL base SEFIN produção restrita | Swagger oficial da SEFIN (cópia em OwnerPro-Software/nfsen-php-sdk): `basePath /SefinNacional/`; integrações que emitem na produção restrita usam `https://sefin.producaorestrita.nfse.gov.br/SefinNacional` | **Ajustado** em 28/11: padrão `.../SefinNacional` (o `/API/SefinNacional` do portal é o caminho da página de documentação). Confirmar no 1º envio |
 | Perfil de assinatura NFS-e | Teste empírico na produção restrita (github.com/cassao29/nfse-br, `PRODREST_EMPIRICAL_PROBE.md`, 14/10/2026, validador SefinNacional_1.6.0) | **Corrigido**: C14N **exclusiva** é obrigatória (a inclusiva, que usávamos, é rejeitada com E0714); RSA-SHA256/SHA-256; transforms enveloped + exc-c14n; KeyInfo só com o certificado final; Signature sem prefixo, após infDPS/infPedReg. Não há manual oficial que descreva isso |
-| DANFSe | NT 008 SE/CGNFS-e (05/05/2026), citada pela nfse-php | A NT define leiaute do DANFSe que pode ser gerado localmente — **avaliar** (hoje só baixamos do ADN) |
+| DANFSe | NT 008 SE/CGNFS-e v1.02 (14/07/2026), https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/rtc/nt-008-se-cgnfse-danfse-20260714-v1-02.pdf (texto em `docs/referencias/nt_008_v1.02_danfse.md`) | Implementado em `app/fiscal/danfse.py`. Logomarca oficial em `app/fiscal/dados/logo-nfse-horizontal.png` (SHA-256 ab57fa34…ac1063, "Logo - NFS-e - Horizontal.png" do gov.br) |
 | Pacote NF-e/NFC-e vigente | Portal NF-e (via nfelib) | PL_010f (31/08/2026). NF-e e NFC-e geradas **validam** contra ele (`tests/test_xsd_referencia.py`) |
 | QR Code NFC-e offline | XSD PL_010f | **Corrigido**: DigestValue em hexadecimal = caracteres base64 convertidos (56 dígitos), não o resumo binário (40) |
 | QR Code v3 | XSD PL_010f | O XSD já aceita v3 (online sem CSC; offline com assinatura). Continua **bloqueado** até MS exigir/confirmar |
@@ -91,7 +91,7 @@ Tudo o que depende do leiaute oficial foi implementado a partir do conhecimento 
 | 12 | Consulta por DPS | `GET {base}/dps/{Id}` → `chaveAcesso` (404 = não encontrada) | `sefin.py` |
 | 13 | Obter NFS-e | `GET {base}/nfse/{chave}` → `nfseXmlGZipB64` | `sefin.py` |
 | 14 | Evento | `POST {base}/nfse/{chave}/eventos` com `{"pedidoRegistroEventoXmlGZipB64": ...}`; `pedRegEvento`/`infPedReg` Id `PRE+chave+tpEvento+nPedReg`; cancelamento `e101101` com `cMotivo`/`xMotivo` | `emission.montar_pedido_cancelamento` |
-| 15 | DANFSe oficial | `GET {adn}/danfse/{chave}` (PDF). Se indisponível, **nenhum PDF é gerado** | `sefin.baixar_danfse` |
+| 15 | DANFSe | Gerado do XML da NFS-e conforme NT 008/2026 (API nacional suspensa em 03/08/2026) | `fiscal/danfse.gerar`, `emission.obter_danfse` |
 | 16 | Códigos de rejeição por duplicidade | lista vazia por padrão (`SEFIN_CODIGOS_DUPLICIDADE`) | `.env` |
 | 17 | Códigos opSimpNac / regApTribSN / regEspTrib / tribISSQN / tpRetISSQN | conforme leiaute 1.00 conhecido; rótulos na interface | `Emissores.vue`, `Servicos.vue` |
 

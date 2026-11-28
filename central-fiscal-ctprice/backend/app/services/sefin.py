@@ -74,7 +74,6 @@ class SefinCliente:
     def consultar_dps(self, id_dps: str) -> Consulta: ...
     def obter_nfse(self, chave: str) -> bytes | None: ...
     def registrar_evento(self, chave: str, xml_evento_assinado: bytes) -> Resultado: ...
-    def baixar_danfse(self, chave: str) -> bytes | None: ...
     def consultar_aliquota(self, municipio_ibge: str, codigo_servico: str, competencia: str) -> "AliquotaMunicipal":
         """ADN Parâmetros Municipais. codigo_servico = cTribNac + cTribMun com pontos (NN.NN.NN.CCC)."""
         ...
@@ -178,9 +177,6 @@ class SimuladorSefin(SefinCliente):
         ev.append(parse_seguro(xml_evento_assinado))
         return Resultado("autorizado", chave_acesso=chave, xml_nfse=etree.tostring(ev, encoding="UTF-8", xml_declaration=True))
 
-    def baixar_danfse(self, chave: str) -> bytes | None:
-        return None  # simulador NÃO gera PDF: DANFSe só o oficial
-
 
 # ======================================================================= HTTP (mTLS)
 class SefinHttp(SefinCliente):
@@ -280,15 +276,6 @@ class SefinHttp(SefinCliente):
         lista = ((body or {}).get("aliquotas") or {}).get(codigo_servico) or []
         aliq = next((x.get("Aliq") for x in lista if x.get("Aliq") is not None), None)
         return AliquotaMunicipal(True, Decimal(str(aliq)) if aliq is not None else None, 200)
-
-    def baixar_danfse(self, chave: str) -> bytes | None:
-        """DANFSe oficial gerado pelo ADN (GET {adn}/danfse/{chave}, com o certificado do emissor).
-        Aceita o PDF pelo conteúdo (%PDF), porque o tipo informado pelo servidor varia; erro sobe com o HTTP."""
-        r = self._req("GET", f"{self.adn}/danfse/{chave}", headers={"Accept": "application/pdf"})
-        if r.status_code == 200 and r.content[:4] == b"%PDF":
-            return r.content
-        raise RuntimeError(f"ADN DANFSe: HTTP {r.status_code} {r.headers.get('content-type', '')} "
-                           f"{r.text[:200] if r.status_code != 200 else '(resposta não é PDF)'}")
 
 
 def _sem_xml(body: dict) -> dict:

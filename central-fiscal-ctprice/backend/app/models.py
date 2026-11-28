@@ -422,7 +422,7 @@ class FiscalDocument(TimestampMixin, Base):
     numero_nfse: Mapped[str | None] = mapped_column(String(20))
     protocolo: Mapped[str | None] = mapped_column(String(60))
     xml_nfse_path: Mapped[str | None] = mapped_column(String(400))
-    danfse_path: Mapped[str | None] = mapped_column(String(400))  # somente DANFSe OFICIAL baixado
+    danfse_path: Mapped[str | None] = mapped_column(String(400))  # DANFSe v2.0 gerado do XML (NT 008/2026)
     ultima_resposta: Mapped[dict | None] = mapped_column(JSONType)
     transmitido_em: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     autorizado_em: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
