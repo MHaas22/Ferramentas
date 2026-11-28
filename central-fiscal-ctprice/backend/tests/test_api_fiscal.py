@@ -24,7 +24,9 @@ def test_matriz_de_capacidades(client, db):
     por = {(c["modelo"], c["uf"]): c for c in m["itens"]}
     assert por[("55", "MS")]["adaptador"] == "nfe_ms" and por[("65", "MS")]["contingencia_permitida"]
     assert por[("NFSE", "BR")]["recorrencia_permitida"] and not por[("55", "MS")]["recorrencia_permitida"]
-    for mod in ("57", "67", "58", "63", "64", "62", "66", "75", "76", "77", "99"):
+    assert por[("57", "MS")]["adaptador"] == "cte_ms" and "event:110112" in por[("58", "MS")]["operacoes"]
+    assert "inutilizar" not in por[("57", "MS")]["operacoes"] + por[("67", "MS")]["operacoes"] + por[("58", "MS")]["operacoes"]
+    for mod in ("63", "64", "62", "66", "75", "76", "77", "99"):
         assert por[(mod, "MS")]["adaptador"] is None and por[(mod, "MS")]["operacoes"] == []
     assert not any(c["producao_habilitada"] or c["homologacao_comprovada"] for c in m["itens"])
     assert m["servidor"]["dfe_producao"] is False
@@ -53,7 +55,7 @@ def test_rbac_e_fluxo_dfe_pela_api(client, db):
     assert client.post(f"/api/emissores/{fx['issuer'].id}/habilitacoes/producao", headers=hf,
                        json={"modelo": "55", "serie": "1", "autorizar": True, "confirmacao": fx["issuer"].cnpj}).status_code == 403
     # modelo sem adaptador
-    r = client.post("/api/dfe", headers=hf, json=_corpo(fx, "57"))
+    r = client.post("/api/dfe", headers=hf, json=_corpo(fx, "62"))
     assert r.status_code == 422 and "adaptador" in r.json()["detail"]
 
 

@@ -1,4 +1,4 @@
-"""NF-e (55) / NFC-e (65): documentos, ações, eventos, inutilização, XML recebidos e devolução."""
+"""NF-e (55) / NFC-e (65) / CT-e (57) / CT-e OS (67) / MDF-e (58): documentos, ações, eventos, inutilização, XML recebidos e devolução."""
 from __future__ import annotations
 
 import uuid
@@ -101,6 +101,22 @@ def criar(body: DocIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = D
     return _out(db, d, True)
 
 
+class TransporteIn(BaseModel):
+    """CT-e, CT-e OS e MDF-e (modal rodoviário). O conteúdo de `transporte` é validado em fiscal/transporte/xml.py."""
+    issuer_id: uuid.UUID
+    modelo: str = Field(pattern=r"^(57|67|58)$")
+    customer_id: uuid.UUID | None = None
+    info_adicional: str | None = Field(None, max_length=2000)
+    transporte: dict
+
+
+@router.post("/transporte")
+def criar_transporte(body: TransporteIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
+    d = _bloq(lambda: dfe.criar_documento(db, ctx.tenant_id, ctx.user.id, body.model_dump(mode="python")))
+    db.commit()
+    return _out(db, d, True)
+
+
 @router.get("/dfe/{did}")
 def detalhe(did: uuid.UUID, ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
     return _out(db, owned(db, DfeDocument, did, ctx.tenant_id), True)
@@ -164,9 +180,14 @@ def ac_reenv(did: uuid.UUID, ctx: Ctx = Depends(tenant_ctx("admin")), db: Sessio
 
 
 class EventoIn(BaseModel):
-    tipo: str = Field(pattern=r"^(110111|110110)$")
+    tipo: str = Field(pattern=r"^(110111|110110|110112|110114)$")
     justificativa: str | None = None
     correcao: str | None = None
+    data: str | None = None            # 110112 encerramento MDF-e (AAAA-MM-DD)
+    uf: str | None = Field(None, pattern=r"^[A-Z]{2}$")
+    municipio_ibge: str | None = Field(None, pattern=r"^\d{7}$")
+    nome: str | None = Field(None, max_length=60)  # 110114 inclusão de condutor
+    cpf: str | None = None
 
 
 @router.post("/dfe/{did}/eventos")
@@ -183,6 +204,8 @@ def evento(did: uuid.UUID, body: EventoIn, ctx: Ctx = Depends(tenant_ctx("fiscal
 def arquivo(did: uuid.UUID, tipo: str, ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
     d = owned(db, DfeDocument, did, ctx.tenant_id)
     if tipo == "danfe":
+        if dfe.transporte(d.modelo):
+            raise HTTPException(422, "DACTE/DAMDFE ainda não implementado: use o XML autorizado")
         h = _bloq(lambda: render.gerar(d))
         audit.registrar(db, "dfe.danfe", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="dfe", entidade_id=d.id)
         db.commit()
@@ -193,7 +216,7 @@ def arquivo(did: uuid.UUID, tipo: str, ctx: Ctx = Depends(tenant_ctx()), db: Ses
     audit.registrar(db, "dfe.download", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="dfe", entidade_id=d.id,
                     detalhes={"tipo": tipo}, ip=ctx.ip)
     db.commit()
-    nome = f"{d.chave}-{'procNFe' if tipo == 'proc' else 'nfe'}.xml"
+    nome = f"{d.chave}-{dfe.SUFIXO_PROC[d.modelo] if tipo == 'proc' else dfe.SUFIXO[d.modelo]}.xml"
     return Response(storage.read(caminho), media_type="application/xml",
                     headers={"Content-Disposition": f'attachment; filename="{nome}"', "Cache-Control": "no-store"})
 

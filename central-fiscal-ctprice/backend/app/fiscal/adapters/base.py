@@ -43,5 +43,5 @@ def registrar(adapter: FiscalAdapter) -> None:
 
 
 def adaptador(modelo: str) -> FiscalAdapter:
-    from . import nfe, nfse  # noqa: F401  (registra)
+    from . import nfe, nfse, transporte  # noqa: F401  (registra)
     return _REGISTRO.get(modelo) or AdaptadorNaoImplementado(modelo)
