@@ -5,6 +5,7 @@ import CtCard from '../../components/CtCard.vue'
 import Modal from '../../components/Modal.vue'
 import Aviso from '../../components/Aviso.vue'
 import Icon from '../../components/Icon.vue'
+import ServicosPrestados from '../../components/ServicosPrestados.vue'
 import { useEmissores } from '../../comum'
 import { AMBIENTE, dataBR, documentoBR } from '../../format'
 import { avisar, falha, pode } from '../../store'
@@ -23,12 +24,13 @@ const prod = reactive({ emissor: null as any, confirmacao: '' })
 
 function editar(e?: any) {
   Object.assign(form, vazio(), e ? Object.fromEntries(Object.entries(e).map(([k, v]) => [k, v ?? ''])) : {})
-  cartao.dados = null; cartao.erro = ''; cartao.ultimo = ''
+  cartao.dados = null; cartao.erro = ''; cartao.ultimo = ''; servPendentes.value = []
   aberto.value = true
 }
 
 // Cartão CNPJ: ao completar os 14 caracteres (novo emissor) ou pelo botão, busca na base pública
 // e preenche o formulário. Tudo continua editável; regime e enquadramento seguem com o fiscal.
+const servPendentes = ref<{ codigo: string; descricao: string }[]>([])
 const cartao = reactive({ carregando: false, dados: null as any, erro: '', ultimo: '' })
 async function consultarCnpj(forcar = false) {
   const cnpj = somenteCnpj(form.cnpj)
@@ -54,7 +56,11 @@ async function salvar() {
   delete body.id; delete body.certificado
   try {
     if (form.id) await api.put(`/api/emissores/${form.id}`, body)
-    else await api.post('/api/emissores', body)
+    else {
+      const novo = await api.post('/api/emissores', body)
+      if (servPendentes.value.length)
+        await api.post('/api/lista-nacional/servicos/carregar', { issuer_id: novo.id, codigos: servPendentes.value.map(p => p.codigo) })
+    }
     avisar('Emissor salvo.'); aberto.value = false; carregarEmissores()
   } catch (e) { falha(e) }
 }
@@ -183,6 +189,7 @@ async function producao(autorizar: boolean) {
         <label class="ct-check span-2"><input v-model="form.emissao_api_confirmada" type="checkbox">
           Confirmei que o município, o contribuinte, o regime e a competência permitem emissão via API do Emissor Nacional</label>
         <label class="ct-check"><input v-model="form.ativo" type="checkbox"> Ativo</label>
+        <ServicosPrestados v-model:pendentes="servPendentes" :issuer-id="form.id" />
       </div>
       <div class="ct-actions"><button class="ct-btn ct-btn--primary">Salvar</button><button type="button" class="ct-btn" @click="aberto = false">Cancelar</button></div>
     </form>

@@ -115,3 +115,31 @@ def test_carregar_lista_nacional_para_o_emissor(client, db, cenario):
     assert unico["nbs"] and len(unico["nbs"]) == 9
     # de novo: não duplica
     assert client.post("/api/lista-nacional/servicos/carregar", headers=h, json={"issuer_id": iid}).json()["criados"] == 0
+
+
+def test_atribuir_servicos_prestados_ao_emissor(client, db, cenario):
+    criar_usuario(db, cenario["tenant"].id)
+    h = login(client, tenant_id=cenario["tenant"].id)
+    iid = str(cenario["issuer"].id)
+    r = client.post("/api/lista-nacional/servicos/carregar", headers=h,
+                    json={"issuer_id": iid, "codigos": ["01.07.01", "171901"]}).json()
+    assert r["criados"] == 1  # 171901 já existia no cenário
+    lista = client.get(f"/api/servicos?issuer_id={iid}", headers=h).json()
+    assert sorted(s["codigo_trib_nacional"] for s in lista) == ["010701", "171901"]
+    sid = next(s["id"] for s in lista if s["codigo_trib_nacional"] == "010701")
+    assert client.post(f"/api/servicos/{sid}/ativo", headers=h, json={"ativo": False}).json()["ativo"] is False
+    r = client.post("/api/lista-nacional/servicos/carregar", headers=h, json={"issuer_id": iid, "codigos": ["010701"]}).json()
+    assert r["criados"] == 0 and r["reativados"] == 1
+    r = client.post("/api/lista-nacional/servicos/carregar", headers=h, json={"issuer_id": iid, "codigos": ["019999"]})
+    assert r.status_code == 422 and "019999" in r.text
+
+
+def test_emissao_so_com_servico_ativo(client, db, cenario):
+    criar_usuario(db, cenario["tenant"].id)
+    h = login(client, tenant_id=cenario["tenant"].id)
+    sid = cenario["service"].id
+    client.post(f"/api/servicos/{sid}/ativo", headers=h, json={"ativo": False})
+    corpo = {"issuer_id": str(cenario["issuer"].id), "customer_id": str(cenario["customer"].id),
+             "service_profile_id": str(sid), "valor": "100.00", "competencia": "2026-11-01"}
+    r = client.post("/api/emissoes/simular", headers=h, json=corpo)
+    assert r.status_code == 422 and "serviços prestados" in r.text

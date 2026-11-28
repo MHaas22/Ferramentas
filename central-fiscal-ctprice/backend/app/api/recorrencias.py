@@ -51,6 +51,8 @@ def _validar_refs(db: Session, ctx: Ctx, body: RuleIn):
     s = owned(db, ServiceProfile, body.service_profile_id, ctx.tenant_id)
     if c.issuer_id != body.issuer_id or s.issuer_id != body.issuer_id:
         raise HTTPException(422, "Tomador e serviço devem pertencer ao mesmo emissor")
+    if not s.ativo:
+        raise HTTPException(422, "Serviço não está entre os serviços prestados por este emissor (inativo)")
     if body.data_fim and body.data_fim < body.data_inicio:
         raise HTTPException(422, "Data fim anterior ao início")
 
