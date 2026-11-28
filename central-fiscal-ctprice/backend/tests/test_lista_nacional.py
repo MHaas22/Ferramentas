@@ -68,3 +68,32 @@ def test_consulta_cep_traz_ibge():
     import pytest
     with pytest.raises(cp.CnpjNaoEncontrado):
         cp.consultar_cep("99999999", http_get=lambda url, t: Resp(200, {"erro": "true"}))
+
+
+def test_correlacao_nbs_e_local_incidencia():
+    unica = ls.nbs_correlatas("170601")  # 17.06 propaganda e publicidade
+    assert unica and all(len(n["codigo"]) == 9 for n in unica)
+    assert len(ls.nbs_correlatas("010101")) == 11  # 01.01 tem 11 NBS no Anexo VIII v1.02.00
+    assert ls.nbs_correlatas("990101") == []
+    assert ls.local_incidencia_excecao("070201").startswith("local da execução da obra")
+    assert ls.local_incidencia_excecao("120101") and ls.local_incidencia_excecao("121301") is None
+    assert ls.local_incidencia_excecao("171901") is None  # contabilidade: estabelecimento do prestador
+
+
+def test_api_sugestao_ao_escolher_ctribnac(client, db, cenario):
+    criar_usuario(db, cenario["tenant"].id)
+    h = login(client, tenant_id=cenario["tenant"].id)
+    iid = str(cenario["issuer"].id)
+    unico = next(x["codigo"] for x in ls.buscar_servicos(limite=400) if len(ls.nbs_correlatas(x["codigo"])) == 1)
+    r = client.get(f"/api/lista-nacional/servicos/{unico}/sugestao?issuer_id={iid}", headers=h).json()
+    assert r["nbs"] == r["nbs_opcoes"][0]["codigo"]
+    assert r["municipio_incidencia_ibge"] == cenario["issuer"].municipio_ibge
+    r = client.get(f"/api/lista-nacional/servicos/010101/sugestao?issuer_id={iid}", headers=h).json()
+    assert r["nbs"] is None and len(r["nbs_opcoes"]) == 11  # várias: o usuário escolhe
+    # código municipal: reaproveita o já usado pela empresa para o mesmo cTribNac
+    base = {"issuer_id": iid, "nome": "Sistemas", "descricao": "Desenvolvimento", "codigo_trib_nacional": "010101",
+            "codigo_trib_municipal": "001"}
+    assert client.post("/api/servicos", headers=h, json=base).status_code == 200
+    r = client.get(f"/api/lista-nacional/servicos/010101/sugestao?issuer_id={iid}", headers=h).json()
+    assert r["codigo_trib_municipal"] == "001" and r["codigo_trib_municipal_origem"] == "Sistemas"
+    assert client.get("/api/lista-nacional/servicos/019999/sugestao", headers=h).status_code == 404
