@@ -143,3 +143,25 @@ def test_emissao_so_com_servico_ativo(client, db, cenario):
              "service_profile_id": str(sid), "valor": "100.00", "competencia": "2026-11-01"}
     r = client.post("/api/emissoes/simular", headers=h, json=corpo)
     assert r.status_code == 422 and "serviços prestados" in r.text
+
+
+def test_retirar_em_lote_os_servicos_carregados_de_uma_vez(client, db, cenario):
+    criar_usuario(db, cenario["tenant"].id)
+    h = login(client, tenant_id=cenario["tenant"].id)
+    iid = str(cenario["issuer"].id)
+    client.post("/api/lista-nacional/servicos/carregar", headers=h, json={"issuer_id": iid})
+    lista = client.get(f"/api/servicos?issuer_id={iid}", headers=h).json()
+    manter = {"171901", "010701"}
+    retirar = [s["id"] for s in lista if s["codigo_trib_nacional"] not in manter]
+    r = client.post("/api/servicos/ativo-lote", headers=h, json={"ids": retirar, "ativo": False})
+    assert r.status_code == 200 and r.json()["alterados"] == len(retirar) == 336
+    lista = client.get(f"/api/servicos?issuer_id={iid}", headers=h).json()
+    assert {s["codigo_trib_nacional"] for s in lista if s["ativo"]} == manter
+    assert len(lista) == 338  # nada é apagado
+    # devolver um
+    r = client.post("/api/servicos/ativo-lote", headers=h, json={"ids": retirar[:1], "ativo": True}).json()
+    assert r["alterados"] == 1
+    # id de outro tenant/inexistente
+    import uuid as _uuid
+    r = client.post("/api/servicos/ativo-lote", headers=h, json={"ids": [str(_uuid.uuid4())], "ativo": False})
+    assert r.status_code == 404

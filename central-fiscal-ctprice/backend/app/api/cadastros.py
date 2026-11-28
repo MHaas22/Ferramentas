@@ -334,6 +334,28 @@ def ativar_servico(sid: uuid.UUID, body: AtivoIn, ctx: Ctx = Depends(tenant_ctx(
     return to_dict(s)
 
 
+class AtivoLoteIn(BaseModel):
+    ids: list[uuid.UUID] = Field(min_length=1, max_length=1000)
+    ativo: bool
+
+
+@router.post("/servicos/ativo-lote")
+def ativar_servicos_lote(body: AtivoLoteIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
+    """Retira (ou devolve) vários serviços de uma vez, sem apagar nada."""
+    ids = set(body.ids)
+    servicos = list(db.scalars(select(ServiceProfile).where(ServiceProfile.id.in_(ids),
+                                                            ServiceProfile.tenant_id == ctx.tenant_id)))
+    if len(servicos) != len(ids):
+        raise HTTPException(404, "Um ou mais serviços não foram encontrados")
+    alterados = [s for s in servicos if s.ativo != body.ativo]
+    for s in alterados:
+        s.ativo = body.ativo
+    audit.registrar(db, "servico.ativado_lote" if body.ativo else "servico.desativado_lote", tenant_id=ctx.tenant_id,
+                    user_id=ctx.user.id, entidade="service", detalhes={"quantidade": len(alterados)})
+    db.commit()
+    return {"alterados": len(alterados), "total": len(servicos)}
+
+
 @router.post("/servicos/{sid}/revisar")
 def revisar_servico(sid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
     s = owned(db, ServiceProfile, sid, ctx.tenant_id)
