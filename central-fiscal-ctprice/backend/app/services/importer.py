@@ -225,8 +225,11 @@ def validar(db: Session, tenant_id, headers: list[str], rows: list[list], mapeam
             erros.append(f"codigo_tributacao_nacional: {ctn} não consta na Lista de Serviços Nacional")
         if not ctn:
             avisos.append("codigo_tributacao_nacional vazio — a emissão ficará bloqueada até o preenchimento")
+        ctm = (r.get("codigo_tributacao_municipal") or "").strip()
+        if ctm and not (ctm.isdigit() and len(ctm) == 3):
+            erros.append(f"codigo_tributacao_municipal: '{ctm}' deve ter exatamente 3 dígitos")
         out.update(codigo_trib_nacional=ctn or None,
-                   codigo_trib_municipal=(r.get("codigo_tributacao_municipal") or "").strip() or None,
+                   codigo_trib_municipal=ctm or None,
                    nbs=re.sub(r"\D", "", r.get("nbs") or "") or None)
         v = campo("valor_mensal", parse_valor)
         out["valor"] = str(v) if v is not None else None

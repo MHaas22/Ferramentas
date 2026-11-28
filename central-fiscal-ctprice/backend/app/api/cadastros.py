@@ -266,7 +266,7 @@ class ServiceIn(BaseModel):
     nome: str = Field(min_length=2, max_length=120)
     descricao: str = Field(min_length=2, max_length=2000)
     codigo_trib_nacional: str | None = Field(None, pattern=r"^\d{6}$")
-    codigo_trib_municipal: str | None = Field(None, pattern=r"^\d{1,3}$")
+    codigo_trib_municipal: str | None = Field(None, pattern=r"^\d{3}$", description="cTribMun: exatamente 3 dígitos (XSD)")
     nbs: str | None = Field(None, pattern=r"^\d{9}$")
     municipio_incidencia_ibge: str | None = Field(None, pattern=r"^\d{7}$")
     trib_issqn: str = Field("1", pattern=r"^[1-4]$")
@@ -295,9 +295,20 @@ def listar_servicos(issuer_id: uuid.UUID | None = None, ctx: Ctx = Depends(tenan
     return [to_dict(s) for s in db.scalars(st.order_by(ServiceProfile.nome))]
 
 
+def _amarracao(db: Session, body: "ServiceIn", em: Issuer) -> None:
+    """cTribNac é a base: NBS e código municipal precisam bater com ele (recusa em vez de corrigir)."""
+    from ..fiscal import amarracao
+    mun = body.municipio_incidencia_ibge or em.municipio_ibge
+    erros = amarracao.verificar(body.codigo_trib_nacional, body.codigo_trib_municipal, body.nbs,
+                                amarracao.codigos_municipais(db, mun, body.codigo_trib_nacional))
+    if erros:
+        raise HTTPException(422, "; ".join(erros))
+
+
 @router.post("/servicos")
 def criar_servico(body: ServiceIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
-    owned(db, Issuer, body.issuer_id, ctx.tenant_id)
+    em = owned(db, Issuer, body.issuer_id, ctx.tenant_id)
+    _amarracao(db, body, em)
     s = ServiceProfile(tenant_id=ctx.tenant_id, **body.model_dump())
     db.add(s)
     _commit(db)
@@ -311,6 +322,7 @@ def editar_servico(sid: uuid.UUID, body: ServiceIn, ctx: Ctx = Depends(tenant_ct
     s = owned(db, ServiceProfile, sid, ctx.tenant_id)
     if body.issuer_id != s.issuer_id:
         raise HTTPException(400, "Não é possível mover o serviço para outro emissor")
+    _amarracao(db, body, owned(db, Issuer, s.issuer_id, ctx.tenant_id))
     apply(s, body.model_dump(), tuple(ServiceIn.model_fields))
     s.versao += 1
     s.revisado_por = s.revisado_em = None  # alteração exige nova revisão fiscal

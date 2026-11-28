@@ -33,6 +33,10 @@ Legenda: ✅ pronto e testado · 🟡 pronto, falta prova contra a SEFIN real ·
 | Numeração da DPS (série + nDPS) | ✅ | Sequência por emissor, ambiente e série com trava no banco (sem duplicidade nem salto em concorrência). O número só é reservado depois que o cadastro passa na validação. |
 | Id da DPS (45 posições) | ✅ | `DPS` + município (7) + tipo de inscrição (1) + CNPJ (14) + série (5) + número (15). |
 | ME/EPP do Simples: `pTotTribSN` e `regApTribSN` | ✅ | Evita a rejeição E0712. |
+| Ordem do grupo `cServ` | ✅ | Produção (20260209): cTribNac, cTribMun, xDescServ, cNBS. Produção restrita (NT 009): cTribNac, cTribMun, cNBS, xDescServ. Corrige "cNBS not expected, expected xDescServ"; teste nos dois leiautes. |
+| Código municipal (cTribMun) com 3 dígitos | ✅ | Recusado no cadastro, na importação e na emissão quando não tem exatamente 3 dígitos. **Nunca é completado com zero**: "17" pode ser "017" ou outro código, quem decide é o contador. |
+| Amarração cTribNac → NBS → cTribMun | ✅ | O cTribNac é a base. A NBS tem de estar no Anexo VIII para aquele cTribNac. O cTribMun tem de estar na lista oficial do município para aquele cTribNac, quando ela já foi consultada. Barrado no cadastro (422) e na emissão (antes de numerar a DPS). |
+| Lista oficial de códigos municipais | 🟡 | Botão "Consultar códigos municipais no ADN" no cadastro de serviço. Usa a API oficial de Parâmetros Municipais com o certificado do emissor. Premissa: a API não lista códigos, só responde 200 (com a alíquota) ou 404 para cada código; por isso consultamos 000 e depois 001, 002… e paramos após 10 respostas 404 seguidas. A API não devolve o nome do desdobro. Falta a primeira consulta real em Campo Grande. |
 
 ## 3. Transmissão e retorno
 

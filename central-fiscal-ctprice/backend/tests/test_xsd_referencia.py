@@ -244,3 +244,26 @@ def test_padrao_ancorado_do_pacote_de_producao_e_normalizado_na_carga(db, cenari
     assert sch.validate(el)
     assert ajustes == ["tiposSimples_v1.01.xsd: TSSerieDPS pattern '^0{0,4}\\\\d{1,5}$' -> '0{0,4}\\\\d{1,5}'"]
     assert carregar_schema(REF / "nfse/DPS_v1.01.xsd")[1] == []
+
+
+@pytest.mark.parametrize("lt,ordem", [("v101", ["cTribNac", "cTribMun", "xDescServ", "cNBS"]),
+                                      ("nt009", ["cTribNac", "cTribMun", "cNBS", "xDescServ"])])
+def test_cserv_com_nbs_e_codigo_municipal_na_ordem_de_cada_leiaute(db, cenario, lt, ordem):
+    """Primeira emissão em produção (28/11/2026) foi barrada: cNBS saía antes de xDescServ no leiaute de produção."""
+    sv = cenario["service"]
+    sv.nbs, sv.codigo_trib_municipal = "113022100", "001"
+    db.commit()
+    el = _dps_direto(cenario, lt)
+    ns = "{http://www.sped.fazenda.gov.br/nfse}"
+    cs = el.find(f"{ns}infDPS/{ns}serv/{ns}cServ")
+    assert [c.tag.replace(ns, "") for c in cs] == ordem
+    assert_valido(el, "nfse-producao/DPS_v1.01.xsd" if lt == "v101" else "nfse/DPS_v1.01.xsd")
+
+
+def test_ctribmun_com_menos_de_3_digitos_bloqueia_sem_completar_com_zero(db, cenario):
+    from app.services.dps import DpsInvalida
+    sv = cenario["service"]
+    sv.codigo_trib_municipal = "17"
+    db.commit()
+    with pytest.raises(DpsInvalida, match="cTribMun.*'17'.*3 dígitos"):
+        _dps_direto(cenario, "v101")

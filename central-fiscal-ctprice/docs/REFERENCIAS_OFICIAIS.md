@@ -35,6 +35,20 @@ continua sem acesso direto aos portais). Resultado:
 Os hashes das cópias de referência estão em `xsd/referencia/SHA256SUMS`; elas **não** substituem o pacote oficial baixado
 pelo operador para `XSD_DIR` (sem ele a transmissão continua bloqueada).
 
+
+### Atualização (noite) — códigos municipais
+
+- **API de Parâmetros Municipais do ADN** (oficial, exige mTLS com o certificado do contribuinte):
+  `GET {ADN}/parametrizacao/{cMun}/{NN.NN.NN.CCC}/{AAAA-MM-DD}/aliquota`. Responde 200 com
+  `{"aliquotas": {"NN.NN.NN.CCC": [{"Aliq": 5.00, ...}]}}` quando o município administra o código (Aliq em
+  percentual) e 404 quando não administra. `CCC = 000` significa sem desdobro municipal.
+  Forma da chamada e da resposta conferidas em implementação de terceiros (github.com/edusouza/nfse-emissor-go,
+  PR #32, docs/convenio-municipal.md); **falta confirmar com a primeira consulta real** em Campo Grande.
+- Rejeições relacionadas: E0314 (cTribMun não existe para o município) e E0312 (código nacional não administrado
+  sem desdobro).
+- Lista de terceiros (buscadorncm.com.br/iss/ms/campo-grande) diz que Campo Grande tem 2050 códigos; não foi usada
+  como fonte porque não é oficial e recusou o acesso automatizado.
+
 ---
 
 ## Situação da verificação (24/11/2026)

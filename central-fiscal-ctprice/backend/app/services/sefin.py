@@ -15,6 +15,7 @@ import os
 import random
 import tempfile
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 
 from lxml import etree
@@ -56,6 +57,14 @@ class Consulta:
     detalhe: str | None = None
 
 
+@dataclass
+class AliquotaMunicipal:
+    existe: bool              # False = o município não administra esse código na competência (HTTP 404)
+    aliquota: Decimal | None = None
+    http_status: int | None = None
+    mensagem: str | None = None
+
+
 class FalhaTransitoria(Exception):
     """Falha ANTES de o servidor receber a requisição (pode reenviar com segurança)."""
 
@@ -66,6 +75,9 @@ class SefinCliente:
     def obter_nfse(self, chave: str) -> bytes | None: ...
     def registrar_evento(self, chave: str, xml_evento_assinado: bytes) -> Resultado: ...
     def baixar_danfse(self, chave: str) -> bytes | None: ...
+    def consultar_aliquota(self, municipio_ibge: str, codigo_servico: str, competencia: str) -> "AliquotaMunicipal":
+        """ADN Parâmetros Municipais. codigo_servico = cTribNac + cTribMun com pontos (NN.NN.NN.CCC)."""
+        ...
 
 
 # ======================================================================= SIMULADOR
@@ -74,6 +86,16 @@ class SimuladorSefin(SefinCliente):
     - atributo `falha` ('timeout_apos_autorizar' | 'rejeitar' | 'indisponivel' | 'timeout_sem_receber'), ou
     - marcador no texto da descrição: [SIMULAR:REJEITAR], [SIMULAR:TIMEOUT_APOS_AUTORIZAR], [SIMULAR:INDISPONIVEL].
     """
+    # Códigos municipais do simulador: {(cMun, cTribNac): {cTribMun: alíquota}}. Padrão: só "000" a 5%.
+    codigos_municipais: dict = {}
+
+    def consultar_aliquota(self, municipio_ibge: str, codigo_servico: str, competencia: str) -> AliquotaMunicipal:
+        ctn, ctm = codigo_servico.replace(".", "")[:6], codigo_servico.replace(".", "")[6:]
+        tabela = self.codigos_municipais.get((municipio_ibge, ctn), {"000": "5.00"})
+        if ctm not in tabela:
+            return AliquotaMunicipal(False, http_status=404)
+        return AliquotaMunicipal(True, Decimal(tabela[ctm]), 200)
+
 
     def __init__(self, db: Session, falha: str | None = None):
         self.db = db
@@ -244,6 +266,20 @@ class SefinHttp(SefinCliente):
             return Resultado("autorizado", chave_acesso=chave, xml_nfse=xml, bruto=_sem_xml(body))
         return Resultado("rejeitado", http_status=r.status_code, bruto=_sem_xml(body),
                          mensagens=body.get("erros") or [body])
+
+    def consultar_aliquota(self, municipio_ibge: str, codigo_servico: str, competencia: str) -> AliquotaMunicipal:
+        r = self._req("GET", f"{self.adn}/parametrizacao/{municipio_ibge}/{codigo_servico}/{competencia}/aliquota")
+        try:
+            body = r.json()
+        except ValueError:
+            body = {}
+        if r.status_code == 404:
+            return AliquotaMunicipal(False, http_status=404, mensagem=(body or {}).get("mensagem"))
+        if r.status_code != 200:
+            raise RuntimeError(f"ADN parâmetros municipais: HTTP {r.status_code} {str(body)[:200]}")
+        lista = ((body or {}).get("aliquotas") or {}).get(codigo_servico) or []
+        aliq = next((x.get("Aliq") for x in lista if x.get("Aliq") is not None), None)
+        return AliquotaMunicipal(True, Decimal(str(aliq)) if aliq is not None else None, 200)
 
     def baixar_danfse(self, chave: str) -> bytes | None:
         try:
