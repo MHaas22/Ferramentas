@@ -82,6 +82,10 @@ class Settings(BaseSettings):
     # Upload
     max_upload_mb: int = 5
 
+    # Consulta pública do cartão CNPJ (BrasilAPI, com CNPJá de reserva) para pré-preencher cadastros
+    cnpj_consulta_habilitada: bool = True
+    cnpj_consulta_timeout_s: int = 10
+
     # Usuário administrador inicial (somente na primeira execução de `python -m app.cli bootstrap`)
     bootstrap_admin_email: str = ""
     bootstrap_admin_password: str = ""

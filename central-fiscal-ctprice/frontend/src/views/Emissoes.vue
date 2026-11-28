@@ -165,7 +165,9 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
         <div class="ct-field"><label>Emissor</label><select v-model="av.issuer_id" class="ct-select">
           <option v-for="e in emissores" :key="e.id" :value="e.id">{{ e.razao_social }} ({{ AMBIENTE[e.ambiente] }})</option></select></div>
         <div class="ct-field"><label>Serviço</label><select v-model="av.service_profile_id" class="ct-select"><option value="">Selecione…</option>
-          <option v-for="s in servicos" :key="s.id" :value="s.id">{{ s.nome }}</option></select></div>
+          <option v-for="s in servicos.filter(x => x.ativo || x.id === av.service_profile_id)" :key="s.id" :value="s.id">{{ s.nome }}{{ s.codigo_trib_nacional && !/^\d\d\.\d\d\.\d\d /.test(s.nome) ? ` (${s.codigo_trib_nacional})` : '' }}</option></select>
+          <span v-if="!servicos.some(x => x.ativo)" class="ajuda" style="color:var(--ct-warn)">Este emissor ainda não tem serviços prestados. <router-link to="/cadastros/emissores">Atribua em Cadastros › Emissores</router-link> (editar o emissor › Serviços prestados).</span>
+          <span v-else class="ajuda">Só aparecem os serviços atribuídos a este emissor.</span></div>
         <div v-if="modo === 'avulsa'" class="ct-field"><label>Tomador</label><select v-model="av.customer_id" class="ct-select"><option value="">Selecione…</option>
           <option v-for="c in tomadores" :key="c.id" :value="c.id">{{ c.razao_social }}</option></select></div>
         <div class="ct-field"><label>{{ modo === 'lote' ? 'Valor padrão (R$)' : 'Valor (R$)' }}</label><input v-model="av.valor" class="ct-input num" inputmode="decimal" placeholder="0,00"></div>

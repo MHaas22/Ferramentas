@@ -5,9 +5,12 @@ import CtCard from '../../components/CtCard.vue'
 import Modal from '../../components/Modal.vue'
 import Aviso from '../../components/Aviso.vue'
 import Icon from '../../components/Icon.vue'
+import ServicosPrestados from '../../components/ServicosPrestados.vue'
 import { useEmissores } from '../../comum'
 import { AMBIENTE, dataBR, documentoBR } from '../../format'
 import { avisar, falha, pode } from '../../store'
+import { aplicarCartaoCnpj, somenteCnpj } from '../../cnpj'
+import { avisarInvalido } from '../../validacao'
 
 const { emissores, carregarEmissores } = useEmissores()
 const vazio = () => ({ id: '', cnpj: '', razao_social: '', nome_fantasia: '', inscricao_municipal: '', municipio_ibge: '', municipio_nome: '', uf: 'MS', inscricao_estadual: '', crt: '', cnae: '',
@@ -21,7 +24,30 @@ const prod = reactive({ emissor: null as any, confirmacao: '' })
 
 function editar(e?: any) {
   Object.assign(form, vazio(), e ? Object.fromEntries(Object.entries(e).map(([k, v]) => [k, v ?? ''])) : {})
+  cartao.dados = null; cartao.erro = ''; cartao.ultimo = ''; servPendentes.value = []
   aberto.value = true
+}
+
+// Cartão CNPJ: ao completar os 14 caracteres (novo emissor) ou pelo botão, busca na base pública
+// e preenche o formulário. Tudo continua editável; regime e enquadramento seguem com o fiscal.
+const servPendentes = ref<{ codigo: string; descricao: string }[]>([])
+const cartao = reactive({ carregando: false, dados: null as any, erro: '', ultimo: '' })
+async function consultarCnpj(forcar = false) {
+  const cnpj = somenteCnpj(form.cnpj)
+  if (cnpj.length !== 14 || cartao.carregando || (!forcar && cnpj === cartao.ultimo)) return
+  cartao.carregando = true; cartao.erro = ''; cartao.ultimo = cnpj
+  try {
+    const d = await api.get(`/api/consulta-cnpj/${cnpj}`)
+    form.cnpj = cnpj
+    const n = aplicarCartaoCnpj(form, d).length
+    cartao.dados = d
+    avisar(n ? `Dados do cartão CNPJ preenchidos (${n} campos). Confira antes de salvar.` : 'Cartão CNPJ consultado: nada a alterar.')
+  } catch (e: any) {
+    cartao.dados = null; cartao.erro = e?.message || 'Não foi possível consultar o CNPJ.'
+  } finally { cartao.carregando = false }
+}
+function aoDigitarCnpj() {
+  if (!form.id && somenteCnpj(form.cnpj).length === 14) consultarCnpj()
 }
 async function salvar() {
   const body: any = { ...form }
@@ -31,7 +57,11 @@ async function salvar() {
   delete body.id; delete body.certificado
   try {
     if (form.id) await api.put(`/api/emissores/${form.id}`, body)
-    else await api.post('/api/emissores', body)
+    else {
+      const novo = await api.post('/api/emissores', body)
+      if (servPendentes.value.length)
+        await api.post('/api/lista-nacional/servicos/carregar', { issuer_id: novo.id, codigos: servPendentes.value.map(p => p.codigo) })
+    }
     avisar('Emissor salvo.'); aberto.value = false; carregarEmissores()
   } catch (e) { falha(e) }
 }
@@ -111,20 +141,32 @@ async function producao(autorizar: boolean) {
   </section>
 
   <Modal v-if="aberto" :titulo="form.id ? 'Editar emissor' : 'Novo emissor'" largo @fechar="aberto = false">
-    <form @submit.prevent="salvar">
+    <form @submit.prevent="salvar" @invalid.capture="avisarInvalido">
       <div class="ct-fields">
-        <div class="ct-field"><label>CNPJ</label><input v-model="form.cnpj" class="ct-input" required placeholder="00.000.000/0000-00"></div>
+        <div class="ct-field span-2"><label>CNPJ</label>
+          <div class="flex gap-2"><input v-model="form.cnpj" class="ct-input" required placeholder="00.000.000/0000-00" @input="aoDigitarCnpj" @keydown.enter.prevent="consultarCnpj(true)">
+            <button type="button" class="ct-btn sm" :disabled="cartao.carregando || somenteCnpj(form.cnpj).length !== 14" title="Preencher com os dados do cartão CNPJ (Receita Federal)" @click="consultarCnpj(true)">{{ cartao.carregando ? 'Buscando…' : 'Buscar' }}</button></div>
+          <span v-if="cartao.erro" class="ajuda" style="color:var(--ct-bad)">{{ cartao.erro }}</span>
+          <span v-else class="ajuda">Ao digitar o CNPJ, os dados do cartão CNPJ são preenchidos.</span></div>
         <div class="ct-field span-2"><label>Razão social</label><input v-model="form.razao_social" class="ct-input" required></div>
         <div class="ct-field"><label>Nome fantasia</label><input v-model="form.nome_fantasia" class="ct-input"></div>
+        <div v-if="cartao.dados" style="grid-column:1/-1">
+          <Aviso :tipo="cartao.dados.situacao_cadastral && cartao.dados.situacao_cadastral !== 'ATIVA' ? 'warn' : 'info'">
+            Situação cadastral: <b>{{ cartao.dados.situacao_cadastral || '—' }}</b><template v-if="cartao.dados.data_situacao_cadastral"> desde {{ dataBR(cartao.dados.data_situacao_cadastral) }}</template>
+            · {{ cartao.dados.matriz_filial || '' }} {{ cartao.dados.natureza_juridica || '' }}<template v-if="cartao.dados.porte"> · porte {{ cartao.dados.porte }}</template>
+            <template v-if="cartao.dados.cnae"> · CNAE {{ cartao.dados.cnae }} {{ cartao.dados.cnae_descricao || '' }}</template>
+            <template v-if="cartao.dados.optante_simples !== null"> · Simples: {{ cartao.dados.optante_mei ? 'MEI' : cartao.dados.optante_simples ? 'optante' : 'não optante' }}</template>.
+            Fonte: {{ cartao.dados.fonte }}. Inscrição municipal, IE e regime tributário não constam do cartão: confira com o contador.
+          </Aviso></div>
         <div class="ct-field"><label>Inscrição municipal</label><input v-model="form.inscricao_municipal" class="ct-input"></div>
-        <div class="ct-field"><label>Município (código IBGE)</label><input v-model="form.municipio_ibge" class="ct-input" required pattern="\d{7}" placeholder="5002704"></div>
+        <div class="ct-field"><label>Município (código IBGE)</label><input v-model="form.municipio_ibge" class="ct-input" required pattern="\d{7}" title="7 dígitos" placeholder="5002704"></div>
         <div class="ct-field"><label>Nome do município</label><input v-model="form.municipio_nome" class="ct-input" placeholder="CAMPO GRANDE"></div>
         <div class="ct-field"><label>UF</label><input v-model="form.uf" class="ct-input" required maxlength="2"></div>
         <div class="ct-field"><label>Inscrição estadual (NF-e/NFC-e)</label><input v-model="form.inscricao_estadual" class="ct-input"></div>
         <div class="ct-field"><label>CRT (NF-e)</label><select v-model="form.crt" class="ct-select"><option value="">—</option>
           <option value="1">1 — Simples Nacional</option><option value="2">2 — SN excesso de sublimite</option><option value="3">3 — Regime normal</option><option value="4">4 — MEI</option></select></div>
-        <div class="ct-field"><label>CNAE</label><input v-model="form.cnae" class="ct-input" pattern="\d{7}"></div>
-        <div class="ct-field"><label>CEP</label><input v-model="form.cep" class="ct-input" pattern="\d{8}" placeholder="somente números"></div>
+        <div class="ct-field"><label>CNAE</label><input v-model="form.cnae" class="ct-input" pattern="\d{7}" title="7 dígitos, sem pontuação"></div>
+        <div class="ct-field"><label>CEP</label><input v-model="form.cep" class="ct-input" pattern="\d{8}" title="8 números, sem traço" placeholder="somente números"></div>
         <div class="ct-field"><label>Logradouro</label><input v-model="form.logradouro" class="ct-input"></div>
         <div class="ct-field"><label>Número</label><input v-model="form.numero" class="ct-input"></div>
         <div class="ct-field"><label>Bairro</label><input v-model="form.bairro" class="ct-input"></div>
@@ -152,6 +194,7 @@ async function producao(autorizar: boolean) {
         <label class="ct-check span-2"><input v-model="form.emissao_api_confirmada" type="checkbox">
           Confirmei que o município, o contribuinte, o regime e a competência permitem emissão via API do Emissor Nacional</label>
         <label class="ct-check"><input v-model="form.ativo" type="checkbox"> Ativo</label>
+        <ServicosPrestados v-model:pendentes="servPendentes" :issuer-id="form.id" />
       </div>
       <div class="ct-actions"><button class="ct-btn ct-btn--primary">Salvar</button><button type="button" class="ct-btn" @click="aberto = false">Cancelar</button></div>
     </form>

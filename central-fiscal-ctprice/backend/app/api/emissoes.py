@@ -149,6 +149,8 @@ def _snapshot_avulsa(db: Session, ctx: Ctx, b: AvulsaIn):
     serv = owned(db, ServiceProfile, b.service_profile_id, ctx.tenant_id)
     if cust.issuer_id != issuer.id or serv.issuer_id != issuer.id:
         raise HTTPException(422, "Tomador e serviço devem pertencer ao emissor")
+    if not serv.ativo:
+        raise HTTPException(422, "Serviço não está entre os serviços prestados por este emissor (inativo)")
     hoje = utcnow().astimezone(tz()).date()
     comp = b.competencia.replace(day=1)
     if comp > hoje.replace(day=1):

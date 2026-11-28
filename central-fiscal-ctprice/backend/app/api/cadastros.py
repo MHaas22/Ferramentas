@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
+from ..fiscal import lista_servicos
 from ..db import get_db
 from ..deps import Ctx, tenant_ctx
 from ..models import Certificate, Customer, Holiday, Issuer, RecurrenceRule, ServiceProfile, utcnow
@@ -175,7 +176,7 @@ async def enviar_certificado(iid: uuid.UUID, arquivo: UploadFile = File(...), se
 # ================================================================== tomadores
 class CustomerIn(BaseModel):
     issuer_id: uuid.UUID
-    external_id: str = Field(min_length=1, max_length=60)
+    external_id: str | None = Field(None, max_length=60)  # vazio: CPF/CNPJ (ou EX-NIF)
     documento: str | None = None
     nif: str | None = None
     cod_pais: str | None = Field(None, pattern=r"^[A-Z]{2}$")
@@ -212,6 +213,9 @@ def _norm_customer(body: CustomerIn) -> dict:
         d["tipo_documento"], d["documento"] = t, doc
     if d.get("cep"):
         d["cep"] = limpar_documento(d["cep"])
+    d["external_id"] = (d.get("external_id") or "").strip() or None
+    if not d["external_id"]:
+        d["external_id"] = d["documento"] or f"EX-{limpar_documento(body.nif)}"[:60]
     return d
 
 
@@ -235,7 +239,7 @@ def criar_tomador(body: CustomerIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db
     owned(db, Issuer, body.issuer_id, ctx.tenant_id)
     c = Customer(tenant_id=ctx.tenant_id, **_norm_customer(body))
     db.add(c)
-    _commit(db, "Já existe tomador com este id externo para o emissor")
+    _commit(db, "Já existe tomador com este id externo (ou CPF/CNPJ) para o emissor")
     audit.registrar(db, "tomador.criado", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="customer", entidade_id=c.id)
     db.commit()
     return to_dict(c)
@@ -246,7 +250,10 @@ def editar_tomador(cid: uuid.UUID, body: CustomerIn, ctx: Ctx = Depends(tenant_c
     c = owned(db, Customer, cid, ctx.tenant_id)
     if body.issuer_id != c.issuer_id:
         raise HTTPException(400, "Não é possível mover o tomador para outro emissor")
-    for k, v in _norm_customer(body).items():
+    d = _norm_customer(body)
+    if not (body.external_id or "").strip():
+        d.pop("external_id")  # em branco na edição: mantém o id externo atual
+    for k, v in d.items():
         setattr(c, k, v)
     audit.registrar(db, "tomador.alterado", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="customer", entidade_id=c.id)
     _commit(db)
@@ -271,6 +278,13 @@ class ServiceIn(BaseModel):
     vigencia_inicio: dt.date | None = None
     vigencia_fim: dt.date | None = None
     ativo: bool = True
+
+    @field_validator("codigo_trib_nacional")
+    @classmethod
+    def _ctribnac_oficial(cls, v: str | None) -> str | None:
+        if v and not lista_servicos.servico(v):
+            raise ValueError("código de tributação nacional não consta na Lista de Serviços Nacional (Anexo B)")
+        return v
 
 
 @router.get("/servicos")
@@ -304,6 +318,43 @@ def editar_servico(sid: uuid.UUID, body: ServiceIn, ctx: Ctx = Depends(tenant_ct
                     entidade_id=s.id, detalhes={"versao": s.versao})
     _commit(db)
     return to_dict(s)
+
+
+class AtivoIn(BaseModel):
+    ativo: bool
+
+
+@router.post("/servicos/{sid}/ativo")
+def ativar_servico(sid: uuid.UUID, body: AtivoIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
+    """Liga/desliga o serviço para o emissor sem apagar o histórico (notas já emitidas continuam ligadas a ele)."""
+    s = owned(db, ServiceProfile, sid, ctx.tenant_id)
+    s.ativo = body.ativo
+    audit.registrar(db, "servico.ativado" if body.ativo else "servico.desativado", tenant_id=ctx.tenant_id,
+                    user_id=ctx.user.id, entidade="service", entidade_id=s.id)
+    db.commit()
+    return to_dict(s)
+
+
+class AtivoLoteIn(BaseModel):
+    ids: list[uuid.UUID] = Field(min_length=1, max_length=1000)
+    ativo: bool
+
+
+@router.post("/servicos/ativo-lote")
+def ativar_servicos_lote(body: AtivoLoteIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
+    """Retira (ou devolve) vários serviços de uma vez, sem apagar nada."""
+    ids = set(body.ids)
+    servicos = list(db.scalars(select(ServiceProfile).where(ServiceProfile.id.in_(ids),
+                                                            ServiceProfile.tenant_id == ctx.tenant_id)))
+    if len(servicos) != len(ids):
+        raise HTTPException(404, "Um ou mais serviços não foram encontrados")
+    alterados = [s for s in servicos if s.ativo != body.ativo]
+    for s in alterados:
+        s.ativo = body.ativo
+    audit.registrar(db, "servico.ativado_lote" if body.ativo else "servico.desativado_lote", tenant_id=ctx.tenant_id,
+                    user_id=ctx.user.id, entidade="service", detalhes={"quantidade": len(alterados)})
+    db.commit()
+    return {"alterados": len(alterados), "total": len(servicos)}
 
 
 @router.post("/servicos/{sid}/revisar")
