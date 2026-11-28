@@ -319,6 +319,21 @@ def editar_servico(sid: uuid.UUID, body: ServiceIn, ctx: Ctx = Depends(tenant_ct
     return to_dict(s)
 
 
+class AtivoIn(BaseModel):
+    ativo: bool
+
+
+@router.post("/servicos/{sid}/ativo")
+def ativar_servico(sid: uuid.UUID, body: AtivoIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
+    """Liga/desliga o serviço para o emissor sem apagar o histórico (notas já emitidas continuam ligadas a ele)."""
+    s = owned(db, ServiceProfile, sid, ctx.tenant_id)
+    s.ativo = body.ativo
+    audit.registrar(db, "servico.ativado" if body.ativo else "servico.desativado", tenant_id=ctx.tenant_id,
+                    user_id=ctx.user.id, entidade="service", entidade_id=s.id)
+    db.commit()
+    return to_dict(s)
+
+
 @router.post("/servicos/{sid}/revisar")
 def revisar_servico(sid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
     s = owned(db, ServiceProfile, sid, ctx.tenant_id)

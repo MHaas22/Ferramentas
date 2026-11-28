@@ -59,6 +59,7 @@ def sugestao(codigo: str, issuer_id: uuid.UUID | None = None, ctx: Ctx = Depends
 
 class CargaIn(BaseModel):
     issuer_id: uuid.UUID
+    codigos: list[str] | None = None  # só estes cTribNac (serviços que a empresa presta); vazio = lista inteira
 
 
 def nome_servico(s: dict) -> str:
@@ -74,11 +75,24 @@ def carregar_lista(body: CargaIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: 
     código municipal ficam para o fiscal; todos nascem com revisão fiscal pendente. Não altera os existentes.
     """
     em = owned(db, Issuer, body.issuer_id, ctx.tenant_id)
-    existentes = set(db.scalars(select(ServiceProfile.codigo_trib_nacional).where(
+    perfis = list(db.scalars(select(ServiceProfile).where(
         ServiceProfile.tenant_id == ctx.tenant_id, ServiceProfile.issuer_id == em.id,
         ServiceProfile.codigo_trib_nacional.is_not(None))))
+    existentes = {p.codigo_trib_nacional for p in perfis}
+    alvo = lista_servicos.buscar_servicos(limite=10_000)
+    reativados = 0
+    if body.codigos is not None:
+        pedidos = {c.replace(".", "").strip() for c in body.codigos}
+        invalidos = sorted(c for c in pedidos if not lista_servicos.servico(c))
+        if invalidos:
+            raise HTTPException(422, f"Códigos fora da Lista de Serviços Nacional: {', '.join(invalidos)}")
+        alvo = [s for s in alvo if s["codigo"] in pedidos]
+        for p in perfis:  # serviço removido antes e escolhido de novo: volta a ficar ativo
+            if p.codigo_trib_nacional in pedidos and not p.ativo:
+                p.ativo = True
+                reativados += 1
     criados = 0
-    for s in lista_servicos.buscar_servicos(limite=10_000):
+    for s in alvo:
         if s["codigo"] in existentes:
             continue
         nbs = lista_servicos.nbs_correlatas(s["codigo"])
@@ -88,6 +102,8 @@ def carregar_lista(body: CargaIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: 
                               retencoes={}, deducoes={}, ibs_cbs={}, ativo=True))
         criados += 1
     audit.registrar(db, "servico.lista_nacional_carregada", tenant_id=ctx.tenant_id, user_id=ctx.user.id,
-                    entidade="issuer", entidade_id=em.id, detalhes={"criados": criados})
+                    entidade="issuer", entidade_id=em.id, detalhes={"criados": criados, "reativados": reativados,
+                                                                    "codigos": body.codigos})
     db.commit()
-    return {"criados": criados, "ja_existiam": len(existentes), "total_lista": lista_servicos.fonte()["servicos"]}
+    return {"criados": criados, "reativados": reativados, "ja_existiam": len(existentes),
+            "total_lista": lista_servicos.fonte()["servicos"]}
