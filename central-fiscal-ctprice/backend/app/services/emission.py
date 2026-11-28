@@ -751,6 +751,32 @@ def diagnosticar(snapshot: dict, job: EmissionJob, ambiente: str) -> list[dict]:
     return out
 
 
+def corrigir_formatacao(db: Session, issuer: Issuer, cust: Customer | None) -> list[str]:
+    """Tira máscara de telefone, CEP e CPF/CNPJ do emissor e do tomador (o XSD só aceita dígitos).
+    Correção segura: o valor continua o mesmo, só sai a pontuação."""
+    from ..security import limpar_documento, limpar_telefone
+    feitas: list[str] = []
+
+    def _ajustar(obj, campo, novo, rotulo, onde):
+        velho = getattr(obj, campo)
+        if velho and novo != velho:
+            setattr(obj, campo, novo)
+            feitas.append(f"{rotulo} do {onde} sem pontuação: {velho} → {novo}")
+
+    for obj, onde in ((issuer, "emissor"), (cust, "tomador")):
+        if obj is None:
+            continue
+        _ajustar(obj, "telefone", limpar_telefone(obj.telefone), "Telefone", onde)
+        if onde == "emissor" or getattr(obj, "tipo_documento", None) != "EXTERIOR":
+            _ajustar(obj, "cep", limpar_documento(obj.cep) or None, "CEP", onde)
+    if cust is not None and cust.tipo_documento in ("CPF", "CNPJ") and cust.documento:
+        _ajustar(cust, "documento", limpar_documento(cust.documento), cust.tipo_documento, "tomador")
+    if feitas:
+        audit.registrar(db, "cadastro.formatacao_corrigida", tenant_id=issuer.tenant_id, entidade="issuer",
+                        entidade_id=issuer.id, detalhes={"correcoes": feitas})
+    return feitas
+
+
 def corrigir_cadastro(db: Session, issuer: Issuer, serv: ServiceProfile) -> list[str]:
     """Correções que têm uma única resposta certa a partir de dado oficial; o resto fica para o usuário.
     Nunca completa código com zero nem escolhe entre várias opções."""
@@ -819,7 +845,7 @@ def reprocessar(db: Session, job: EmissionJob) -> dict:
         job.next_attempt_at = utcnow()
         return {"correcoes": [], "pendencias": []}
     issuer, cust, serv, valor, desc, data_em = _dados_atuais(db, job)
-    correcoes = correcao_emissor + corrigir_cadastro(db, issuer, serv)
+    correcoes = correcao_emissor + corrigir_formatacao(db, issuer, cust) + corrigir_cadastro(db, issuer, serv)
     db.flush()
     job.snapshot = montar_snapshot(issuer, cust, serv, valor, job.competencia, data_em, desc)
     job.valor = Decimal(valor)

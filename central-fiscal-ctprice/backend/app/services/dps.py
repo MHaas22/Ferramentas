@@ -19,6 +19,7 @@ Nenhuma alíquota ou classificação é inferida: o que não estiver cadastrado 
 from __future__ import annotations
 
 import datetime as dt
+import re
 from decimal import ROUND_HALF_EVEN, Decimal
 from pathlib import Path
 
@@ -67,6 +68,16 @@ def _opt(parent, tag: str, text):
         _sub(parent, tag, text)
 
 
+def _fone(v) -> str | None:
+    """XSD: fone = [0-9]{6,20}. Cadastro antigo pode ter máscara; fora do tamanho, não vai (campo opcional)."""
+    d = re.sub(r"\D", "", str(v or ""))
+    return d if 6 <= len(d) <= 20 else None
+
+
+def _doc(v) -> str:
+    return re.sub(r"[^0-9A-Za-z]", "", str(v or "")).upper()
+
+
 def _endereco(parent, c: dict):
     if c.get("tipo_documento") == "EXTERIOR":
         if not c.get("logradouro"):
@@ -83,7 +94,7 @@ def _endereco(parent, c: dict):
         end = _sub(parent, "end")
         nac = _sub(end, "endNac")
         _sub(nac, "cMun", c["municipio_ibge"])
-        _sub(nac, "CEP", c["cep"])
+        _sub(nac, "CEP", re.sub(r"\D", "", str(c["cep"])))
     _sub(end, "xLgr", c.get("logradouro"))
     _sub(end, "nro", c.get("numero") or "S/N")
     _opt(end, "xCpl", c.get("complemento"))
@@ -113,7 +124,7 @@ def montar_dps(snapshot: dict, *, ambiente: str, serie: str, numero: int, dh_emi
         raise DpsInvalida(erros)
     s = get_settings()
     em, to, sv = snapshot["issuer"], snapshot["customer"], snapshot["service"]
-    ident = id_dps(em["municipio_ibge"], "CNPJ", em["cnpj"], serie, numero)
+    ident = id_dps(em["municipio_ibge"], "CNPJ", _doc(em["cnpj"]), serie, numero)
 
     root = etree.Element(f"{{{NS}}}DPS", nsmap={None: NS})
     root.set("versao", VERSAO)
@@ -131,10 +142,10 @@ def montar_dps(snapshot: dict, *, ambiente: str, serie: str, numero: int, dh_emi
     _sub(inf, "cLocEmi", em["municipio_ibge"])
 
     prest = _sub(inf, "prest")
-    _sub(prest, "CNPJ", em["cnpj"])
+    _sub(prest, "CNPJ", _doc(em["cnpj"]))
     if em.get("enviar_im_prestador"):  # E0120: IM só quando há informações complementares no CNC NFS-e
         _opt(prest, "IM", em.get("inscricao_municipal"))
-    _opt(prest, "fone", em.get("telefone"))
+    _opt(prest, "fone", _fone(em.get("telefone")))
     _opt(prest, "email", em.get("email"))
     reg = _sub(prest, "regTrib")
     _sub(reg, "opSimpNac", em["op_simples_nacional"])
@@ -146,10 +157,10 @@ def montar_dps(snapshot: dict, *, ambiente: str, serie: str, numero: int, dh_emi
     if to["tipo_documento"] == "EXTERIOR":
         _sub(toma, "NIF", to.get("nif"))
     else:
-        _sub(toma, to["tipo_documento"], to["documento"])
+        _sub(toma, to["tipo_documento"], _doc(to["documento"]))
     _sub(toma, "xNome", to["razao_social"])
     _endereco(toma, to)
-    _opt(toma, "fone", to.get("telefone"))
+    _opt(toma, "fone", _fone(to.get("telefone")))
     _opt(toma, "email", to.get("email"))
 
     # Leiaute NT 009 (produção restrita, XSD 24/11/2026): indDest sai do grupo IBSCBS e passa a ser filho

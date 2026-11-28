@@ -267,3 +267,34 @@ def test_ctribmun_com_menos_de_3_digitos_bloqueia_sem_completar_com_zero(db, cen
     db.commit()
     with pytest.raises(DpsInvalida, match="cTribMun.*'17'.*3 dígitos"):
         _dps_direto(cenario, "v101")
+
+
+def test_dps_com_telefone_e_cep_formatados_valida_no_xsd(db, cenario):
+    """28/11/2026: fone '(67) 3313-7300' recusado pelo pattern [0-9]{6,20} do XSD."""
+    cenario["issuer"].telefone = "(67) 3313-7300"
+    cenario["customer"].telefone = "+55 (67) 99999-0000"
+    db.commit()
+    emission.agendar(db, AGORA)
+    job = emission.processar_um(db, fabrica(), agora=AGORA)
+    assert job.status == "autorizado", job.status_motivo
+    doc = db.get(FiscalDocument, job.document_id)
+    xml = storage.read(doc.xml_dps_path)
+    assert_valido(xml, "nfse/DPS_v1.01.xsd")
+    assert b"<fone>6733137300</fone>" in xml and b"<fone>5567999990000</fone>" in xml
+
+
+def test_reprocessar_tira_pontuacao_do_cadastro(db, cenario):
+    from app.models import Customer, Issuer
+    cenario["issuer"].telefone = "(67) 3313-7300"
+    cenario["customer"].telefone = "(67) 3313-0000"
+    db.commit()
+    emission.agendar(db, AGORA)
+    job = db.query(EmissionJob).one()
+    job.status, job.status_motivo = "bloqueado", "DPS inválida: XSD (antes da assinatura): fone"
+    db.commit()
+    r = emission.reprocessar(db, job)
+    db.commit()
+    assert any("Telefone do emissor" in c for c in r["correcoes"])
+    assert any("Telefone do tomador" in c for c in r["correcoes"])
+    assert db.get(Issuer, cenario["issuer"].id).telefone == "6733137300"
+    assert db.get(Customer, cenario["customer"].id).telefone == "6733130000"

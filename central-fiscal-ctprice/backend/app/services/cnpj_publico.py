@@ -57,12 +57,9 @@ def _cep(v: Any) -> str | None:
 
 
 def _telefone(v: Any) -> str | None:
+    """Só dígitos (DDD + número): é o formato que a DPS aceita (XSD [0-9]{6,20})."""
     d = _digitos(v)
-    if len(d) == 10:
-        return f"({d[:2]}) {d[2:6]}-{d[6:]}"
-    if len(d) == 11:
-        return f"({d[:2]}) {d[2:7]}-{d[7:]}"
-    return None
+    return d if len(d) in (10, 11) else None
 
 
 def _juntar_logradouro(tipo: str | None, nome: str | None) -> str | None:
