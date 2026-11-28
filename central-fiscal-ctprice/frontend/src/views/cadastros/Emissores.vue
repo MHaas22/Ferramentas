@@ -12,7 +12,7 @@ import { avisar, falha, pode } from '../../store'
 const { emissores, carregarEmissores } = useEmissores()
 const vazio = () => ({ id: '', cnpj: '', razao_social: '', nome_fantasia: '', inscricao_municipal: '', municipio_ibge: '', municipio_nome: '', uf: 'MS', inscricao_estadual: '', crt: '', cnae: '',
   cep: '', logradouro: '', numero: '', complemento: '', bairro: '', telefone: '', email: '', op_simples_nacional: '',
-  reg_ap_trib_sn: '', reg_especial_trib: '0', enquadramento: '', serie_dps: '1', ambiente: 'simulado',
+  reg_ap_trib_sn: '', reg_especial_trib: '0', enquadramento: '', serie_dps: '1', ambiente: 'simulado', p_tot_trib_sn: '',
   emissao_api_confirmada: false, ativo: true })
 const form = reactive<any>(vazio())
 const aberto = ref(false)
@@ -25,8 +25,9 @@ function editar(e?: any) {
 }
 async function salvar() {
   const body: any = { ...form }
-  for (const k of ['nome_fantasia', 'inscricao_municipal', 'cep', 'logradouro', 'numero', 'complemento', 'bairro', 'telefone', 'email', 'reg_ap_trib_sn', 'enquadramento', 'municipio_nome', 'inscricao_estadual', 'crt', 'cnae'])
+  for (const k of ['nome_fantasia', 'inscricao_municipal', 'cep', 'logradouro', 'numero', 'complemento', 'bairro', 'telefone', 'email', 'reg_ap_trib_sn', 'enquadramento', 'municipio_nome', 'inscricao_estadual', 'crt', 'cnae', 'p_tot_trib_sn'])
     if (body[k] === '') body[k] = null
+  if (body.p_tot_trib_sn) body.p_tot_trib_sn = String(body.p_tot_trib_sn).replace(',', '.')
   delete body.id; delete body.certificado
   try {
     if (form.id) await api.put(`/api/emissores/${form.id}`, body)
@@ -135,11 +136,15 @@ async function producao(autorizar: boolean) {
             <option value="2">2 — Optante MEI</option><option value="3">3 — Optante ME/EPP</option></select></div>
         <div class="ct-field"><label>Regime de apuração SN (regApTribSN)</label>
           <select v-model="form.reg_ap_trib_sn" class="ct-select"><option value="">Não se aplica</option>
-            <option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
-          <span class="ajuda">Conferir significado dos códigos no leiaute vigente.</span></div>
+            <option value="1">1 — Federais e ISSQN pelo Simples</option><option value="2">2 — Federais pelo Simples, ISSQN por fora</option>
+            <option value="3">3 — Federais e ISSQN por fora do Simples</option></select>
+          <span class="ajuda">Obrigatório para ME/EPP (opSimpNac 3).</span></div>
+        <div v-if="form.op_simples_nacional === '3'" class="ct-field"><label>% aproximado dos tributos do Simples (pTotTribSN)</label>
+          <input v-model="form.p_tot_trib_sn" class="ct-input num" inputmode="decimal" placeholder="ex.: 6,00" required>
+          <span class="ajuda">Obrigatório para ME/EPP: a SEFIN recusa a DPS sem ele. Informe o percentual indicado pelo contador.</span></div>
         <div class="ct-field"><label>Regime especial (regEspTrib)</label><input v-model="form.reg_especial_trib" class="ct-input" maxlength="1"></div>
         <div class="ct-field"><label>Enquadramento (descrição)</label><input v-model="form.enquadramento" class="ct-input"></div>
-        <div class="ct-field"><label>Série da DPS</label><input v-model="form.serie_dps" class="ct-input" required pattern="\d{1,5}"></div>
+        <div class="ct-field"><label>Série da DPS</label><input v-model="form.serie_dps" class="ct-input" required pattern="[0-9]{1,4}|[0-8][0-9]{4}" title="1 a 89999 (90000 a 99999 são reservadas)"></div>
         <div class="ct-field"><label>Ambiente</label>
           <select v-model="form.ambiente" class="ct-select">
             <option value="simulado">Simulado (sem rede)</option><option value="homologacao">Homologação (produção restrita)</option>

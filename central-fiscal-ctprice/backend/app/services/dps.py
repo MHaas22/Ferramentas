@@ -132,6 +132,9 @@ def montar_dps(snapshot: dict, *, ambiente: str, serie: str, numero: int, dh_emi
     _opt(toma, "fone", to.get("telefone"))
     _opt(toma, "email", to.get("email"))
 
+    # Leiaute NT 009 (produção restrita, XSD 24/11/2026): indDest sai do grupo IBSCBS e passa a ser filho
+    # obrigatório de infDPS, logo após toma. 0 = destinatário é o próprio tomador.
+    _sub(inf, "indDest", str((sv.get("ibs_cbs") or {}).get("indDest", "0")))
     serv = _sub(inf, "serv")
     loc = _sub(serv, "locPrest")
     _sub(loc, "cLocPrestacao", sv.get("municipio_incidencia_ibge") or em["municipio_ibge"])
@@ -152,7 +155,10 @@ def montar_dps(snapshot: dict, *, ambiente: str, serie: str, numero: int, dh_emi
         _sub(tm, "pAliq", str(Decimal(sv["aliquota_iss"]).quantize(Decimal("0.01"))))
     _trib_federal(trib, sv.get("retencoes") or {})
     tot = _sub(trib, "totTrib")
-    _sub(tot, "indTotTrib", "0")
+    if em["op_simples_nacional"] == "3":  # ME/EPP: percentual do Simples (indTotTrib é rejeitado, E0712)
+        _sub(tot, "pTotTribSN", str(Decimal(em["p_tot_trib_sn"]).quantize(Decimal("0.01"))))
+    else:
+        _sub(tot, "indTotTrib", "0")
     _ibs_cbs(inf, sv.get("ibs_cbs") or {})
     return root, ident
 
@@ -182,7 +188,6 @@ def _ibs_cbs(inf, d: dict) -> None:
     g = _sub(inf, "IBSCBS")
     _opt(g, "indFinal", d.get("indFinal"))
     _opt(g, "cIndOp", d.get("cIndOp"))
-    _sub(g, "indDest", str(d.get("indDest", "0")))
     trib = _sub(_sub(g, "valores"), "trib")
     _sub(trib, "CST", d["CST"])
     _sub(trib, "cClassTrib", d["cClassTrib"])
@@ -198,6 +203,11 @@ def validar_snapshot(sn: dict) -> list[str]:
         e.append("Município IBGE do emissor inválido (7 dígitos)")
     if em.get("op_simples_nacional") not in ("1", "2", "3"):
         e.append("Opção pelo Simples Nacional não informada no emissor")
+    if em.get("op_simples_nacional") == "3":
+        if not em.get("reg_ap_trib_sn"):
+            e.append("ME/EPP do Simples Nacional: informe o regime de apuração (regApTribSN) no emissor")
+        if em.get("p_tot_trib_sn") in (None, ""):
+            e.append("ME/EPP do Simples Nacional: informe o % aproximado dos tributos do Simples (pTotTribSN) no emissor")
     if not to.get("razao_social"):
         e.append("Tomador sem nome/razão social")
     if to.get("tipo_documento") == "EXTERIOR":

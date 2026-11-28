@@ -1,4 +1,4 @@
-"""Serviço DF-e (NF-e 55, NFC-e 65, CT-e 57, CT-e OS 67, MDF-e 58): rascunho → cálculo → aprovação → fila → autorização.
+"""Serviço DF-e (NF-e 55 / NFC-e 65): rascunho → cálculo → aprovação → fila → autorização.
 
 Mesmas garantias do núcleo NFS-e:
 - Numeração por emissor/modelo/ambiente/série com SELECT … FOR UPDATE; números inutilizados são pulados.
@@ -10,7 +10,6 @@ Mesmas garantias do núcleo NFS-e:
 """
 from __future__ import annotations
 
-import copy
 import datetime as dt
 import logging
 import uuid
@@ -34,12 +33,11 @@ from ..services.dps import SAFE_PARSER, serializar
 from ..services.emission import WORKER_ID, _backoff, material_certificado, tz
 from . import chave as chv
 from . import dsig, motor, nfe_xml, qrcode_nfce
-from .transporte import xml as tx
 from .adapters.base import BloqueioFiscal, adaptador
 from .catalogo import capacidade
 
 log = logging.getLogger("ctprice.dfe")
-FINAIS = ("autorizado", "rejeitado", "denegado", "cancelado", "descartado", "encerrado")
+FINAIS = ("autorizado", "rejeitado", "denegado", "cancelado", "descartado")
 _WS = None
 
 
@@ -68,17 +66,8 @@ def definir_pausa(db: Session, ativa: bool, user_id, motivo: str | None) -> None
 
 
 def xsd_nfe() -> Path:
-    return xsd_modelo("55")
-
-
-def xsd_modelo(modelo: str) -> Path:
     s = get_settings()
-    arq = {"57": s.xsd_arquivo_cte, "67": s.xsd_arquivo_cteos, "58": s.xsd_arquivo_mdfe}.get(modelo, s.xsd_arquivo_nfe)
-    return Path(s.xsd_dir) / arq
-
-
-def transporte(modelo: str) -> bool:
-    return modelo in tx.MODELOS
+    return Path(s.xsd_dir) / s.xsd_arquivo_nfe
 
 
 def habilitacao(db: Session, issuer: Issuer, modelo: str, ambiente: str) -> IssuerEnablement | None:
@@ -135,8 +124,6 @@ def criar_documento(db: Session, tenant_id, user_id, dados: dict) -> DfeDocument
         raise BloqueioFiscal("NF-e exige destinatário")
     hab = habilitacao(db, issuer, modelo, issuer.ambiente)
     serie = hab.serie if hab else "1"
-    if transporte(modelo):
-        return _criar_transporte(db, tenant_id, user_id, issuer, modelo, serie, dados, dest)
     doc = DfeDocument(
         tenant_id=tenant_id, issuer_id=issuer.id, customer_id=dados.get("customer_id"), modelo=modelo,
         ambiente=issuer.ambiente, serie=serie, operacao=dados.get("operacao", "venda"),
@@ -167,31 +154,6 @@ def criar_documento(db: Session, tenant_id, user_id, dados: dict) -> DfeDocument
         db.add(DocumentReference(tenant_id=tenant_id, document_id=doc.id, chave=ch))
     db.flush()
     calcular(db, doc)
-    audit.registrar(db, "dfe.criado", tenant_id=tenant_id, user_id=user_id, entidade="dfe", entidade_id=doc.id,
-                    detalhes={"modelo": modelo})
-    return doc
-
-
-def _criar_transporte(db: Session, tenant_id, user_id, issuer: Issuer, modelo: str, serie: str, dados: dict,
-                      dest: dict | None) -> DfeDocument:
-    """CT-e / CT-e OS / MDF-e: sem itens nem motor de ICMS de mercadoria; o conteúdo vem em `transporte`."""
-    d = dict(dados.get("transporte") or {})
-    erros = tx.validar(modelo, d)
-    if erros:
-        raise BloqueioFiscal("; ".join(erros))
-    if dados.get("info_adicional"):
-        d["obs"] = dados["info_adicional"]
-    valor = d.get("valor_prestacao") if modelo != "58" else (d.get("carga") or {}).get("valor")
-    natureza = {"57": "PRESTACAO DE SERVICO DE TRANSPORTE", "67": "PRESTACAO DE SERVICO DE TRANSPORTE",
-                "58": "MANIFESTO DE DOCUMENTOS FISCAIS"}[modelo]
-    doc = DfeDocument(
-        tenant_id=tenant_id, issuer_id=issuer.id, customer_id=dados.get("customer_id"), modelo=modelo,
-        ambiente=issuer.ambiente, serie=serie, operacao="transporte",
-        natureza_operacao=(d.get("natureza") or natureza)[:60], finalidade="1", tipo_nf="1", ind_final="0",
-        ind_pres="0", destinatario=dest, emitente=_snap_emitente(issuer), info_adicional=dados.get("info_adicional"),
-        dados_transporte=d, valor_total=Decimal(str(valor or "0")), totais={}, criado_por=user_id, status="rascunho")
-    db.add(doc)
-    db.flush()
     audit.registrar(db, "dfe.criado", tenant_id=tenant_id, user_id=user_id, entidade="dfe", entidade_id=doc.id,
                     detalhes={"modelo": modelo})
     return doc
@@ -239,8 +201,6 @@ def calcular(db: Session, doc: DfeDocument, data: dt.date | None = None) -> list
 
 
 def validar_negocio(db: Session, doc: DfeDocument) -> list[str]:
-    if transporte(doc.modelo):
-        return tx.validar(doc.modelo, doc.dados_transporte or {})
     e: list[str] = []
     itens = itens_de(db, doc)
     if not itens:
@@ -271,8 +231,7 @@ def validar_negocio(db: Session, doc: DfeDocument) -> list[str]:
 def enviar_aprovacao(db: Session, doc: DfeDocument) -> None:
     if doc.status != "rascunho":
         raise BloqueioFiscal("Somente rascunhos")
-    itens = itens_de(db, doc)
-    erros = calcular(db, doc) if itens and not any(it.origem_item_recebido_id for it in itens) else []
+    erros = calcular(db, doc) if not any(it.origem_item_recebido_id for it in itens_de(db, doc)) else []
     erros += validar_negocio(db, doc)
     if erros:
         raise BloqueioFiscal("; ".join(erros))
@@ -343,8 +302,8 @@ def travas(db: Session, doc: DfeDocument, issuer: Issuer) -> str | None:
     hab = habilitacao(db, issuer, doc.modelo, doc.ambiente)
     if not hab or not hab.credenciamento_confirmado:
         return f"Credenciamento do emissor para o modelo {doc.modelo} em {doc.ambiente} não confirmado"
-    if not xsd_modelo(doc.modelo).is_file():
-        return f"XSD oficial ({xsd_modelo(doc.modelo).name}) ausente em XSD_DIR — transmissão bloqueada"
+    if not xsd_nfe().is_file():
+        return f"XSD oficial ({s.xsd_arquivo_nfe}) ausente em XSD_DIR — transmissão bloqueada"
     if doc.modelo == "65" and (not hab.csc_id or not hab.csc_enc):
         return "CSC da NFC-e não configurado"
     if doc.ambiente == "homologacao":
@@ -399,13 +358,6 @@ def preparar(db: Session, doc: DfeDocument, issuer: Issuer, mat) -> None:
     doc.dh_emi = agora
     cnf = chv.gerar_cnf(numero)
     chave = chv.montar(issuer.uf, agora.date(), issuer.cnpj, doc.modelo, doc.serie, numero, doc.tp_emis, cnf)
-    if transporte(doc.modelo):
-        xml = tx.montar(doc.modelo, copy.deepcopy(doc.dados_transporte or {}), doc.emitente, serie=doc.serie, numero=numero, cnf=cnf,
-                        chave=chave, dh=agora, ambiente=doc.ambiente, tp_emis=doc.tp_emis)
-        tx.assinar(xml, mat.key_pem, mat.cert_pem)
-        doc.qr_code = xml.findtext(".//{*}qrCodCTe") or xml.findtext(".//{*}qrCodMDFe")
-        _gravar_preparado(doc, issuer, xml, mat, chave, cnf, numero, agora)
-        return
     itens = itens_de(db, doc)
     pags = list(db.scalars(select(Payment).where(Payment.document_id == doc.id)))
     refs = list(db.scalars(select(DocumentReference).where(DocumentReference.document_id == doc.id)))
@@ -425,22 +377,14 @@ def preparar(db: Session, doc: DfeDocument, issuer: Issuer, mat) -> None:
             qr = qrcode_nfce.montar(versao_qr, url_qr, chave, nfe_xml.tp_amb(doc.ambiente), csc_id, csc)
         nfe_xml.adicionar_supl(xml, qr, ws.get("urlChave", "simulado.local/nfce/consulta"))
         doc.qr_code, doc.url_chave = qr, ws.get("urlChave", "simulado.local/nfce/consulta")
-    _gravar_preparado(doc, issuer, xml, mat, chave, cnf, numero, agora)
-
-
-SUFIXO = {"55": "nfe", "65": "nfe", "57": "cte", "67": "cteos", "58": "mdfe"}
-SUFIXO_PROC = {"55": "procNFe", "65": "procNFe", "57": "procCTe", "67": "procCTeOS", "58": "procMDFe"}
-
-
-def _gravar_preparado(doc: DfeDocument, issuer: Issuer, xml, mat, chave: str, cnf: str, numero: int, agora) -> None:
     dsig.verificar(xml, mat.cert_pem)
     obrigatorio = doc.ambiente != "simulado"
-    if obrigatorio or xsd_modelo(doc.modelo).is_file():
-        erros = validar_xsd(xml, doc.modelo)
+    if obrigatorio or xsd_nfe().is_file():
+        erros = validar_xsd_nfe(xml)
         if erros:
             raise BloqueioFiscal("XSD: " + "; ".join(erros[:8]))
     data = serializar(xml)
-    rel = f"{doc.tenant_id}/{issuer.id}/dfe{doc.modelo}/{doc.ambiente}/{agora:%Y-%m}/{chave}-{SUFIXO[doc.modelo]}.xml"
+    rel = f"{doc.tenant_id}/{issuer.id}/dfe{doc.modelo}/{doc.ambiente}/{agora:%Y-%m}/{chave}-nfe.xml"
     storage.write_once(rel, data)
     doc.numero, doc.cnf, doc.chave = numero, cnf, chave
     doc.xml_path, doc.xml_sha256 = rel, storage.sha256(data)
@@ -451,11 +395,7 @@ _schema = {}
 
 
 def validar_xsd_nfe(xml) -> list[str]:
-    return validar_xsd(xml, "55")
-
-
-def validar_xsd(xml, modelo: str) -> list[str]:
-    p = str(xsd_modelo(modelo).resolve())
+    p = str(xsd_nfe().resolve())
     if p not in _schema:
         _schema[p] = etree.XMLSchema(etree.parse(p, etree.XMLParser(resolve_entities=False, no_network=True)))
     sch = _schema[p]
@@ -465,11 +405,6 @@ def validar_xsd(xml, modelo: str) -> list[str]:
 def cliente_padrao(db: Session, doc_or_modelo, ambiente: str, mat):
     from .sefaz import SefazSoap, SimuladorSefaz
     modelo = doc_or_modelo if isinstance(doc_or_modelo, str) else doc_or_modelo.modelo
-    if transporte(modelo):
-        from .transporte.sefaz import SimuladorTransporte, TransporteSoap
-        if ambiente == "simulado":
-            return SimuladorTransporte(db, modelo)
-        return TransporteSoap(modelo, "MS", ambiente, mat.cert_pem, mat.key_pem, mat.chain_pem)
     if ambiente == "simulado":
         return SimuladorSefaz(db, modelo=modelo)
     return SefazSoap(modelo, "MS", ambiente, mat.cert_pem, mat.key_pem, mat.chain_pem)
@@ -575,14 +510,12 @@ def _incerto(db, doc, motivo, agora):
 
 def aplicar_retorno(db: Session, doc: DfeDocument, ret, agora: dt.datetime) -> None:
     from .sefaz import montar_proc
-    if transporte(doc.modelo):
-        from .transporte.sefaz import montar_proc
     doc.cstat, doc.xmotivo = ret.cstat, (ret.xmotivo or "")[:400] or None
     doc.lease_owner = doc.lease_until = None
     if ret.tipo in ("autorizado", "denegado"):
         if ret.xml_ret:
             proc = montar_proc(storage.read(doc.xml_path), ret.xml_ret)
-            doc.xml_proc_path = storage.write_new_version(doc.xml_path.replace(f"-{SUFIXO[doc.modelo]}.xml", f"-{SUFIXO_PROC[doc.modelo]}.xml"), proc)
+            doc.xml_proc_path = storage.write_new_version(doc.xml_path.replace("-nfe.xml", "-procNFe.xml"), proc)
         doc.protocolo = ret.protocolo
         doc.status = "autorizado" if ret.tipo == "autorizado" else "denegado"
         doc.status_motivo = None if ret.tipo == "autorizado" else ret.xmotivo
@@ -652,7 +585,7 @@ def resolver_incerto_um(db: Session, client_factory=None, worker: str = WORKER_I
         aplicar_retorno(db, doc, ret, agora)
         return doc
     if ret.tipo == "cancelado":
-        doc.status, doc.status_motivo = "cancelado", "Consulta: documento cancelado no autorizador"
+        doc.status, doc.status_motivo = "cancelado", "Consulta: NF-e cancelada na SEFAZ"
         doc.lease_owner = doc.lease_until = None
         db.commit()
         return doc
@@ -714,26 +647,6 @@ def solicitar_evento(db: Session, doc: DfeDocument, tipo: str, dados: dict, user
         if n_seq > 20:
             raise BloqueioFiscal("Limite de 20 cartas de correção")
         dados = {"correcao": c}
-    elif tipo == "110112":
-        if not (dados.get("uf") in chv.CUF and len(str(dados.get("municipio_ibge") or "")) == 7):
-            raise BloqueioFiscal("Encerramento: informe UF e município (IBGE, 7 dígitos) de encerramento")
-        data = dados.get("data") or utcnow().astimezone(tz()).date().isoformat()
-        try:
-            dt.date.fromisoformat(data)
-        except ValueError as e:
-            raise BloqueioFiscal("Encerramento: data inválida (AAAA-MM-DD)") from e
-        if db.scalar(select(DfeEvent.id).where(DfeEvent.document_id == doc.id, DfeEvent.tipo_evento == "110112",
-                                               DfeEvent.status.in_(("pendente", "registrado", "resultado_incerto")))):
-            raise BloqueioFiscal("Já existe pedido de encerramento")
-        n_seq = 1
-        dados = {"protocolo": doc.protocolo, "data": data, "uf": dados["uf"], "municipio_ibge": str(dados["municipio_ibge"])}
-    elif tipo == "110114":
-        nome, cpf = (dados.get("nome") or "").strip(), "".join(ch for ch in str(dados.get("cpf") or "") if ch.isdigit())
-        if not (2 <= len(nome) <= 60) or len(cpf) != 11:
-            raise BloqueioFiscal("Inclusão de condutor: nome (2 a 60) e CPF (11 dígitos)")
-        n_seq = (db.scalar(select(func.max(DfeEvent.n_seq)).where(DfeEvent.document_id == doc.id,
-                                                                  DfeEvent.tipo_evento == "110114")) or 0) + 1
-        dados = {"nome": nome, "cpf": cpf}
     else:
         raise BloqueioFiscal(f"Evento {tipo} não implementado")
     ev = DfeEvent(tenant_id=doc.tenant_id, document_id=doc.id, tipo_evento=tipo, n_seq=n_seq, dados=dados,
@@ -761,14 +674,9 @@ def processar_evento_um(db: Session, client_factory=None) -> DfeEvent | None:
         return ev
     try:
         mat = material_certificado(db, issuer, doc.ambiente)
-        dh = utcnow().astimezone(tz()).replace(microsecond=0)
-        if transporte(doc.modelo):
-            xml = tx.evento(doc.modelo, ev.tipo_evento, chave=doc.chave, cnpj=issuer.cnpj, ambiente=doc.ambiente,
-                            n_seq=ev.n_seq, dh=dh, dados=ev.dados)
-        else:
-            xml = nfe_xml.evento(ev.tipo_evento, chave=doc.chave, cnpj=issuer.cnpj, ambiente=doc.ambiente, n_seq=ev.n_seq,
-                                 dh=dh, dados=ev.dados, c_orgao=doc.chave[:2])
-        dsig.assinar(xml.find(f"{{{xml.nsmap[None]}}}infEvento"), mat.key_pem, mat.cert_pem, "sha1")
+        xml = nfe_xml.evento(ev.tipo_evento, chave=doc.chave, cnpj=issuer.cnpj, ambiente=doc.ambiente, n_seq=ev.n_seq,
+                             dh=utcnow().astimezone(tz()).replace(microsecond=0), dados=ev.dados, c_orgao=doc.chave[:2])
+        dsig.assinar(xml.find(f"{{{nfe_xml.NS}}}infEvento"), mat.key_pem, mat.cert_pem, "sha1")
         data = serializar(xml)
     except Exception as e:
         ev.status, ev.xmotivo = "rejeitado", str(e)[:400]
@@ -789,9 +697,6 @@ def processar_evento_um(db: Session, client_factory=None) -> DfeEvent | None:
         if ev.tipo_evento == "110111":
             doc.status, doc.cancelado_em = "cancelado", utcnow()
             audit.registrar(db, "dfe.cancelado", tenant_id=doc.tenant_id, entidade="dfe", entidade_id=doc.id)
-        elif ev.tipo_evento == "110112":
-            doc.status, doc.encerrado_em = "encerrado", utcnow()
-            audit.registrar(db, "dfe.encerrado", tenant_id=doc.tenant_id, entidade="dfe", entidade_id=doc.id)
     elif ret.tipo == "incerto":
         ev.status = "resultado_incerto"
     else:

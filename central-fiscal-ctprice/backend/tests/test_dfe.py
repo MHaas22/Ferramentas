@@ -385,7 +385,7 @@ def test_producao_exige_homologacao_comprovada_no_banco(db, fx):
 
 
 def test_modelo_sem_adaptador_bloqueado(db, fx):
-    for m in ("62", "63", "66"):
+    for m in ("57", "58", "67", "62"):
         with pytest.raises(BloqueioFiscal, match="sem adaptador"):
             dfe.criar_documento(db, fx["tenant"].id, None, dados_doc(fx, m))
 

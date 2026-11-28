@@ -42,7 +42,7 @@ class Settings(BaseSettings):
     nfse_producao_habilitada: bool = False
 
     # URLs base — CONFIRMAR na documentação oficial vigente antes de habilitar.
-    sefin_url_homologacao: str = "https://sefin.producaorestrita.nfse.gov.br/API/SefinNacional"
+    sefin_url_homologacao: str = "https://sefin.producaorestrita.nfse.gov.br/SefinNacional"
     sefin_url_producao: str = "https://sefin.nfse.gov.br/SefinNacional"
     adn_url_homologacao: str = "https://adn.producaorestrita.nfse.gov.br"
     adn_url_producao: str = "https://adn.nfse.gov.br"
@@ -51,9 +51,6 @@ class Settings(BaseSettings):
     xsd_dir: Path = Path("./xsd")
     xsd_arquivo_dps: str = "DPS_v1.01.xsd"
     xsd_arquivo_nfe: str = "nfe_v4.00.xsd"
-    xsd_arquivo_cte: str = "cte_v4.00.xsd"
-    xsd_arquivo_cteos: str = "cteOS_v4.00.xsd"
-    xsd_arquivo_mdfe: str = "mdfe_v3.00.xsd"
 
     # DF-e (NF-e 55 / NFC-e 65) — mesmas travas: homologação e produção desligadas por padrão
     dfe_homologacao_habilitada: bool = False

@@ -13,7 +13,7 @@ commit indicado abaixo. Conferir os hashes de `SHA256SUMS` com o pacote oficial 
 
 | Pasta | Pacote oficial de origem (segundo nfelib) | Publicação |
 |---|---|---|
-| `nfse/` | NFSe-ESQUEMAS_XSD-RTC v1.02 (leiaute 1.04.01), `esquemas_prod_restrita_20261020.zip` — gov.br/nfse, produção restrita | 20/10/2026 |
+| `nfse/` | `DPS`, `NFSe`, `tiposComplexos` e `tiposSimples`: `esquemas-xsd-producao-restrita-20261124.zip` (leiaute NT 009), cópia de `OwnerPro-Software/nfsen-php-sdk` (`storage/schemes/nt009`, commit 1d28dfd), que relaxa 4 padrões de identificador (CNPJ alfanumérico/Ids de evento — marcados no XSD). Demais arquivos (eventos): pacote de 20/10/2026 via nfelib | 24/11/2026 |
 | `nfe/` | PL_010f (zip PL_010f_v1.04), NT 2025.002 v1.50 e NT 2026.007 v1.00 — Portal NF-e | 31/08/2026 |
 | `nfe_evento_cancel/`, `nfe_evento_cce/` | Pacotes de evento Cancelamento 1.00 e CC-e 1.00 — Portal NF-e | — |
 | `nfe_dist_dfe/` | PL_NFeDistDFe_104 — Portal NF-e | 03/07/2026 |

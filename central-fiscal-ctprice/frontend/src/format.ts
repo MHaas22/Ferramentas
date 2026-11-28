@@ -51,12 +51,8 @@ export const STATUS_DFE: Record<string, { rotulo: string; classe: string }> = {
   contingencia_offline: { rotulo: 'Contingência offline', classe: 'st-aviso' },
   denegado: { rotulo: 'Denegada', classe: 'st-erro' },
   descartado: { rotulo: 'Descartada', classe: 'st-neutro' },
-  encerrado: { rotulo: 'Encerrado', classe: 'st-ok' },
 }
-export const MODELO: Record<string, string> = { '55': 'NF-e', '65': 'NFC-e', '57': 'CT-e', '67': 'CT-e OS', '58': 'MDF-e' }
-export const TRANSPORTE = ['57', '67', '58']
-export const UFS = ['AC', 'AL', 'AM', 'AP', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MG', 'MS', 'MT', 'PA', 'PB', 'PE', 'PI', 'PR',
-  'RJ', 'RN', 'RO', 'RR', 'RS', 'SC', 'SE', 'SP', 'TO']
+export const MODELO: Record<string, string> = { '55': 'NF-e', '65': 'NFC-e' }
 export const MEIOS_PAG: [string, string][] = [
   ['01', '01 — Dinheiro'], ['02', '02 — Cheque'], ['03', '03 — Cartão de crédito'], ['04', '04 — Cartão de débito'],
   ['05', '05 — Crédito loja'], ['15', '15 — Boleto'], ['17', '17 — PIX'], ['90', '90 — Sem pagamento'], ['99', '99 — Outros'],

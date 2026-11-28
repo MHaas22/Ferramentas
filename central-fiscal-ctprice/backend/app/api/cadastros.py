@@ -54,7 +54,8 @@ class IssuerIn(BaseModel):
     reg_ap_trib_sn: str | None = Field(None, pattern=r"^[123]$")
     reg_especial_trib: str = Field("0", pattern=r"^\d$")
     enquadramento: str | None = None
-    serie_dps: str = Field("1", pattern=r"^\d{1,5}$")
+    serie_dps: str = Field("1", pattern=r"^([0-9]{1,4}|[0-8][0-9]{4})$")  # XSD: 90000–99999 reservadas
+    p_tot_trib_sn: Decimal | None = Field(None, ge=0, le=100, max_digits=5, decimal_places=2)
     ambiente: str = Field("simulado", pattern=r"^(simulado|homologacao|producao)$")
     emissao_api_confirmada: bool = False
     ativo: bool = True
