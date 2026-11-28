@@ -4,6 +4,7 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -11,6 +12,7 @@ from ..db import get_db
 from ..deps import Ctx, tenant_ctx
 from ..fiscal import lista_servicos
 from ..models import Issuer, ServiceProfile
+from ..services import audit
 from .common import owned
 
 router = APIRouter(prefix="/api/lista-nacional", tags=["cadastros"])
@@ -53,3 +55,39 @@ def sugestao(codigo: str, issuer_id: uuid.UUID | None = None, ctx: Ctx = Depends
             out["codigo_trib_municipal"] = anterior.codigo_trib_municipal
             out["codigo_trib_municipal_origem"] = anterior.nome
     return out
+
+
+class CargaIn(BaseModel):
+    issuer_id: uuid.UUID
+
+
+def nome_servico(s: dict) -> str:
+    c = s["codigo"]
+    return f"{c[:2]}.{c[2:4]}.{c[4:]} {s['descricao'].rstrip('.')}"[:120]
+
+
+@router.post("/servicos/carregar")
+def carregar_lista(body: CargaIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
+    """Cria, para o emissor, um perfil de serviço para cada cTribNac da lista nacional que ainda não tenha.
+
+    Já vem com NBS (quando o Anexo VIII traz uma só) e município de incidência do emissor. Alíquota e
+    código municipal ficam para o fiscal; todos nascem com revisão fiscal pendente. Não altera os existentes.
+    """
+    em = owned(db, Issuer, body.issuer_id, ctx.tenant_id)
+    existentes = set(db.scalars(select(ServiceProfile.codigo_trib_nacional).where(
+        ServiceProfile.tenant_id == ctx.tenant_id, ServiceProfile.issuer_id == em.id,
+        ServiceProfile.codigo_trib_nacional.is_not(None))))
+    criados = 0
+    for s in lista_servicos.buscar_servicos(limite=10_000):
+        if s["codigo"] in existentes:
+            continue
+        nbs = lista_servicos.nbs_correlatas(s["codigo"])
+        db.add(ServiceProfile(tenant_id=ctx.tenant_id, issuer_id=em.id, nome=nome_servico(s), descricao=s["descricao"],
+                              codigo_trib_nacional=s["codigo"], nbs=nbs[0]["codigo"] if len(nbs) == 1 else None,
+                              municipio_incidencia_ibge=em.municipio_ibge, trib_issqn="1", iss_retido=False,
+                              retencoes={}, deducoes={}, ibs_cbs={}, ativo=True))
+        criados += 1
+    audit.registrar(db, "servico.lista_nacional_carregada", tenant_id=ctx.tenant_id, user_id=ctx.user.id,
+                    entidade="issuer", entidade_id=em.id, detalhes={"criados": criados})
+    db.commit()
+    return {"criados": criados, "ja_existiam": len(existentes), "total_lista": lista_servicos.fonte()["servicos"]}
