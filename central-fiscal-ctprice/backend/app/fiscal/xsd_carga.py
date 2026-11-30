@@ -14,6 +14,8 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
+from urllib.parse import unquote, urlparse
+from urllib.request import url2pathname
 
 from lxml import etree
 
@@ -34,13 +36,21 @@ def _normalizar(doc: etree._ElementTree, nome: str, ajustes: list[str]) -> None:
 _SIMPLES = etree.XMLParser(resolve_entities=False, no_network=True)
 
 
+def _caminho_local(url: str) -> str:
+    """URL de arquivo do libxml2 -> caminho do sistema. No Windows ela chega como "file:/C:/..." (uma barra)
+    ou "file:///C:/..."; no Linux como "file:///opt/..." ou caminho puro."""
+    if url.startswith("file:"):
+        return url2pathname(unquote(urlparse(url).path))
+    return url
+
+
 class _Resolver(etree.Resolver):
     def __init__(self, ajustes: list[str]):
         super().__init__()
         self.ajustes = ajustes
 
     def resolve(self, url, pubid, context):
-        caminho = url[7:] if url.startswith("file://") else url
+        caminho = _caminho_local(url)
         if not (caminho.endswith(".xsd") and os.path.isfile(caminho)):
             return None
         with open(caminho, "rb") as f:  # parser simples: o próprio resolvedor não pode ser chamado de novo aqui

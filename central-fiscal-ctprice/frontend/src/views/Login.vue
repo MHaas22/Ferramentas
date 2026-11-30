@@ -27,8 +27,8 @@ async function entrar() {
     <CtCard titulo="Acesso ao emissor" sub="Central de Documentos Fiscais Eletrônicos da CT Price." icone="cadeado">
       <form @submit.prevent="entrar">
         <div class="ct-fields" style="grid-template-columns:1fr">
-          <div class="ct-field"><label for="em">E-mail</label>
-            <input id="em" v-model="email" class="ct-input" type="email" autocomplete="username" required></div>
+          <div class="ct-field"><label for="em">Usuário ou e-mail</label>
+            <input id="em" v-model="email" class="ct-input" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" required></div>
           <div class="ct-field"><label for="se">Senha</label>
             <input id="se" v-model="senha" class="ct-input" type="password" autocomplete="current-password" required></div>
           <div v-if="pedeMfa" class="ct-field"><label for="mf">Código do autenticador (MFA)</label>
