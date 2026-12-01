@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from .db import get_db
 from .models import AuthSession, Membership, User, utcnow
+from .permissoes import permitido
 from .security import consteq, token_hash
 
 COOKIE = "ctp_sessao"
@@ -50,7 +51,7 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> Ctx:
 
 
 def tenant_ctx(minimo: str = "consulta"):
-    def dep(ctx: Ctx = Depends(current_user), x_tenant_id: str | None = Header(None),
+    def dep(request: Request, ctx: Ctx = Depends(current_user), x_tenant_id: str | None = Header(None),
             db: Session = Depends(get_db)) -> Ctx:
         if not x_tenant_id:
             raise HTTPException(400, "Cabeçalho X-Tenant-Id obrigatório")
@@ -63,6 +64,8 @@ def tenant_ctx(minimo: str = "consulta"):
             raise HTTPException(403, "Sem acesso a esta empresa")
         if HIERARQUIA[m.role] < HIERARQUIA[minimo]:
             raise HTTPException(403, f"Requer perfil {minimo}")
+        if not permitido(m.role, m.permissoes, request.method, request.url.path):
+            raise HTTPException(403, "Sem permissão para este módulo. Peça ao administrador.")
         ctx.tenant_id, ctx.role = tid, m.role
         return ctx
     return dep

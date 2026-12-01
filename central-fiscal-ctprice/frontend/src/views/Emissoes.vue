@@ -175,7 +175,7 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
   <section v-if="sub === 'fila'" class="ct-grid" style="grid-template-columns:minmax(0,1fr)">
     <CtCard titulo="Fila de emissão" :sub="`${total} registro(s). Aprove, acompanhe e trate rejeições.`" icone="fila">
       <template #acoes>
-        <button v-if="pode.editar() && sel.size" class="ct-btn ct-btn--primary sm" @click="aprovarLote"><Icon nome="check" />Aprovar {{ sel.size }} selecionada(s)</button>
+        <button v-if="pode.aprovar() && sel.size" class="ct-btn ct-btn--primary sm" @click="aprovarLote"><Icon nome="check" />Aprovar {{ sel.size }} selecionada(s)</button>
       </template>
       <ProgressoEmissao v-if="acompanhando.length" :ids="acompanhando" @fechar="acompanhando = []" @problemas="verProblemas" @mudou="carregar" />
       <div class="sub-abas mb-4">
@@ -190,12 +190,12 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
       <div class="ct-table-wrap">
         <table class="ct-table">
           <thead><tr>
-            <th><input v-if="aprovaveis.length && pode.editar()" type="checkbox" aria-label="Selecionar todas"
+            <th><input v-if="aprovaveis.length && pode.aprovar()" type="checkbox" aria-label="Selecionar todas"
                        :checked="aprovaveis.every(j => sel.has(j.id))" @change="sel = ($event.target as HTMLInputElement).checked ? new Set(aprovaveis.map(j => j.id)) : new Set()"></th>
             <th>Agendada</th><th>Tomador</th><th>Competência</th><th class="n">Valor</th><th>Origem</th><th>Ambiente</th><th>Situação</th><th></th></tr></thead>
           <tbody>
             <tr v-for="j in jobs" :key="j.id">
-              <td><input v-if="j.status === 'aguardando_aprovacao' && pode.editar()" type="checkbox" :checked="sel.has(j.id)" @change="alternarSel(j.id)"></td>
+              <td><input v-if="j.status === 'aguardando_aprovacao' && pode.aprovar()" type="checkbox" :checked="sel.has(j.id)" @change="alternarSel(j.id)"></td>
               <td>{{ dataHoraBR(j.agendado_para) }}<span v-if="j.atrasado" class="ct-chip st st-aviso ml-1">atrasada</span></td>
               <td><b>{{ j.tomador }}</b><br><small class="mono" style="color:var(--ct-muted)">{{ documentoBR(j.tomador_documento) }}</small></td>
               <td>{{ competenciaBR(j.competencia) }}</td>
@@ -314,8 +314,8 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
 
     <div v-if="pode.editar()" class="ct-actions mt-5">
       <button v-if="det.status === 'rascunho'" class="ct-btn sm" @click="acao('enviar-para-aprovacao', 'Enviada para aprovação.')">Enviar para aprovação</button>
-      <button v-if="['aguardando_aprovacao', 'rascunho'].includes(det.status)" class="ct-btn ct-btn--primary sm" @click="acao('aprovar', 'Aprovada. O worker fará a transmissão.')"><Icon nome="check" />Aprovar</button>
-      <button v-if="['bloqueado', 'rejeitado'].includes(det.status)" class="ct-btn sm"
+      <button v-if="['aguardando_aprovacao', 'rascunho'].includes(det.status) && pode.aprovar()" class="ct-btn ct-btn--primary sm" @click="acao('aprovar', 'Aprovada. O worker fará a transmissão.')"><Icon nome="check" />Aprovar</button>
+      <button v-if="['bloqueado', 'rejeitado'].includes(det.status) && pode.aprovar()" class="ct-btn sm"
               :title="det.status === 'rejeitado' ? 'Corrija o cadastro antes. A nota volta para aprovação com os dados atuais e a nova DPS recebe o próximo número; a DPS rejeitada fica no histórico.' : 'Refaz a nota com o cadastro atual e devolve para aprovação'"
               @click="acao('reprocessar', 'Reprocessada. Confira e aprove.')">Reprocessar</button>
       <button v-if="det.status === 'bloqueado' && det.document_id && pode.admin()" class="ct-btn sm perigo"
@@ -323,7 +323,7 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
       <button v-if="det.status === 'autorizado'" class="ct-btn sm" :disabled="det.emails?.some((e: any) => ['pendente', 'enviando'].includes(e.status))"
               title="Envia ao tomador o XML e o DANFSe oficial da NFS-e"
               @click="acao('enviar-email', 'E-mail na fila de envio ao tomador.')"><Icon nome="exportar" />{{ det.emails?.some((e: any) => e.status === 'enviado') ? 'Enviar de novo por e-mail' : 'Enviar por e-mail' }}</button>
-      <button v-if="det.status === 'autorizado'" class="ct-btn sm perigo" @click="canc.aberto = true">Cancelar NFS-e</button>
+      <button v-if="det.status === 'autorizado' && pode.cancelar()" class="ct-btn sm perigo" @click="canc.aberto = true">Cancelar NFS-e</button>
       <button v-if="det.status === 'rejeitado' || (['rascunho', 'aguardando_aprovacao', 'bloqueado'].includes(det.status) && !det.documento?.transmitido_em)"
               class="ct-btn sm perigo" :title="det.rule_id ? 'A programação não gera esta competência de novo sozinha; para voltar a emitir, use Reprogramar (aba Canceladas ou Prévia do mês)' : ''"
               @click="acao('descartar', 'Descartada (sem efeito fiscal).')">Descartar</button>

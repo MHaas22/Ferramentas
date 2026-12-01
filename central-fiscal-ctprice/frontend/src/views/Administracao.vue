@@ -5,6 +5,7 @@ import { api } from '../api'
 import CtCard from '../components/CtCard.vue'
 import Aviso from '../components/Aviso.vue'
 import Icon from '../components/Icon.vue'
+import Modal from '../components/Modal.vue'
 import { dataHoraBR } from '../format'
 import Capacidades from './admin/Capacidades.vue'
 import { avisar, falha, moduloDfe, sessao } from '../store'
@@ -16,21 +17,54 @@ const SUBS = computed(() => TODAS.filter(s => !('dfe' in s) || moduloDfe()))
 const sub = computed(() => SUBS.value.find(s => s.id === route.params.sub)?.id || SUBS.value[0].id)
 
 const usuarios = ref<any[]>([]), auditoria = ref<any[]>([]), sistema = ref<any>(null)
-const novo = reactive({ email: '', nome: '', role: 'fiscal', senha_inicial: '' })
+const novo = reactive({ email: '', nome: '', role: 'fiscal', senha_inicial: '', permissoes: [] as string[] })
+// módulos que o administrador pode liberar para fiscal/consulta (caixas de marcação)
+const modulos = ref<{ id: string; rotulo: string; perfis: string[] }[]>([])
+const modsDoPerfil = (role: string) => modulos.value.filter(m => m.perfis.includes(role))
+const todosDoPerfil = (role: string) => modsDoPerfil(role).map(m => m.id)
+watch(() => novo.role, r => { novo.permissoes = todosDoPerfil(r) })
+const ROTULO_PERFIL: Record<string, string> = { admin: 'Administrador', fiscal: 'Fiscal', consulta: 'Consulta' }
+const CURTO: Record<string, string> = { cadastros: 'Cadastros', emissoes: 'NFS-e', aprovar: 'Aprovar', cancelar: 'Cancelar',
+  recorrencias: 'Programações', relatorios: 'Relatórios', dfe: 'NF-e/CT-e' }
+function resumoAcesso(u: any) {
+  if (u.role === 'admin' || u.permissoes == null) return 'Tudo do perfil'
+  const todos = todosDoPerfil(u.role)
+  const ids = todos.filter(id => u.permissoes.includes(id))
+  if (ids.length === todos.length) return 'Tudo do perfil'
+  return ids.length ? ids.map(id => CURTO[id] || id).join(', ') : 'Somente o Painel'
+}
+const edAcesso = reactive({ aberto: false, u: null as any, role: 'fiscal', permissoes: [] as string[] })
+function abrirAcesso(u: any) {
+  Object.assign(edAcesso, { aberto: true, u, role: u.role,
+    permissoes: u.permissoes == null ? todosDoPerfil(u.role) : [...u.permissoes] })
+}
+watch(() => edAcesso.role, (r, antes) => { if (edAcesso.aberto && antes && r !== antes) edAcesso.permissoes = todosDoPerfil(r) })
+async function salvarAcesso() {
+  try {
+    await api.put(`/api/usuarios/${edAcesso.u.membership_id}`,
+      { role: edAcesso.role, permissoes: edAcesso.role === 'admin' ? null : edAcesso.permissoes })
+    avisar('Acesso atualizado. Vale quando o usuário recarregar a página.'); edAcesso.aberto = false; carregar()
+  } catch (e) { falha(e) }
+}
 const filtroAud = ref('')
 async function carregar() {
   try {
-    if (sub.value === 'usuarios') usuarios.value = await api.get('/api/usuarios')
+    if (sub.value === 'usuarios') {
+      if (!modulos.value.length) { modulos.value = await api.get('/api/usuarios/modulos'); novo.permissoes = todosDoPerfil(novo.role) }
+      usuarios.value = await api.get('/api/usuarios')
+    }
     if (sub.value === 'auditoria') auditoria.value = await api.get('/api/auditoria?limit=300' + (filtroAud.value ? '&acao=' + encodeURIComponent(filtroAud.value) : ''))
     if (sub.value === 'sistema') { sistema.value = await api.get('/api/sistema/status'); pausa.value = await api.get('/api/sistema/pausa') }
   } catch (e) { falha(e) }
 }
 watch([sub, filtroAud], carregar, { immediate: true })
 async function criar() {
-  try { await api.post('/api/usuarios', { ...novo, senha_inicial: novo.senha_inicial || null }); avisar('Usuário vinculado.'); Object.assign(novo, { email: '', nome: '', role: 'fiscal', senha_inicial: '' }); carregar() }
+  try {
+    await api.post('/api/usuarios', { ...novo, senha_inicial: novo.senha_inicial || null, permissoes: novo.role === 'admin' ? null : novo.permissoes })
+    avisar('Usuário vinculado.'); Object.assign(novo, { email: '', nome: '', role: 'fiscal', senha_inicial: '', permissoes: todosDoPerfil('fiscal') }); carregar()
+  }
   catch (e) { falha(e) }
 }
-async function mudarRole(u: any, role: string) { try { await api.put(`/api/usuarios/${u.membership_id}`, { role }); avisar('Perfil alterado.'); carregar() } catch (e) { falha(e) } }
 async function remover(u: any) { try { await api.del(`/api/usuarios/${u.membership_id}`); avisar('Acesso removido.'); carregar() } catch (e) { falha(e) } }
 
 const pausa = ref<any>(null)
@@ -64,20 +98,26 @@ async function ativarMfa() {
           <div class="ct-field"><label>Nome</label><input v-model="novo.nome" class="ct-input" required></div>
           <div class="ct-field"><label>Perfil</label><select v-model="novo.role" class="ct-select"><option value="admin">Administrador</option><option value="fiscal">Fiscal</option><option value="consulta">Consulta</option></select></div>
           <div class="ct-field"><label>Senha inicial (novos usuários)</label><input v-model="novo.senha_inicial" class="ct-input" type="password" minlength="10" autocomplete="new-password"></div>
+          <fieldset v-if="novo.role !== 'admin'" class="ct-field permissoes">
+            <legend>O que será liberado ({{ ROTULO_PERFIL[novo.role] }})</legend>
+            <label v-for="m in modsDoPerfil(novo.role)" :key="m.id" class="ct-check"><input v-model="novo.permissoes" type="checkbox" :value="m.id"> {{ m.rotulo }}</label>
+            <small>O Painel e a própria conta ficam sempre disponíveis.{{ novo.role === 'consulta' ? ' Consulta só visualiza, nunca altera.' : '' }}</small>
+          </fieldset>
         </div>
         <div class="ct-actions"><button class="ct-btn ct-btn--primary"><Icon nome="mais" />Vincular</button></div>
       </form>
-      <Aviso>Administrador: emissores, certificados, produção e usuários. Fiscal: cadastros, programações, aprovação e cancelamento. Consulta: somente leitura.</Aviso>
+      <Aviso>Administrador: emissores, certificados, produção e usuários. Fiscal: cadastros, programações, aprovação e cancelamento. Consulta: somente leitura. Para fiscal e consulta, as caixas de marcação limitam o que cada um vê e faz.</Aviso>
     </CtCard>
     <CtCard titulo="Usuários da empresa" sub="Acessos atuais." icone="cadastros">
       <div class="ct-table-wrap"><table class="ct-table">
-        <thead><tr><th>Usuário</th><th>Perfil</th><th>MFA</th><th></th></tr></thead>
+        <thead><tr><th>Usuário</th><th>Perfil e acesso</th><th>MFA</th><th></th></tr></thead>
         <tbody><tr v-for="u in usuarios" :key="u.membership_id">
           <td><b>{{ u.nome }}</b><br><small style="color:var(--ct-muted)">{{ u.email }}</small></td>
-          <td><select class="ct-select" style="min-height:38px" :value="u.role" @change="mudarRole(u, ($event.target as HTMLSelectElement).value)">
-            <option value="admin">Administrador</option><option value="fiscal">Fiscal</option><option value="consulta">Consulta</option></select></td>
+          <td><b>{{ ROTULO_PERFIL[u.role] }}</b><br><small style="color:var(--ct-muted)">{{ resumoAcesso(u) }}</small></td>
           <td><span class="ct-chip st" :class="u.mfa ? 'st-ok' : 'st-aviso'">{{ u.mfa ? 'ativo' : 'não' }}</span></td>
-          <td class="acoes"><button v-if="u.user_id !== sessao.usuario?.id" class="icone-btn" title="Remover acesso" @click="remover(u)"><Icon nome="x" /></button></td>
+          <td class="acoes"><template v-if="u.user_id !== sessao.usuario?.id">
+            <button class="icone-btn" title="Perfil e o que está liberado" @click="abrirAcesso(u)"><Icon nome="cadeado" /></button>
+            <button class="icone-btn ml-1" title="Remover acesso" @click="remover(u)"><Icon nome="x" /></button></template></td>
         </tr></tbody>
       </table></div>
     </CtCard>
@@ -146,4 +186,15 @@ async function ativarMfa() {
       <Aviso v-else>O código do autenticador será solicitado a cada login.</Aviso>
     </CtCard>
   </section>
+  <Modal v-if="edAcesso.aberto" :titulo="`Acesso — ${edAcesso.u.nome}`" @fechar="edAcesso.aberto = false">
+    <div class="ct-fields" style="grid-template-columns:1fr">
+      <div class="ct-field"><label>Perfil</label><select v-model="edAcesso.role" class="ct-select"><option value="admin">Administrador</option><option value="fiscal">Fiscal</option><option value="consulta">Consulta</option></select></div>
+      <fieldset v-if="edAcesso.role !== 'admin'" class="ct-field permissoes">
+        <legend>O que será liberado</legend>
+        <label v-for="m in modsDoPerfil(edAcesso.role)" :key="m.id" class="ct-check"><input v-model="edAcesso.permissoes" type="checkbox" :value="m.id"> {{ m.rotulo }}</label>
+      </fieldset>
+      <Aviso v-else>Administrador tem acesso a tudo, inclusive usuários, certificados e produção.</Aviso>
+    </div>
+    <div class="ct-actions"><button class="ct-btn" @click="edAcesso.aberto = false">Cancelar</button><button class="ct-btn ct-btn--primary" @click="salvarAcesso"><Icon nome="check" />Salvar</button></div>
+  </Modal>
 </template>

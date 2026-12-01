@@ -1,6 +1,6 @@
 import { reactive } from 'vue'
 
-export interface Empresa { id: string; nome: string; role: 'admin' | 'fiscal' | 'consulta' }
+export interface Empresa { id: string; nome: string; role: 'admin' | 'fiscal' | 'consulta'; permissoes?: string[] | null }
 export interface Usuario { id: string; email: string; nome: string; is_superadmin: boolean; mfa_ativo: boolean; empresas: Empresa[]; modulos?: { nfse: boolean; dfe: boolean } }
 
 export const sessao = reactive({
@@ -18,9 +18,18 @@ export function papel(): string { return empresaAtual()?.role || 'consulta' }
 /** NF-e, NFC-e, CT-e e MDF-e ficam ocultos enquanto o servidor estiver com MODULOS_DFE_HABILITADOS=false. */
 export const moduloDfe = () => !!sessao.usuario?.modulos?.dfe
 
+/** Módulo liberado pelo administrador (admin e usuários sem lista têm todos). */
+export function liberado(modulo: string): boolean {
+  const e = empresaAtual()
+  return !e || e.role === 'admin' || e.permissoes == null || e.permissoes.includes(modulo)
+}
+
 export const pode = {
   editar: () => ['admin', 'fiscal'].includes(papel()),
   admin: () => papel() === 'admin',
+  modulo: liberado,
+  aprovar: () => ['admin', 'fiscal'].includes(papel()) && liberado('aprovar'),
+  cancelar: () => ['admin', 'fiscal'].includes(papel()) && liberado('cancelar'),
 }
 
 export function definirUsuario(u: Usuario & { csrf?: string }) {
