@@ -99,77 +99,168 @@ if ($temPasta && $limiteMinuto > 0) {
 }
 
 // ---------- Consulta ao CNPJá ----------
+// Funciona com os dois tipos de chave do CNPJá:
+//   v2     - API atual   (api.cnpja.com/v2/establishments/...)
+//   legado - API anterior (api.cnpja.com/office/...?simples=true&simplesHistory=true)
+// Com 'api' => 'auto' (padrão), tenta a v2 e, se a chave for recusada, usa a anterior.
 $base = isset($config['url_api']) && $config['url_api'] !== '' ? rtrim($config['url_api'], '/') : 'https://api.cnpja.com';
-$url = $base . '/v2/establishments/' . $cnpj . '?expand=company.taxRegime&company.taxRegime.view=DETAILED';
-if ($idadeMaxima !== '') $url .= '&company.taxRegime.maxAge=' . rawurlencode($idadeMaxima);
+$modoApi = isset($config['api']) ? strtolower(trim((string)$config['api'])) : 'auto';
+if (!in_array($modoApi, array('auto', 'v2', 'legado'), true)) $modoApi = 'auto';
 $cabecalhos = array('Authorization: ' . $chave, 'Accept: application/json', 'Accept-Language: pt-BR');
 
-$status = 0; $corpo = false;
-if (function_exists('curl_init')) {
-    $ch = curl_init($url);
-    curl_setopt_array($ch, array(
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_HTTPHEADER     => $cabecalhos,
-        CURLOPT_CONNECTTIMEOUT => 10,
-        CURLOPT_TIMEOUT        => 70,
-    ));
-    $corpo = curl_exec($ch);
-    $status = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    curl_close($ch);
-} else {
-    $ctx = stream_context_create(array('http' => array(
-        'method' => 'GET', 'header' => implode("\r\n", $cabecalhos), 'timeout' => 70, 'ignore_errors' => true,
-    )));
-    $corpo = @file_get_contents($url, false, $ctx);
-    if (isset($http_response_header[0]) && preg_match('/\s(\d{3})\s?/', $http_response_header[0], $m)) $status = (int)$m[1];
+function chamar_api($url, $cabecalhos) {
+    $status = 0; $corpo = false;
+    if (function_exists('curl_init')) {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, array(
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HTTPHEADER     => $cabecalhos,
+            CURLOPT_CONNECTTIMEOUT => 10,
+            CURLOPT_TIMEOUT        => 70,
+        ));
+        $corpo = curl_exec($ch);
+        $status = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+    } else {
+        $ctx = stream_context_create(array('http' => array(
+            'method' => 'GET', 'header' => implode("\r\n", $cabecalhos), 'timeout' => 70, 'ignore_errors' => true,
+        )));
+        $corpo = @file_get_contents($url, false, $ctx);
+        if (isset($http_response_header[0]) && preg_match('/\s(\d{3})\s?/', $http_response_header[0], $m)) $status = (int)$m[1];
+    }
+    if ($corpo === false || $status === 0) erro(502, 'CONEXAO', 'Não foi possível conectar ao serviço de consulta. Tente novamente.');
+    return array($status, json_decode($corpo, true));
 }
 
-if ($corpo === false || $status === 0) {
-    erro(502, 'CONEXAO', 'Não foi possível conectar ao serviço de consulta. Tente novamente.');
-}
-$json = json_decode($corpo, true);
-
-if ($status === 404) erro(404, 'NAO_ENCONTRADO', 'CNPJ não encontrado na Receita Federal.');
-if ($status === 401) erro(502, 'CHAVE_INVALIDA', 'A chave do CNPJá em config.php é inválida ou foi revogada.');
-if ($status === 402) erro(502, 'COTA_ESGOTADA', 'A cota mensal de consultas da conta CNPJá acabou.');
-if ($status === 429) { header('Retry-After: 5'); erro(429, 'LIMITE', 'Limite de consultas por segundo atingido. Aguarde alguns segundos.'); }
-if (($status !== 200 && $status !== 206) || !is_array($json)) {
-    erro(502, 'ERRO_FONTE', 'O serviço de consulta respondeu com erro (HTTP ' . $status . '). Tente novamente.');
-}
-
-// ---------- Só o que a página usa ----------
-$empresa = isset($json['company']) && is_array($json['company']) ? $json['company'] : array();
-$regime = isset($empresa['taxRegime']) && is_array($empresa['taxRegime']) ? $empresa['taxRegime'] : null;
-$timeline = array();
-if ($regime && isset($regime['timeline']) && is_array($regime['timeline'])) {
-    foreach ($regime['timeline'] as $t) {
-        $timeline[] = array(
-            'tipo'    => isset($t['type']['code']) ? $t['type']['code'] : '',
-            'inicio'  => isset($t['startDate']) ? $t['startDate'] : null,
-            'fim'     => isset($t['endDate']) ? $t['endDate'] : null,
-            'detalhe' => isset($t['details']) ? $t['details'] : null,
-        );
+function tratar_erros($status, $json, $legado) {
+    $msg = is_array($json) && isset($json['message']) ? strtolower((string)$json['message']) : '';
+    if ($status === 404) erro(404, 'NAO_ENCONTRADO', 'CNPJ não encontrado na Receita Federal.');
+    if ($status === 401) erro(502, 'CHAVE_INVALIDA', 'A chave do CNPJá em config.php é inválida ou foi revogada.');
+    if ($status === 402 || ($status === 429 && strpos($msg, 'credit') !== false)) {
+        erro(502, 'COTA_ESGOTADA', 'Os créditos ou a cota mensal da conta CNPJá acabaram.');
+    }
+    if ($status === 429) { header('Retry-After: 5'); erro(429, 'LIMITE', 'Limite de consultas por minuto atingido. Aguarde alguns segundos.'); }
+    if ($status === 503) erro(502, 'FONTE_INDISPONIVEL', 'O Simples Nacional está temporariamente indisponível. Tente novamente em instantes.');
+    if (($status !== 200 && $status !== 206) || !is_array($json)) {
+        erro(502, 'ERRO_FONTE', 'O serviço de consulta respondeu com erro (HTTP ' . $status . '). Tente novamente.');
     }
 }
-$dados = array(
-    'cnpj'        => $cnpj,
-    'nome'        => isset($empresa['legalName']) ? $empresa['legalName'] : '',
-    'fantasia'    => isset($json['tradeName']) ? $json['tradeName'] : '',
-    'situacao'    => isset($json['status']['label']) ? $json['status']['label'] : '',
-    'cidade'      => isset($json['address']['city']) ? $json['address']['city'] : '',
-    'uf'          => isset($json['address']['state']) ? $json['address']['state'] : '',
-    'atualizado'  => $regime && isset($regime['updatedAt']) ? $regime['updatedAt'] : (isset($json['updatedAt']) ? $json['updatedAt'] : ''),
-    'regime'      => $regime ? array(
-        'codigo'       => isset($regime['type']['code']) ? $regime['type']['code'] : '',
-        'nome'         => isset($regime['type']['label']) ? $regime['type']['label'] : '',
-        'simplesDesde' => isset($regime['simplesNacionalStartDate']) ? $regime['simplesNacionalStartDate'] : null,
-        'simeiDesde'   => isset($regime['simeiStartDate']) ? $regime['simeiStartDate'] : null,
-        'ibsDesde'     => isset($regime['regularIbsStartDate']) ? $regime['regularIbsStartDate'] : null,
-        'cbsDesde'     => isset($regime['regularCbsStartDate']) ? $regime['regularCbsStartDate'] : null,
-        'timeline'     => $timeline,
-    ) : null,
-    'parcial'     => $status === 206,
-);
 
-if ($temPasta && $cacheHoras > 0 && $status === 200 && $regime) gravar_arquivo($arquivoCache, $PREFIXO, $dados);
+// Converte a resposta da API v2 para o formato usado pela página.
+function normalizar_v2($cnpj, $json, $status) {
+    $empresa = isset($json['company']) && is_array($json['company']) ? $json['company'] : array();
+    $regime = isset($empresa['taxRegime']) && is_array($empresa['taxRegime']) ? $empresa['taxRegime'] : null;
+    $timeline = array();
+    if ($regime && isset($regime['timeline']) && is_array($regime['timeline'])) {
+        foreach ($regime['timeline'] as $t) {
+            $timeline[] = array(
+                'tipo'    => isset($t['type']['code']) ? $t['type']['code'] : '',
+                'inicio'  => isset($t['startDate']) ? $t['startDate'] : null,
+                'fim'     => isset($t['endDate']) ? $t['endDate'] : null,
+                'detalhe' => isset($t['details']) ? $t['details'] : null,
+            );
+        }
+    }
+    return array(
+        'cnpj'       => $cnpj,
+        'nome'       => isset($empresa['legalName']) ? $empresa['legalName'] : '',
+        'fantasia'   => isset($json['tradeName']) ? $json['tradeName'] : '',
+        'situacao'   => isset($json['status']['label']) ? $json['status']['label'] : '',
+        'cidade'     => isset($json['address']['city']) ? $json['address']['city'] : '',
+        'uf'         => isset($json['address']['state']) ? $json['address']['state'] : '',
+        'atualizado' => $regime && isset($regime['updatedAt']) ? $regime['updatedAt'] : (isset($json['updatedAt']) ? $json['updatedAt'] : ''),
+        'regime'     => $regime ? array(
+            'codigo'       => isset($regime['type']['code']) ? $regime['type']['code'] : '',
+            'nome'         => isset($regime['type']['label']) ? $regime['type']['label'] : '',
+            'simplesDesde' => isset($regime['simplesNacionalStartDate']) ? $regime['simplesNacionalStartDate'] : null,
+            'simeiDesde'   => isset($regime['simeiStartDate']) ? $regime['simeiStartDate'] : null,
+            'ibsDesde'     => isset($regime['regularIbsStartDate']) ? $regime['regularIbsStartDate'] : null,
+            'cbsDesde'     => isset($regime['regularCbsStartDate']) ? $regime['regularCbsStartDate'] : null,
+            'timeline'     => $timeline,
+        ) : null,
+        'parcial'    => $status === 206,
+        'api'        => 'v2',
+    );
+}
+
+// Converte a resposta da API anterior (office + simples + simplesHistory) para o mesmo formato.
+function normalizar_legado($cnpj, $json) {
+    $empresa = isset($json['company']) && is_array($json['company']) ? $json['company'] : array();
+    $simples = isset($empresa['simples']) && is_array($empresa['simples']) ? $empresa['simples'] : null;
+    $simei   = isset($empresa['simei']) && is_array($empresa['simei']) ? $empresa['simei'] : array();
+    $regime = null;
+    if ($simples && isset($simples['optant'])) {
+        $timeline = array();
+        if (isset($simples['events']) && is_array($simples['events'])) {
+            foreach ($simples['events'] as $ev) {
+                $trib = strtoupper(isset($ev['regime']) ? (string)$ev['regime'] : '');
+                $texto = isset($ev['text']) ? (string)$ev['text'] : '';
+                if (($trib !== 'IBS' && $trib !== 'CBS') || stripos($texto, 'regime regular') === false) continue;
+                $cancelado = preg_match('/cancel|ren[uú]nc|desist|exclus/iu', $texto);
+                $timeline[] = array(
+                    'tipo'    => 'REGULAR_' . $trib . '_OPTION' . ($cancelado ? '_CANCELLATION' : ''),
+                    'inicio'  => isset($ev['from']) ? $ev['from'] : null,
+                    'fim'     => isset($ev['until']) ? $ev['until'] : null,
+                    'detalhe' => $texto,
+                );
+            }
+        }
+        $mei = !empty($simei['optant']);
+        $regime = array(
+            'codigo'       => $simples['optant'] ? ($mei ? 'SIMPLES_NACIONAL_SIMEI' : 'SIMPLES_NACIONAL') : 'NAO_OPTANTE',
+            'nome'         => '',
+            'simplesDesde' => isset($simples['since']) ? $simples['since'] : null,
+            'simeiDesde'   => isset($simei['since']) ? $simei['since'] : null,
+            'ibsDesde'     => null,
+            'cbsDesde'     => null,
+            'timeline'     => $timeline,
+        );
+    }
+    return array(
+        'cnpj'       => $cnpj,
+        'nome'       => isset($empresa['name']) ? $empresa['name'] : '',
+        'fantasia'   => isset($json['alias']) ? $json['alias'] : '',
+        'situacao'   => isset($json['status']['text']) ? $json['status']['text'] : '',
+        'cidade'     => isset($json['address']['city']) ? $json['address']['city'] : '',
+        'uf'         => isset($json['address']['state']) ? $json['address']['state'] : '',
+        'atualizado' => isset($json['updated']) ? $json['updated'] : '',
+        'regime'     => $regime,
+        'parcial'    => !empty($json['stale']),
+        'api'        => 'legado',
+    );
+}
+
+// Lembra qual API aceitou a chave, para não tentar a outra a cada consulta.
+$arquivoModo = $pastaCache . '/api-modo.php';
+if ($modoApi === 'auto' && $temPasta) {
+    $lembrado = ler_arquivo($arquivoModo, $PREFIXO);
+    if (is_array($lembrado) && isset($lembrado['modo'], $lembrado['chave']) && $lembrado['chave'] === substr(hash('sha256', $chave), 0, 16)) {
+        $modoApi = $lembrado['modo'];
+    }
+}
+$dias = preg_match('/^(\d+)\s*d?$/i', $idadeMaxima, $m) ? (int)$m[1] : 0;
+
+$dados = null;
+if ($modoApi === 'auto' || $modoApi === 'v2') {
+    $url = $base . '/v2/establishments/' . $cnpj . '?expand=company.taxRegime&company.taxRegime.view=DETAILED';
+    if ($idadeMaxima !== '') $url .= '&company.taxRegime.maxAge=' . rawurlencode($dias > 0 ? $dias . 'd' : $idadeMaxima);
+    list($status, $json) = chamar_api($url, $cabecalhos);
+    if ($modoApi === 'auto' && ($status === 401 || $status === 403)) {
+        $modoApi = 'legado'; // chave da API anterior: tenta o outro formato
+    } else {
+        tratar_erros($status, $json, false);
+        $dados = normalizar_v2($cnpj, $json, $status);
+        if ($temPasta) gravar_arquivo($arquivoModo, $PREFIXO, array('modo' => 'v2', 'chave' => substr(hash('sha256', $chave), 0, 16)));
+    }
+}
+if ($dados === null) {
+    $url = $base . '/office/' . $cnpj . '?simples=true&simplesHistory=true';
+    if ($dias > 0) $url .= '&maxAge=' . $dias;
+    list($status, $json) = chamar_api($url, $cabecalhos);
+    tratar_erros($status, $json, true);
+    $dados = normalizar_legado($cnpj, $json);
+    if ($temPasta) gravar_arquivo($arquivoModo, $PREFIXO, array('modo' => 'legado', 'chave' => substr(hash('sha256', $chave), 0, 16)));
+}
+
+if ($temPasta && $cacheHoras > 0 && empty($dados['parcial']) && $dados['regime']) gravar_arquivo($arquivoCache, $PREFIXO, $dados);
 responder(200, array('ok' => true, 'cache' => false, 'dados' => $dados));

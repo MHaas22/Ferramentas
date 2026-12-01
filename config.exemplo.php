@@ -22,4 +22,8 @@ return array(
 
     // Máximo de consultas por minuto vindas de um mesmo computador. 0 = sem limite.
     'limite_por_minuto' => 30,
+
+    // Qual versão da API do CNPJá usar: 'auto' (recomendado), 'v2' (atual) ou 'legado'
+    // (contas da versão anterior, legacy.cnpja.com). Em 'auto', a página descobre sozinha.
+    'api' => 'auto',
 );
