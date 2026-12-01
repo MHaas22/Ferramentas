@@ -3,14 +3,14 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from './components/Icon.vue'
 import AvisosNotas from './components/AvisosNotas.vue'
-import { ABAS } from './router'
+import { ABAS, abaLiberada } from './router'
 import { api } from './api'
 import { avisos, empresaAtual, pode, sessao, trocarEmpresa, moduloDfe } from './store'
 
 const route = useRoute()
 const router = useRouter()
 const logado = computed(() => !!sessao.usuario && route.path !== '/login')
-const abas = computed(() => ABAS.filter(a => (a.path !== '/administracao' || pode.admin()) && (a.path !== '/dfe' || moduloDfe())))
+const abas = computed(() => ABAS.filter(a => (a.path !== '/administracao' || pode.admin()) && (a.path !== '/dfe' || moduloDfe()) && abaLiberada(a.path)))
 const ativa = (p: string) => route.path.startsWith(p) || !!ABAS.find(a => a.path === p)?.alias?.some(x => route.path.startsWith(x))
 const chave = ref(0)
 const sistema = ref<any>(null)

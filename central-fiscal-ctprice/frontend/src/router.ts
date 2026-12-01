@@ -1,5 +1,16 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
-import { moduloDfe, sessao } from './store'
+import { liberado, moduloDfe, sessao } from './store'
+
+/** Aba/rota visível conforme os módulos liberados ao usuário. */
+export function abaLiberada(path: string): boolean {
+  if (path.startsWith('/cadastros')) return liberado('cadastros')
+  if (path.startsWith('/nfse')) return liberado('emissoes') || liberado('recorrencias')
+  if (path.startsWith('/emissoes')) return liberado('emissoes')
+  if (path.startsWith('/recorrencias')) return liberado('recorrencias')
+  if (path.startsWith('/dfe')) return liberado('dfe')
+  if (path.startsWith('/relatorios')) return liberado('relatorios')
+  return true
+}
 
 export const ABAS: { path: string; rotulo: string; icone: string; alias?: string[] }[] = [
   { path: '/painel', rotulo: 'Painel', icone: 'painel' },
@@ -30,4 +41,6 @@ export const router = createRouter({
 router.beforeEach(to => {
   if (!to.meta.publica && !sessao.usuario) return { path: '/login', query: { volta: to.fullPath } }
   if (to.path.startsWith('/dfe') && sessao.usuario && !moduloDfe()) return { path: '/emissoes' }
+  if (sessao.usuario && !abaLiberada(to.path))
+    return to.path.startsWith('/emissoes') && liberado('recorrencias') ? { path: '/recorrencias' } : { path: '/painel' }
 })

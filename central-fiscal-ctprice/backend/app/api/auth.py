@@ -13,6 +13,7 @@ from ..config import get_settings
 from ..db import get_db
 from ..deps import COOKIE, CSRF_COOKIE, Ctx, current_user, rate_limit, tenant_ctx
 from ..models import AuthSession, Membership, Tenant, User, utcnow
+from ..permissoes import MODULOS, normalizar
 from ..security import decrypt, encrypt, hash_password, new_token, token_hash, verify_password
 from ..services import audit
 from .common import owned, to_dict
@@ -42,7 +43,8 @@ def _me(db: Session, user: User) -> dict:
     return {"modulos": {"nfse": True, "dfe": get_settings().modulos_dfe_habilitados},
             "id": str(user.id), "email": user.email, "nome": user.nome, "is_superadmin": user.is_superadmin,
             "mfa_ativo": bool(user.mfa_secret_enc),
-            "empresas": [{"id": str(t.id), "nome": t.nome, "role": m.role} for m, t in ms]}
+            "empresas": [{"id": str(t.id), "nome": t.nome, "role": m.role, "permissoes": normalizar(m.role, m.permissoes)}
+                         for m, t in ms]}
 
 
 @router.post("/auth/login")
@@ -137,6 +139,13 @@ class UsuarioIn(BaseModel):
     nome: str
     role: str = Field(pattern="^(admin|fiscal|consulta)$")
     senha_inicial: str | None = Field(None, min_length=10)
+    permissoes: list[str] | None = None  # None = todos os módulos do perfil
+
+
+@router.get("/usuarios/modulos")
+def modulos_disponiveis(ctx: Ctx = Depends(tenant_ctx("admin"))):
+    dfe = get_settings().modulos_dfe_habilitados
+    return [{"id": k, "rotulo": r, "perfis": list(p)} for k, (r, p) in MODULOS.items() if k != "dfe" or dfe]
 
 
 @router.get("/usuarios")
@@ -144,7 +153,8 @@ def listar_usuarios(ctx: Ctx = Depends(tenant_ctx("admin")), db: Session = Depen
     rows = db.execute(select(Membership, User).join(User, User.id == Membership.user_id)
                       .where(Membership.tenant_id == ctx.tenant_id).order_by(User.nome)).all()
     return [{"membership_id": str(m.id), "user_id": str(u.id), "email": u.email, "nome": u.nome, "role": m.role,
-             "ativo": u.ativo, "mfa": bool(u.mfa_secret_enc)} for m, u in rows]
+             "permissoes": normalizar(m.role, m.permissoes), "ativo": u.ativo, "mfa": bool(u.mfa_secret_enc)}
+            for m, u in rows]
 
 
 @router.post("/usuarios")
@@ -159,15 +169,18 @@ def criar_usuario(body: UsuarioIn, ctx: Ctx = Depends(tenant_ctx("admin")), db: 
         db.flush()
     if db.scalar(select(Membership).where(Membership.tenant_id == ctx.tenant_id, Membership.user_id == u.id)):
         raise HTTPException(409, "Usuário já vinculado a esta empresa")
-    db.add(Membership(tenant_id=ctx.tenant_id, user_id=u.id, role=body.role))
+    perms = normalizar(body.role, body.permissoes)
+    db.add(Membership(tenant_id=ctx.tenant_id, user_id=u.id, role=body.role, permissoes=perms))
     audit.registrar(db, "usuario.vinculado", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="user",
-                    entidade_id=u.id, detalhes={"role": body.role})
+                    entidade_id=u.id, detalhes={"role": body.role, "permissoes": perms})
     db.commit()
     return {"ok": True}
 
 
 class RoleIn(BaseModel):
     role: str = Field(pattern="^(admin|fiscal|consulta)$")
+    # ausente = mantém as atuais; null = todos os módulos; lista = só os marcados
+    permissoes: list[str] | None = None
 
 
 @router.put("/usuarios/{membership_id}")
@@ -177,8 +190,11 @@ def alterar_role(membership_id: uuid.UUID, body: RoleIn, ctx: Ctx = Depends(tena
     if m.user_id == ctx.user.id and body.role != "admin":
         raise HTTPException(400, "Você não pode remover seu próprio perfil de administrador")
     m.role = body.role
+    if "permissoes" in body.model_fields_set:
+        m.permissoes = body.permissoes
+    m.permissoes = normalizar(m.role, m.permissoes)
     audit.registrar(db, "usuario.perfil", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="membership",
-                    entidade_id=m.id, detalhes={"role": body.role})
+                    entidade_id=m.id, detalhes={"role": body.role, "permissoes": m.permissoes})
     db.commit()
     return {"ok": True}
 

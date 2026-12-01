@@ -90,6 +90,8 @@ class Membership(TimestampMixin, Base):
     tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     role: Mapped[str] = mapped_column(String(20), nullable=False)
+    # módulos liberados para fiscal/consulta (ver app/permissoes.py); NULL = todos
+    permissoes: Mapped[list | None] = mapped_column(JSONType)
     tenant: Mapped[Tenant] = relationship()
     user: Mapped[User] = relationship()
 

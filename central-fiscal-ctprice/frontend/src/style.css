@@ -88,3 +88,9 @@ pre.xml { background: var(--ct-bg); border: 1px solid var(--ct-line); border-rad
 .span-2 { grid-column: 1 / -1 }
 
 .lista-pend { margin: 6px 0 4px 18px; list-style: disc; display: grid; gap: 6px }
+
+/* caixas de marcação de permissões (Administração > Usuários) */
+fieldset.permissoes { border: 1px solid var(--ct-line); border-radius: 12px; padding: 10px 14px 12px; margin: 0 }
+fieldset.permissoes legend { font-weight: 700; padding: 0 6px }
+fieldset.permissoes .ct-check { min-height: 36px; font-weight: 500 }
+fieldset.permissoes small { color: var(--ct-muted) }
