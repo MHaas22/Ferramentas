@@ -1,0 +1,25 @@
+<?php
+/*
+ * Configuração da Consulta Simples Nacional.
+ *
+ * Na hospedagem, este arquivo deve se chamar config.php e ficar na mesma pasta
+ * que consulta.php. Ele nunca é mostrado a quem acessa a página.
+ */
+return array(
+
+    // Chave de API do CNPJá (cnpja.com → Ajustes → Chaves de API).
+    // Cole a chave entre as aspas, sem espaços e sem a palavra "Bearer".
+    'chave_cnpja' => 'COLE_SUA_CHAVE_AQUI',
+
+    // Idade máxima aceita para a informação do Simples, como '30d' (30 dias) ou '7d'.
+    // Vazio = padrão do CNPJá (45 dias). Valores menores deixam o dado mais atual,
+    // mas gastam mais consultas em tempo real do seu plano.
+    'idade_maxima_regime' => '',
+
+    // Por quantas horas o resultado de um CNPJ fica guardado na hospedagem,
+    // para não gastar outra consulta do plano com o mesmo CNPJ. 0 = não guardar.
+    'cache_horas' => 24,
+
+    // Máximo de consultas por minuto vindas de um mesmo computador. 0 = sem limite.
+    'limite_por_minuto' => 30,
+);

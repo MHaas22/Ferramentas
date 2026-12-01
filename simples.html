@@ -73,6 +73,13 @@
     }
     .btn:hover:not(:disabled) { border-color: var(--accent); }
     .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    .btn.small { padding: 6px 12px; font-size: 13px; border-radius: 8px; }
+    .toast {
+      position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 10;
+      max-width: calc(100% - 32px); background: var(--surface-2); color: var(--text);
+      border: 1px solid var(--accent); border-radius: 12px; padding: 12px 18px; font-size: 14px;
+      box-shadow: 0 12px 30px -12px rgba(0, 0, 0, .6);
+    }
     .btn:disabled { opacity: .5; cursor: not-allowed; }
     .hint { color: var(--muted); font-size: 13px; margin-top: 10px; }
     .hint a, .note a { color: var(--accent-2); }
@@ -103,7 +110,7 @@
     .pill { font-size: 13px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg); }
 
     .table-wrap { overflow-x: auto; margin-top: 16px; border: 1px solid var(--border); border-radius: 12px; }
-    table { width: 100%; border-collapse: collapse; font-size: 14px; min-width: 820px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; min-width: 920px; }
     th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
     th { background: var(--bg); color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; position: sticky; top: 0; }
     td.wrap { white-space: normal; min-width: 220px; }
@@ -173,7 +180,7 @@
               <thead>
                 <tr>
                   <th>CNPJ</th><th>Razão social</th><th>Situação</th><th>Simples Nacional</th>
-                  <th>Regime IBS/CBS</th><th>Detalhe</th>
+                  <th>Regime IBS/CBS</th><th>Detalhe</th><th>Receita</th>
                 </tr>
               </thead>
               <tbody id="tbody"></tbody>
@@ -199,6 +206,8 @@
     </section>
   </main>
 
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
   <footer>CT Price Organização Contábil</footer>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" defer></script>
@@ -206,8 +215,8 @@
     // ============================================================
     // CONFIGURAÇÃO
     // ============================================================
-    const PUBLIC_API = "https://open.cnpja.com/office/";      // gratuita, 5 consultas/min por IP
-    const PUBLIC_INTERVAL_MS = 12500;                          // respeita o limite de 5/min
+    const API_URL = "consulta.php?cnpj=";                       // intermediário na hospedagem (guarda a chave do CNPJá)
+    const BATCH_INTERVAL_MS = 1200;                            // pausa entre consultas da planilha
     const CACHE_TTL_MS = 24 * 60 * 60 * 1000;                  // reaproveita consultas por 24h
     const OFFICIAL_URL = "https://www8.receita.fazenda.gov.br/simplesnacional/aplicacoes.aspx?id=21";
     // ============================================================
@@ -246,66 +255,96 @@
     // ---------- Cache ----------
     function cacheGet(cnpj) {
       try {
-        const hit = JSON.parse(localStorage.getItem("simples:" + cnpj) || "null");
+        const hit = JSON.parse(localStorage.getItem("simples-v2:" + cnpj) || "null");
         return hit && Date.now() - hit.t < CACHE_TTL_MS ? hit.r : null;
       } catch { return null; }
     }
     function cacheSet(cnpj, r) {
-      try { localStorage.setItem("simples:" + cnpj, JSON.stringify({ t: Date.now(), r })); } catch {}
+      try { localStorage.setItem("simples-v2:" + cnpj, JSON.stringify({ t: Date.now(), r })); } catch {}
     }
 
     // ---------- Classificação ----------
     // Recebe a resposta da API e devolve um resultado padronizado.
-    function classify(cnpj, data) {
-      const company = data.company || {};
-      const simples = company.simples || {};
-      const simei = company.simei || {};
+    const SIMPLES_CODES = ["SIMPLES_NACIONAL", "SIMPLES_NACIONAL_HYBRID", "SIMPLES_NACIONAL_SIMEI"];
+    const today = () => new Date().toISOString().slice(0, 10);
+
+    // Situação de um tributo (IBS ou CBS) no regime regular, a partir do regime e da linha do tempo.
+    function regularStatus(reg, tributo) {
+      const tl = reg.timeline || [];
+      const datas = list => list.map(e => e.inicio).filter(Boolean).sort();
+      const opcoes = datas(tl.filter(e => e.tipo === `REGULAR_${tributo}_OPTION`));
+      const cancel = datas(tl.filter(e => e.tipo === `REGULAR_${tributo}_OPTION_CANCELLATION`));
+      const desde = reg[tributo === "IBS" ? "ibsDesde" : "cbsDesde"];
+      const ultimaOpcao = opcoes[opcoes.length - 1] || null;
+      const ultimoCancel = cancel[cancel.length - 1] || null;
+      // Opção futura ainda não cancelada
+      if (ultimaOpcao && !(ultimoCancel && ultimoCancel >= ultimaOpcao)) return { ativo: true, desde: ultimaOpcao };
+      // Já no regime regular (Simples híbrido vigente)
+      if (reg.codigo === "SIMPLES_NACIONAL_HYBRID" && desde !== undefined && desde !== null) {
+        return { ativo: true, desde, cancelamento: ultimoCancel && ultimoCancel > (desde || "") ? ultimoCancel : null };
+      }
+      return { ativo: false, cancelado: !!ultimoCancel };
+    }
+
+    // Recebe a resposta de consulta.php e devolve um resultado padronizado.
+    function classify(cnpj, d) {
+      const reg = d.regime;
       const res = {
         cnpj,
-        nome: company.name || "",
-        fantasia: data.alias || "",
-        situacao: (data.status && data.status.text) || "",
-        local: data.address ? [data.address.city, data.address.state].filter(Boolean).join("/") : "",
-        optante: simples.optant === true,
-        desde: simples.since || "",
-        mei: simei.optant === true,
-        atualizado: data.updated || "",
-        regime: "", detalhe: "", efeito: ""
+        nome: d.nome || "",
+        fantasia: d.fantasia || "",
+        situacao: d.situacao || "",
+        local: [d.cidade, d.uf].filter(Boolean).join("/"),
+        optante: false, mei: false, desde: "",
+        atualizado: d.atualizado || "",
+        regime: "", detalhe: "", efeito: "", regimeTributario: reg ? reg.nome : ""
       };
-
-      if (typeof simples.optant !== "boolean") {
+      if (!reg || !reg.codigo) {
         res.simplesTxt = "Não informado";
         res.regime = "Indeterminado";
-        res.detalhe = "A fonte não informou a situação no Simples Nacional.";
+        res.detalhe = "A fonte não informou o regime tributário. Confirme na Receita.";
         return res;
       }
-      if (!res.optante) {
+      if (!SIMPLES_CODES.includes(reg.codigo)) {
         res.simplesTxt = "Não optante";
         res.regime = "Não se aplica";
-        res.detalhe = "Empresa não optante pelo Simples Nacional.";
+        res.detalhe = reg.codigo === "NOT_APPLICABLE"
+          ? "Empresa baixada ou nula."
+          : `Empresa não optante pelo Simples Nacional${reg.nome ? ` (${reg.nome})` : ""}.`;
         return res;
       }
-      res.simplesTxt = res.mei ? "Optante (MEI)" : "Optante";
+      res.optante = true;
+      res.desde = reg.simplesDesde || "";
+      const notas = [];
+      const exclusao = (reg.timeline || []).find(e => e.tipo === "SIMPLES_NACIONAL_EXCLUSION" && (e.inicio || "") >= today());
+      if (exclusao) notas.push(`Exclusão do Simples agendada para ${formatDate(exclusao.inicio)}.`);
 
-      if (!Array.isArray(simples.events)) {
-        res.regime = "Indeterminado";
-        res.detalhe = "A fonte não informou os eventos de IBS/CBS. Confirme na Consulta Optantes.";
-        return res;
-      }
-      // Opção pelo regime regular de IBS e/ou CBS = Simples híbrido
-      const opts = simples.events.filter(e =>
-        /regime regular/i.test(e.text || "") && !/cancel|ren[uú]nc|exclus/i.test(e.text || ""));
-      if (!opts.length) {
+      if (reg.codigo === "SIMPLES_NACIONAL_SIMEI") {
+        res.mei = true;
+        res.simplesTxt = "Optante (MEI)";
+        res.desde = reg.simeiDesde || reg.simplesDesde || "";
         res.regime = "Puro";
-        res.detalhe = "IBS e CBS recolhidos por dentro do Simples (DAS).";
+        res.detalhe = ["MEI: IBS e CBS recolhidos por dentro do Simples (SIMEI).", ...notas].join(" ");
         return res;
       }
-      const regimes = [...new Set(opts.map(e => String(e.regime || "").toUpperCase()).filter(Boolean))].sort().reverse();
-      res.efeito = opts.map(e => e.from || "").filter(Boolean).sort()[0] || "";
+      res.simplesTxt = "Optante";
+      const ibs = regularStatus(reg, "IBS"), cbs = regularStatus(reg, "CBS");
+      const ativos = [["IBS", ibs], ["CBS", cbs]].filter(([, st]) => st.ativo);
+      if (!ativos.length) {
+        res.regime = "Puro";
+        res.detalhe = ["IBS e CBS recolhidos por dentro do Simples (DAS).",
+          (ibs.cancelado || cbs.cancelado) ? "A opção pelo regime regular foi cancelada." : "", ...notas].filter(Boolean).join(" ");
+        return res;
+      }
       res.regime = "Híbrido";
-      const future = res.efeito && res.efeito > new Date().toISOString().slice(0, 10);
-      res.detalhe = `Opção pelo regime regular de ${regimes.join(" e ") || "IBS/CBS"}` +
-        (res.efeito ? `${future ? ", com efeitos a partir de " : ", vigente desde "}${formatDate(res.efeito)}` : "") + ".";
+      const datas = ativos.map(([, st]) => st.desde).filter(Boolean).sort();
+      res.efeito = datas[0] || "";
+      const partes = ativos.map(([t, st]) => st.desde
+        ? `${t} ${st.desde > today() ? "a partir de" : "desde"} ${formatDate(st.desde)}`
+        : t);
+      const cancelamentos = ativos.filter(([, st]) => st.cancelamento).map(([t, st]) => `${t} em ${formatDate(st.cancelamento)}`);
+      res.detalhe = [`Regime regular de ${partes.join(" e ")}.`,
+        cancelamentos.length ? `Cancelamento agendado: ${cancelamentos.join(", ")}.` : "", ...notas].filter(Boolean).join(" ");
       return res;
     }
 
@@ -314,19 +353,27 @@
       constructor(message, retryAfter) { super(message); this.retryAfter = retryAfter; }
     }
     async function fetchCnpj(cnpj) {
-      let resp;
+      let resp, body = null;
       try {
-        resp = await fetch(PUBLIC_API + cnpj);
+        resp = await fetch(API_URL + encodeURIComponent(cnpj), { headers: { Accept: "application/json" } });
       } catch {
         throw new LookupError("Falha de conexão com o serviço de consulta.");
       }
+      try { body = await resp.json(); } catch { body = null; }
+      if (!body || typeof body.ok !== "boolean") {
+        // Sem consulta.php (ex.: página aberta fora da hospedagem com PHP)
+        throw new LookupError("Serviço de consulta não configurado nesta hospedagem (consulta.php).");
+      }
       if (resp.status === 429) {
         const ra = parseInt(resp.headers.get("Retry-After") || "", 10);
-        throw new LookupError("Limite de consultas atingido.", (ra > 0 ? ra : 60) * 1000);
+        throw new LookupError(body.erro || "Limite de consultas atingido.", (ra > 0 ? ra : 10) * 1000);
       }
-      if (resp.status === 404) throw new LookupError("CNPJ não encontrado na base.");
-      if (!resp.ok) throw new LookupError(`Erro do serviço de consulta (HTTP ${resp.status}).`);
-      return classify(cnpj, await resp.json());
+      if (!body.ok) {
+        const err = new LookupError(body.erro || `Erro do serviço de consulta (HTTP ${resp.status}).`);
+        err.fatal = ["SEM_CONFIG", "SEM_CHAVE", "CHAVE_INVALIDA", "COTA_ESGOTADA", "ORIGEM"].includes(body.codigo);
+        throw err;
+      }
+      return classify(cnpj, body.dados || {});
     }
     // Consulta com cache e novas tentativas quando o limite é atingido.
     async function lookup(cnpj, onWait) {
@@ -385,6 +432,31 @@
       if (sub) b.append(el("div", "sub", sub));
       return b;
     }
+    // Copia o CNPJ e abre a Consulta Optantes oficial (o captcha é resolvido pela pessoa).
+    async function openReceita(cnpj) {
+      const win = window.open(OFFICIAL_URL, "_blank", "noopener");
+      let copied = false;
+      try { await navigator.clipboard.writeText(cnpj); copied = true; } catch {}
+      showToast(copied
+        ? `CNPJ ${formatCnpj(cnpj)} copiado. Cole no campo da Receita e marque o captcha.`
+        : `Digite o CNPJ ${cnpj} no campo da Receita e marque o captcha.`);
+      return win;
+    }
+    function receitaButton(cnpj, label) {
+      const b = el("button", "btn small", label);
+      b.type = "button";
+      b.title = "Copia o CNPJ e abre a Consulta Optantes do Simples Nacional";
+      b.addEventListener("click", () => openReceita(cnpj));
+      return b;
+    }
+    let toastTimer;
+    function showToast(msg) {
+      const t = $("toast");
+      t.textContent = msg;
+      t.hidden = false;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { t.hidden = true; }, 6000);
+    }
     function renderSingle(r) {
       const out = $("single-result");
       out.innerHTML = "";
@@ -398,11 +470,11 @@
         r.regime === "Híbrido" && r.efeito ? "Efeitos a partir de " + formatDate(r.efeito) : ""));
       out.append(v);
       out.append(el("p", "hint", r.detalhe));
-      const foot = el("p", "hint", r.atualizado ? `Dados atualizados em ${formatDate(r.atualizado)}. ` : "");
-      const link = el("a", "", "Confirmar na Receita Federal");
-      link.href = OFFICIAL_URL; link.target = "_blank"; link.rel = "noopener";
-      foot.append(link);
-      out.append(foot);
+      if (r.atualizado) out.append(el("p", "hint", `Informação do Simples atualizada em ${formatDate(r.atualizado)}.`));
+      const row = el("div", "row");
+      row.style.marginTop = "12px";
+      row.append(receitaButton(r.cnpj, "Consultar na Receita"));
+      out.append(row);
       out.hidden = false;
     }
 
@@ -467,7 +539,7 @@
       const valid = batch.items.filter(i => i.valid);
       const unique = new Set(valid.map(i => i.cnpj)).size;
       const pendingNet = [...new Set(valid.map(i => i.cnpj))].filter(c => !cacheGet(c)).length;
-      const interval = PUBLIC_INTERVAL_MS;
+      const interval = BATCH_INTERVAL_MS;
       const mins = Math.ceil(pendingNet * interval / 60000);
       $("batch-info").textContent =
         `${batch.items.length} linha(s) lida(s) · ${unique} CNPJ(s) único(s) válido(s)` +
@@ -513,6 +585,9 @@
           if (idx === 3 && r) td.className = r.optante ? "ok" : "bad";
           tr.appendChild(td);
         });
+        const tdBtn = document.createElement("td");
+        if (i.valid) tdBtn.append(receitaButton(i.cnpj, "Consultar"));
+        tr.appendChild(tdBtn);
         tbody.appendChild(tr);
       });
     }
@@ -561,7 +636,7 @@
             : { status: "error", error: done.get(item.cnpj).error });
           continue;
         }
-        const interval = PUBLIC_INTERVAL_MS;
+        const interval = BATCH_INTERVAL_MS;
         if (!cacheGet(item.cnpj)) {
           const wait = lastNet + interval - Date.now();
           if (wait > 0) await sleep(wait);
@@ -583,6 +658,13 @@
           done.set(item.cnpj, { result });
         } catch (e) {
           lastNet = Date.now();
+          if (e.fatal) {
+            // Problema de configuração ou de cota: não adianta seguir para as próximas linhas.
+            item.status = "pending";
+            batch.paused = true;
+            batch.fatal = e.message;
+            break;
+          }
           item.status = "error";
           item.error = e.message;
           done.set(item.cnpj, { error: e.message });
@@ -594,7 +676,8 @@
       const { total, finished } = updateProgress();
       $("pause").hidden = true;
       if (finished < total) {
-        status.textContent = `Pausado em ${finished} de ${total}.`;
+        status.textContent = `Pausado em ${finished} de ${total}.` + (batch.fatal ? ` ${batch.fatal}` : "");
+        batch.fatal = "";
         $("start").hidden = false;
         $("start").textContent = "Continuar";
       } else {
