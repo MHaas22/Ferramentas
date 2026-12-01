@@ -1,6 +1,6 @@
 <?php
 /*
- * Configuração da Consulta Simples Nacional.
+ * Configuração do Radar Simples.
  *
  * Na hospedagem, este arquivo deve se chamar config.php e ficar na mesma pasta
  * que consulta.php. Ele nunca é mostrado a quem acessa a página.

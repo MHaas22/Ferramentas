@@ -1,6 +1,6 @@
 <?php
 /*
- * Intermediário da Consulta Simples Nacional (Puro ou Híbrido).
+ * Intermediário do Radar Simples (Simples Nacional: Puro ou Híbrido).
  *
  * A página (index.html / simples.html) chama este arquivo com ?cnpj=XXXXXXXXXXXXXX.
  * Ele consulta a API do CNPJá usando a chave guardada em config.php, que nunca
