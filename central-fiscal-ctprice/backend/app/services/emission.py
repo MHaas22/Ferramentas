@@ -1,0 +1,901 @@
+"""Núcleo de emissão: agendamento idempotente, fila com lease, máquina de estados.
+
+Estados do job: rascunho, aguardando_aprovacao, pendente, transmitindo, resultado_incerto,
+autorizado, rejeitado, bloqueado, cancelado.
+
+Garantias:
+- Um job por (tenant, emissor, ambiente, recorrência, competência) — índice único + ON CONFLICT.
+- Número da DPS alocado com SELECT ... FOR UPDATE na sequência; uma vez alocado e gravado
+  com o XML assinado (hash SHA-256), o MESMO documento é usado em qualquer reenvio.
+- Timeout/queda após POST → resultado_incerto → consulta pelo Id da DPS antes de qualquer
+  reenvio; sem certeza → bloqueado para revisão manual. Nunca gera outro número.
+- Rejeição fiscal não é reenviada automaticamente.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import random
+import socket
+import uuid
+from collections.abc import Callable
+from decimal import Decimal
+from zoneinfo import ZoneInfo
+
+from lxml import etree
+from sqlalchemy import and_, func, or_, select, text, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import Session
+
+from ..config import get_settings
+from ..models import (
+    Certificate, Customer, DpsSequence, EmailJob, EmissionJob, FiscalDocument, FiscalEvent, Holiday,
+    Issuer, RecurrenceAdjustment, RecurrenceOverride, RecurrenceRule, ServiceProfile, utcnow,
+)
+from ..security import decrypt
+from . import audit, storage
+from .certs import CertificadoInvalido, CertMaterial, assinar, carregar_pfx, material_simulacao, verificar_assinatura, verificar_uso
+from .dps import NS, DpsInvalida, leiaute, montar_dps, serializar, validar_snapshot, validar_xsd, xsd_dir_nfse, xsd_disponivel
+from .scheduling import data_competencia_dps, mes_anterior, ocorrencia_no_mes
+
+log = logging.getLogger("ctprice.emissao")
+WORKER_ID = f"{socket.gethostname()}-{uuid.uuid4().hex[:6]}"
+
+ClientFactory = Callable[[Session, str, CertMaterial], "object"]
+
+
+def tz() -> ZoneInfo:
+    return ZoneInfo(get_settings().timezone)
+
+
+# ============================================================================ snapshot
+def _dict_issuer(i: Issuer) -> dict:
+    return {k: getattr(i, k) for k in (
+        "cnpj", "razao_social", "inscricao_municipal", "municipio_ibge", "uf", "telefone", "email",
+        "op_simples_nacional", "reg_ap_trib_sn", "reg_especial_trib", "enviar_im_prestador")} | {
+        "p_tot_trib_sn": str(i.p_tot_trib_sn) if i.p_tot_trib_sn is not None else None}
+
+
+def _dict_customer(c: Customer) -> dict:
+    return {k: getattr(c, k) for k in (
+        "external_id", "tipo_documento", "documento", "nif", "cod_pais", "razao_social", "email", "emails_copia",
+        "telefone", "cep", "logradouro", "numero", "complemento", "bairro", "municipio_ibge", "uf", "cidade_exterior")}
+
+
+def _dict_service(s: ServiceProfile) -> dict:
+    return {
+        "id": str(s.id), "versao": s.versao, "nome": s.nome, "descricao": s.descricao,
+        "codigo_trib_nacional": s.codigo_trib_nacional, "codigo_trib_municipal": s.codigo_trib_municipal,
+        "nbs": s.nbs, "municipio_incidencia_ibge": s.municipio_incidencia_ibge, "trib_issqn": s.trib_issqn,
+        "aliquota_iss": str(s.aliquota_iss) if s.aliquota_iss is not None else None, "iss_retido": s.iss_retido,
+        "retencoes": s.retencoes, "deducoes": s.deducoes, "ibs_cbs": s.ibs_cbs,
+        # lista de cTribMun que o município de incidência administra sob o cTribNac (consulta ADN), ou None
+        "codigos_municipais": _codigos_municipais(s),
+    }
+
+
+def _codigos_municipais(s: ServiceProfile) -> list[dict] | None:
+    from sqlalchemy.orm import object_session
+    from ..fiscal import amarracao
+    db = object_session(s)
+    return amarracao.codigos_municipais(db, s.municipio_incidencia_ibge, s.codigo_trib_nacional) if db else None
+
+
+def montar_snapshot(issuer: Issuer, customer: Customer, service: ServiceProfile, valor: Decimal,
+                    competencia: dt.date, data_emissao: dt.date, descricao_extra: str | None) -> dict:
+    desc = service.descricao
+    if descricao_extra:
+        desc = f"{desc} - {descricao_extra}"
+    return {
+        "issuer": _dict_issuer(issuer), "customer": _dict_customer(customer), "service": _dict_service(service),
+        "valor": str(Decimal(valor).quantize(Decimal("0.01"))), "competencia": competencia.isoformat(),
+        "data_emissao": data_emissao.isoformat(),
+        "dcompet": data_competencia_dps(data_emissao, competencia).isoformat(),
+        "descricao": desc, "descricao_extra": descricao_extra,
+    }
+
+
+# ============================================================================ travas de ambiente
+def travas(job: EmissionJob, issuer: Issuer, rule: RecurrenceRule | None) -> str | None:
+    """Retorna o motivo do bloqueio ou None se pode transmitir."""
+    s = get_settings()
+    if not issuer.ativo:
+        return "Emissor inativo"
+    if job.ambiente != issuer.ambiente:
+        return f"Ambiente do job ({job.ambiente}) difere do ambiente atual do emissor ({issuer.ambiente})"
+    if job.ambiente == "simulado":
+        return None
+    if not issuer.emissao_api_confirmada:
+        return "Disponibilidade de emissão via API para o município/contribuinte não confirmada no cadastro"
+    if not xsd_disponivel(job.ambiente):
+        return f"XSD oficial ausente no servidor ({xsd_dir_nfse(job.ambiente)}) — transmissão bloqueada"
+    if job.ambiente == "homologacao":
+        return None if s.nfse_homologacao_habilitada else "Homologação desabilitada no servidor (NFSE_HOMOLOGACAO_HABILITADA)"
+    # produção: todas as travas
+    if s.app_env != "producao":
+        return "Servidor não está em APP_ENV=producao"
+    if not s.nfse_producao_habilitada:
+        return "Produção bloqueada no servidor (NFSE_PRODUCAO_HABILITADA=false)"
+    if not issuer.producao_autorizada:
+        return "Emissor sem autorização administrativa para produção"
+    if rule is not None and not rule.producao_autorizada:
+        return "Programação sem autorização administrativa para produção"
+    if rule is None and not job.aprovado_por:
+        return "Emissão avulsa em produção exige aprovação"
+    return None
+
+
+# ============================================================================ agendador
+def _feriados_extras(db: Session, tenant_id, municipio: str) -> set[dt.date]:
+    rows = db.scalars(select(Holiday.data).where(Holiday.tenant_id == tenant_id,
+                                                 or_(Holiday.municipio_ibge.is_(None), Holiday.municipio_ibge == municipio)))
+    return set(rows)
+
+
+def ocorrencias_regra(db: Session, rule: RecurrenceRule, issuer: Issuer, ano: int, mes: int):
+    """Ocorrência de um mês de referência (aplica reajustes, exceção e política de dia não útil)."""
+    reaj = [(a.vigente_desde, a.valor) for a in db.scalars(
+        select(RecurrenceAdjustment).where(RecurrenceAdjustment.rule_id == rule.id))]
+    ov = db.scalar(select(RecurrenceOverride).where(RecurrenceOverride.rule_id == rule.id,
+                                                    RecurrenceOverride.competencia == _comp(rule, ano, mes)))
+    ovd = {"pular": ov.pular, "valor": ov.valor, "descricao": ov.descricao, "dia": ov.dia} if ov else None
+    return ocorrencia_no_mes(
+        ano=ano, mes=mes, dia=rule.dia, hora=rule.hora, competencia_ref=rule.competencia_ref,
+        politica=rule.politica_dia_nao_util, tz=get_settings().timezone, valor_base=rule.valor,
+        reajustes=reaj, override=ovd, extras=_feriados_extras(db, rule.tenant_id, issuer.municipio_ibge),
+        data_inicio=rule.data_inicio, data_fim=rule.data_fim)
+
+
+def _comp(rule: RecurrenceRule, ano: int, mes: int) -> dt.date:
+    if rule.competencia_ref == "anterior":
+        ano, mes = mes_anterior(ano, mes)
+    return dt.date(ano, mes, 1)
+
+
+def agendar(db: Session, agora: dt.datetime | None = None, tenant_id=None) -> list[uuid.UUID]:
+    """Executado a cada minuto. Cria jobs vencidos do MÊS CORRENTE (fuso local) de forma idempotente.
+
+    Meses anteriores nunca são criados automaticamente (somente via ação manual autorizada).
+    """
+    s = get_settings()
+    agora = agora or utcnow()
+    local = agora.astimezone(tz())
+    hoje = local.date()
+    q = (select(RecurrenceRule, Issuer).join(Issuer, and_(Issuer.id == RecurrenceRule.issuer_id,
+                                                         Issuer.tenant_id == RecurrenceRule.tenant_id))
+         .where(RecurrenceRule.status == "ativa", Issuer.ativo.is_(True), RecurrenceRule.data_inicio <= hoje,
+                or_(RecurrenceRule.data_fim.is_(None), RecurrenceRule.data_fim >= hoje.replace(day=1) - dt.timedelta(days=31))))
+    if tenant_id:
+        q = q.where(RecurrenceRule.tenant_id == tenant_id)
+    criados: list[uuid.UUID] = []
+    for rule, issuer in db.execute(q).unique().all():
+        candidatos = [ocorrencias_regra(db, rule, issuer, local.year, local.month)]
+        # 'postergar' pode empurrar a emissão do mês anterior para o mês atual
+        if rule.politica_dia_nao_util == "postergar":
+            pa, pm = mes_anterior(local.year, local.month)
+            o = ocorrencias_regra(db, rule, issuer, pa, pm)
+            if o and (o.data.year, o.data.month) == (local.year, local.month):
+                candidatos.append(o)
+        for oc in candidatos:
+            if oc is None or oc.pulada or oc.quando_utc > agora:
+                continue
+            jid = _criar_job_recorrente(db, rule, issuer, oc, agora, s.tolerancia_atraso_min)
+            if jid:
+                criados.append(jid)
+    db.commit()
+    return criados
+
+
+def _criar_job_recorrente(db: Session, rule: RecurrenceRule, issuer: Issuer, oc, agora: dt.datetime,
+                          tolerancia_min: int) -> uuid.UUID | None:
+    customer, service = rule.customer, rule.service
+    snap = montar_snapshot(issuer, customer, service, oc.valor, oc.competencia, oc.data,
+                           oc.descricao_extra or rule.descricao_complementar)
+    atrasado = (agora - oc.quando_utc) > dt.timedelta(minutes=tolerancia_min) or oc.quando_utc < rule.created_at
+    erros = validar_snapshot(snap, leiaute_dps=leiaute(issuer.ambiente))
+    motivo = None
+    if erros:
+        status, motivo = "bloqueado", "Cadastro incompleto: " + "; ".join(erros)
+    elif atrasado:
+        status = "aguardando_aprovacao" if rule.politica_atraso == "aprovacao" else "bloqueado"
+        motivo = f"Emissão atrasada (prevista para {oc.quando_local:%d/%m/%Y %H:%M}) — requer aprovação"
+    elif issuer.ambiente == "producao" and not (rule.producao_autorizada and issuer.producao_autorizada):
+        status, motivo = "bloqueado", "Produção não autorizada para este emissor/programação"
+    elif rule.modo == "aprovacao":
+        status = "aguardando_aprovacao"
+    else:
+        status = "pendente"
+    jid = uuid.uuid4()
+    stmt = pg_insert(EmissionJob).values(
+        id=jid, tenant_id=rule.tenant_id, issuer_id=issuer.id, rule_id=rule.id, customer_id=customer.id,
+        origem="recorrente", competencia=oc.competencia, ambiente=issuer.ambiente, status=status,
+        status_motivo=motivo, agendado_para=oc.quando_utc, atrasado=atrasado, snapshot=snap, valor=oc.valor,
+        next_attempt_at=oc.quando_utc,
+    ).on_conflict_do_nothing(
+        index_elements=["tenant_id", "issuer_id", "ambiente", "rule_id", "competencia"],
+        index_where=text("rule_id IS NOT NULL AND NOT liberado"),
+    ).returning(EmissionJob.id)
+    res = db.execute(stmt).scalar()
+    if res:
+        audit.registrar(db, "job.criado", tenant_id=rule.tenant_id, entidade="emission_job", entidade_id=res,
+                        detalhes={"competencia": oc.competencia.isoformat(), "status": status, "atrasado": atrasado})
+    return res
+
+
+# ============================================================================ fila / lease
+def recuperar_leases(db: Session, agora: dt.datetime | None = None) -> int:
+    """Após queda do worker: jobs 'transmitindo' com lease vencido.
+    Se já houve tentativa de transmissão → resultado_incerto (consulta antes de reenviar)."""
+    agora = agora or utcnow()
+    db.expire_all()
+    n = 0
+    for job in db.scalars(select(EmissionJob).where(EmissionJob.status == "transmitindo",
+                                                     EmissionJob.lease_until < agora).with_for_update(skip_locked=True)):
+        doc = db.get(FiscalDocument, job.document_id) if job.document_id else None
+        if doc and doc.transmitido_em:
+            job.status, job.status_motivo = "resultado_incerto", "Worker interrompido após envio — consultar situação"
+            doc.status = "resultado_incerto"
+        else:
+            job.status, job.status_motivo = "pendente", "Worker interrompido antes do envio — retomado"
+        job.lease_owner = job.lease_until = None
+        job.next_attempt_at = agora
+        n += 1
+        audit.registrar(db, "job.lease_recuperado", tenant_id=job.tenant_id, entidade="emission_job", entidade_id=job.id,
+                        detalhes={"novo_status": job.status})
+    db.commit()
+    return n
+
+
+def _claim(db: Session, status: str, agora: dt.datetime, worker: str) -> EmissionJob | None:
+    s = get_settings()
+    sub = (select(EmissionJob.id).where(EmissionJob.status == status,
+                                        or_(EmissionJob.next_attempt_at.is_(None), EmissionJob.next_attempt_at <= agora),
+                                        EmissionJob.agendado_para <= agora)
+           .order_by(EmissionJob.agendado_para).limit(1).with_for_update(skip_locked=True)).scalar_subquery()
+    novo = "transmitindo" if status == "pendente" else status
+    jid = db.execute(update(EmissionJob).where(EmissionJob.id == sub).values(
+        status=novo, lease_owner=worker, lease_until=agora + dt.timedelta(seconds=s.worker_lease_s),
+        updated_at=agora).returning(EmissionJob.id)).scalar()
+    db.commit()
+    db.expire_all()  # sessão de worker é longa: sempre reler o estado atual do banco
+    return db.get(EmissionJob, jid) if jid else None
+
+
+def _backoff(tentativa: int) -> dt.timedelta:
+    base = min(60 * (2 ** max(tentativa - 1, 0)), 3600)
+    return dt.timedelta(seconds=base + random.uniform(0, base * 0.3))
+
+
+# ============================================================================ certificados
+def material_certificado(db: Session, issuer: Issuer, ambiente: str) -> CertMaterial:
+    if ambiente == "simulado":
+        return material_simulacao(storage.root())
+    cert = db.scalar(select(Certificate).where(Certificate.issuer_id == issuer.id, Certificate.tenant_id == issuer.tenant_id,
+                                               Certificate.ativo.is_(True)).order_by(Certificate.not_after.desc()))
+    if not cert:
+        raise CertificadoInvalido("Emissor sem certificado A1 ativo")
+    mat = carregar_pfx(decrypt(cert.pfx_enc), decrypt(cert.senha_enc).decode())
+    verificar_uso(mat.info, issuer.cnpj)
+    return mat
+
+
+def cliente_padrao(db: Session, ambiente: str, mat: CertMaterial):
+    from .sefin import SefinHttp, SimuladorSefin
+    if ambiente == "simulado":
+        return SimuladorSefin(db)
+    return SefinHttp(ambiente, mat.cert_pem, mat.key_pem, mat.chain_pem)
+
+
+# ============================================================================ processamento
+def _bloquear(db: Session, job: EmissionJob, motivo: str, doc: FiscalDocument | None = None):
+    job.status, job.status_motivo = "bloqueado", motivo[:600]
+    job.lease_owner = job.lease_until = None
+    if doc:
+        doc.status = "bloqueado"
+    audit.registrar(db, "job.bloqueado", tenant_id=job.tenant_id, entidade="emission_job", entidade_id=job.id,
+                    detalhes={"motivo": motivo})
+    db.commit()
+
+
+def _alocar_numero(db: Session, issuer: Issuer, ambiente: str) -> int:
+    db.execute(pg_insert(DpsSequence).values(id=uuid.uuid4(), tenant_id=issuer.tenant_id, issuer_id=issuer.id,
+                                             ambiente=ambiente, serie=issuer.serie_dps, ultimo_numero=0)
+               .on_conflict_do_nothing(constraint="uq_dps_sequence"))
+    seq = db.scalar(select(DpsSequence).where(DpsSequence.issuer_id == issuer.id, DpsSequence.ambiente == ambiente,
+                                              DpsSequence.serie == issuer.serie_dps).with_for_update())
+    seq.ultimo_numero = int(seq.ultimo_numero) + 1
+    return int(seq.ultimo_numero)
+
+
+def preparar_documento(db: Session, job: EmissionJob, issuer: Issuer, mat: CertMaterial) -> FiscalDocument:
+    """Aloca número, monta, valida, assina e grava XML imutável — tudo numa transação."""
+    numero = _alocar_numero(db, issuer, job.ambiente)
+    agora_local = utcnow().astimezone(tz()).replace(microsecond=0)
+    xml, ident = montar_dps(job.snapshot, ambiente=job.ambiente, serie=issuer.serie_dps, numero=numero, dh_emissao=agora_local)
+    obrigatorio = job.ambiente != "simulado"
+    if obrigatorio or xsd_disponivel(job.ambiente):
+        erros = validar_xsd(xml, assinado=False, ambiente=job.ambiente)
+        if erros:
+            raise DpsInvalida(["XSD (antes da assinatura): " + e for e in erros[:10]])
+    assinado = assinar(xml, ident, mat)
+    verificar_assinatura(assinado, mat.cert_pem)
+    if obrigatorio or xsd_disponivel(job.ambiente):
+        erros = validar_xsd(assinado, assinado=True, ambiente=job.ambiente)
+        if erros:
+            raise DpsInvalida(["XSD (após assinatura): " + e for e in erros[:10]])
+    data = serializar(assinado)
+    rel = f"{job.tenant_id}/{issuer.id}/{job.ambiente}/{job.competencia:%Y-%m}/{ident}-dps.xml"
+    storage.write_once(rel, data)
+    sn = job.snapshot
+    doc = FiscalDocument(
+        tenant_id=job.tenant_id, issuer_id=issuer.id, job_id=job.id, customer_id=job.customer_id,
+        ambiente=job.ambiente, serie=issuer.serie_dps, numero_dps=numero, id_dps=ident, competencia=job.competencia,
+        valor_servico=Decimal(sn["valor"]), tomador_nome=sn["customer"]["razao_social"],
+        tomador_documento=sn["customer"].get("documento") or sn["customer"].get("nif"),
+        status="transmitindo", xml_dps_path=rel, xml_dps_sha256=storage.sha256(data))
+    db.add(doc)
+    db.flush()
+    job.document_id = doc.id
+    return doc
+
+
+def processar_um(db: Session, client_factory: ClientFactory | None = None, worker: str = WORKER_ID,
+                 agora: dt.datetime | None = None) -> EmissionJob | None:
+    from .sefin import FalhaTransitoria
+    s = get_settings()
+    agora = agora or utcnow()
+    from ..fiscal.dfe import pausa_geral
+    if pausa_geral(db):
+        return None
+    job = _claim(db, "pendente", agora, worker)
+    if not job:
+        return None
+    issuer = db.get(Issuer, job.issuer_id)
+    rule = db.get(RecurrenceRule, job.rule_id) if job.rule_id else None
+    doc = db.get(FiscalDocument, job.document_id) if job.document_id else None
+
+    motivo = travas(job, issuer, rule)
+    if motivo:
+        _bloquear(db, job, motivo, doc)
+        return job
+    try:
+        mat = material_certificado(db, issuer, job.ambiente)
+    except Exception as e:  # certificado vencido / inexistente / chave mestra
+        _bloquear(db, job, f"Certificado: {e}", doc)
+        return job
+
+    if doc is None:
+        try:
+            doc = preparar_documento(db, job, issuer, mat)
+            db.commit()
+        except DpsInvalida as e:
+            db.rollback()  # devolve o número
+            job = db.get(EmissionJob, job.id)
+            _bloquear(db, job, "DPS inválida: " + str(e))
+            return job
+    elif storage.sha256(storage.read(doc.xml_dps_path)) != doc.xml_dps_sha256:
+        _bloquear(db, job, "Hash do XML assinado não confere — arquivo alterado", doc)
+        return job
+
+    # Marca o envio ANTES do POST: se o processo cair daqui em diante, o estado vira incerto.
+    doc.transmitido_em = utcnow()
+    doc.status = "transmitindo"
+    db.commit()
+
+    client = (client_factory or cliente_padrao)(db, job.ambiente, mat)
+    xml = storage.read(doc.xml_dps_path)
+    try:
+        res = client.enviar_dps(xml)
+    except FalhaTransitoria as e:
+        db.rollback()
+        doc.transmitido_em = None  # requisição comprovadamente não entregue
+        if job.tentativas >= s.max_tentativas_transitorias:
+            _bloquear(db, job, f"Falhas transitórias repetidas: {e}", doc)
+            return job
+        job.status, job.status_motivo = "pendente", f"Falha transitória: {str(e)[:200]}"
+        job.next_attempt_at = agora + _backoff(job.tentativas)
+        job.lease_owner = job.lease_until = None
+        doc.status = "pendente"
+        db.commit()
+        return job
+    except Exception as e:  # qualquer erro inesperado após possível envio → incerto
+        db.rollback()
+        res = None
+        _marcar_incerto(db, job, doc, f"Erro após envio: {type(e).__name__}", agora)
+        return job
+    aplicar_resultado(db, job, doc, res, client, agora)
+    return job
+
+
+def _marcar_incerto(db: Session, job: EmissionJob, doc: FiscalDocument, motivo: str, agora: dt.datetime | None = None):
+    job.status, job.status_motivo = "resultado_incerto", motivo[:600]
+    job.next_attempt_at = (agora or utcnow()) + dt.timedelta(minutes=2)
+    job.lease_owner = job.lease_until = None
+    doc.status = "resultado_incerto"
+    audit.registrar(db, "job.resultado_incerto", tenant_id=job.tenant_id, entidade="emission_job", entidade_id=job.id,
+                    detalhes={"motivo": motivo, "id_dps": doc.id_dps})
+    db.commit()
+
+
+def _codigos_duplicidade() -> set[str]:
+    import os
+    extra = {c.strip() for c in os.getenv("SEFIN_CODIGOS_DUPLICIDADE", "").split(",") if c.strip()}
+    return {"SIM-DUP"} | extra
+
+
+def aplicar_resultado(db: Session, job: EmissionJob, doc: FiscalDocument, res, client,
+                      agora: dt.datetime | None = None) -> None:
+    doc.ultima_resposta = {"tipo": res.tipo, "http": res.http_status, "mensagens": res.mensagens[:20],
+                           "bruto": res.bruto}
+    if res.tipo == "autorizado":
+        _autorizar(db, job, doc, res.chave_acesso, res.xml_nfse, res.numero_nfse, client)
+        return
+    if res.tipo == "incerto":
+        _marcar_incerto(db, job, doc, "Resposta ambígua (timeout/erro de servidor) após o envio", agora)
+        return
+    codigos = {str(m.get("codigo") or m.get("Codigo") or "") for m in res.mensagens if isinstance(m, dict)}
+    if codigos & _codigos_duplicidade():
+        _marcar_incerto(db, job, doc, "Servidor informou DPS já recebida — consultando situação", agora)
+        return
+    job.status = doc.status = "rejeitado"
+    job.status_motivo = "; ".join(f"{m.get('codigo') or m.get('Codigo')}: {m.get('descricao') or m.get('Descricao')}"
+                                  for m in res.mensagens if isinstance(m, dict))[:600] or "Rejeitada"
+    job.lease_owner = job.lease_until = None
+    audit.registrar(db, "job.rejeitado", tenant_id=job.tenant_id, entidade="emission_job", entidade_id=job.id,
+                    detalhes={"codigos": ",".join(sorted(codigos))})
+    db.commit()
+
+
+def _autorizar(db: Session, job: EmissionJob, doc: FiscalDocument, chave: str, xml_nfse: bytes | None,
+               numero: str | None, client) -> None:
+    if xml_nfse is None:
+        xml_nfse = client.obter_nfse(chave)
+    base = doc.xml_dps_path.rsplit("/", 1)[0]
+    if xml_nfse:
+        doc.xml_nfse_path = storage.write_new_version(f"{base}/{chave}-nfse.xml", xml_nfse)
+        if not numero:
+            try:
+                numero = etree.fromstring(xml_nfse).findtext(f".//{{{NS}}}nNFSe")
+            except Exception:
+                numero = None
+    # DANFSe: gerado pela Central sob demanda a partir deste XML (NT 008/2026; API nacional suspensa)
+    doc.chave_acesso, doc.numero_nfse = chave, numero
+    doc.status = job.status = "autorizado"
+    doc.autorizado_em = utcnow()
+    job.status_motivo = None
+    job.lease_owner = job.lease_until = None
+    audit.registrar(db, "job.autorizado", tenant_id=job.tenant_id, entidade="emission_job", entidade_id=job.id,
+                    detalhes={"chave": chave, "ambiente": job.ambiente})
+    # e-mail ao tomador só quando o usuário clica em "Enviar por e-mail" (Michael, 28/11/2026)
+    db.commit()
+
+
+class DanfseIndisponivel(Exception):
+    """O ADN não entregou o DANFSe oficial agora (ainda não gerado, fora do ar etc.)."""
+
+
+def obter_danfse(db: Session, doc: FiscalDocument) -> str:
+    """DANFSe v2.0 gerado pela Central a partir do XML da NFS-e autorizada, conforme a NT SE/CGNFS-e 008/2026
+    (a API nacional que gerava o PDF foi suspensa em 03/08/2026). Guarda e devolve o caminho no storage.
+    Levanta DanfseIndisponivel quando falta o XML da NFS-e; não faz commit."""
+    from ..fiscal import danfse
+    if doc.danfse_path and storage.exists(doc.danfse_path):
+        return doc.danfse_path
+    if not (doc.xml_nfse_path and storage.exists(doc.xml_nfse_path)):
+        raise DanfseIndisponivel("XML da NFS-e não está guardado")
+    nomes = {}
+    for m in (db.get(Issuer, doc.issuer_id), db.get(Customer, doc.customer_id) if doc.customer_id else None):
+        if m is not None and m.municipio_ibge and m.municipio_nome:
+            nomes[m.municipio_ibge] = m.municipio_nome
+    try:
+        pdf = danfse.gerar(storage.read(doc.xml_nfse_path), municipios=nomes, cancelada=doc.status == "cancelado",
+                           simulado=doc.ambiente == "simulado")
+    except danfse.DanfseErro as e:
+        raise DanfseIndisponivel(str(e)) from None
+    base = doc.xml_dps_path.rsplit("/", 1)[0]
+    doc.danfse_path = storage.write_new_version(f"{base}/{doc.chave_acesso}-danfse.pdf", pdf)
+    audit.registrar(db, "documento.danfse_gerado", tenant_id=doc.tenant_id, entidade="fiscal_document", entidade_id=doc.id,
+                    detalhes={"padrao": "NT 008/2026 v1.02"})
+    return doc.danfse_path
+
+
+def enfileirar_email(db: Session, doc: FiscalDocument, cust: dict, envio: str = "1") -> bool:
+    """Somente para nota autorizada, a pedido do usuário. Idempotente pela chave (documento, envio):
+    o mesmo clique repetido não duplica; um novo envio explícito usa outro número."""
+    if doc.status != "autorizado":
+        return False
+    dest = [e.strip() for e in ([cust.get("email")] + (cust.get("emails_copia") or "").split(",")) if e and e.strip()]
+    if not dest:
+        return False
+    db.execute(pg_insert(EmailJob).values(
+        id=uuid.uuid4(), tenant_id=doc.tenant_id, document_id=doc.id, destinatarios=",".join(dest)[:800],
+        idempotency_key=f"{doc.id}:envio:{envio}", status="pendente", next_attempt_at=utcnow(),
+    ).on_conflict_do_nothing(index_elements=["idempotency_key"]))
+    return True
+
+
+def resolver_incerto(db: Session, client_factory: ClientFactory | None = None, worker: str = WORKER_ID,
+                     agora: dt.datetime | None = None) -> EmissionJob | None:
+    s = get_settings()
+    agora = agora or utcnow()
+    from ..fiscal.dfe import pausa_geral
+    if pausa_geral(db):
+        return None
+    job = _claim(db, "resultado_incerto", agora, worker)
+    if not job:
+        return None
+    issuer = db.get(Issuer, job.issuer_id)
+    doc = db.get(FiscalDocument, job.document_id)
+    try:
+        mat = material_certificado(db, issuer, job.ambiente)
+    except Exception as e:
+        _bloquear(db, job, f"Certificado (consulta): {e}", doc)
+        return job
+    client = (client_factory or cliente_padrao)(db, job.ambiente, mat)
+    cons = client.consultar_dps(doc.id_dps)
+    job.consultas_incerto += 1
+    if cons.situacao == "encontrada" and cons.chave_acesso:
+        _autorizar(db, job, doc, cons.chave_acesso, None, None, client)
+        return job
+    if job.consultas_incerto >= s.max_consultas_incerto:
+        detalhe = "não localizada" if cons.situacao == "nao_encontrada" else (cons.detalhe or "erro")
+        _bloquear(db, job, f"Situação da DPS sem certeza após {job.consultas_incerto} consultas ({detalhe}). "
+                           "Revisão manual: consulte no portal antes de reenviar a MESMA DPS.", doc)
+        return job
+    job.lease_owner = job.lease_until = None
+    job.next_attempt_at = agora + dt.timedelta(minutes=2 * job.consultas_incerto)
+    db.commit()
+    return job
+
+
+# ============================================================================ eventos (cancelamento)
+COD_EVENTO_CANCELAMENTO = "101101"  # e101101 — conferido no XSD pedRegEvento v1.01 (28/11/2026)
+
+
+def montar_pedido_cancelamento(doc: FiscalDocument, issuer: Issuer, cod_motivo: str, motivo: str, n_ped: int = 1):
+    from .dps import tp_amb
+    root = etree.Element(f"{{{NS}}}pedRegEvento", nsmap={None: NS})
+    root.set("versao", "1.01")
+    # Leiaute 1.01 (TSIdPedRegEvt, 59 posições): "PRE" + chave da NFS-e (50) + tipo do evento (6).
+    # O XSD não admite mais nPedRegEvento no Id nem como elemento; n_ped mantido só por compatibilidade.
+    ident = f"PRE{doc.chave_acesso}{COD_EVENTO_CANCELAMENTO}"
+    inf = etree.SubElement(root, f"{{{NS}}}infPedReg")
+    inf.set("Id", ident)
+    for tag, val in (("tpAmb", tp_amb(doc.ambiente)), ("verAplic", get_settings().ver_aplic),
+                     ("dhEvento", utcnow().astimezone(tz()).isoformat(timespec="seconds")),
+                     ("CNPJAutor", issuer.cnpj), ("chNFSe", doc.chave_acesso)):
+        etree.SubElement(inf, f"{{{NS}}}{tag}").text = val
+    ev = etree.SubElement(inf, f"{{{NS}}}e{COD_EVENTO_CANCELAMENTO}")
+    etree.SubElement(ev, f"{{{NS}}}xDesc").text = "Cancelamento de NFS-e"
+    etree.SubElement(ev, f"{{{NS}}}cMotivo").text = cod_motivo
+    etree.SubElement(ev, f"{{{NS}}}xMotivo").text = motivo[:255]
+    return root, ident
+
+
+EVENTO_REENVIOS = 3  # resultado incerto: reenvia o MESMO pedido assinado (mesmo Id) até 3 vezes
+EVENTO_ESPERA = dt.timedelta(minutes=5)
+
+
+def processar_evento(db: Session, client_factory: ClientFactory | None = None,
+                     agora: dt.datetime | None = None) -> FiscalEvent | None:
+    agora = agora or utcnow()
+    db.expire_all()
+    ev = db.scalar(select(FiscalEvent).where(or_(
+        FiscalEvent.status == "pendente",
+        and_(FiscalEvent.status == "resultado_incerto", FiscalEvent.updated_at <= agora - EVENTO_ESPERA,
+             func.coalesce(FiscalEvent.resposta["envios"].as_integer(), 1) < EVENTO_REENVIOS)))
+                   .order_by(FiscalEvent.created_at).limit(1).with_for_update(skip_locked=True))
+    if not ev:
+        return None
+    doc = db.get(FiscalDocument, ev.document_id)
+    issuer = db.get(Issuer, doc.issuer_id)
+    job = db.get(EmissionJob, doc.job_id)
+    if doc.status != "autorizado" or not doc.chave_acesso:
+        ev.status, ev.resposta = "rejeitado", {"erro": "Documento não está autorizado"}
+        db.commit()
+        return ev
+    if job.ambiente != issuer.ambiente:
+        ev.status, ev.resposta = "rejeitado", {"erro": "Ambiente do documento difere do emissor"}
+        db.commit()
+        return ev
+    base = doc.xml_dps_path.rsplit("/", 1)[0]
+    envios = int((ev.resposta or {}).get("envios") or 0)
+    try:
+        mat = material_certificado(db, issuer, doc.ambiente)
+        if ev.xml_pedido_path and storage.exists(ev.xml_pedido_path):
+            assinado = storage.read(ev.xml_pedido_path)  # reenvio: o mesmo pedido, nunca um segundo pedido
+        else:
+            xml, ident = montar_pedido_cancelamento(doc, issuer, ev.codigo_motivo or "9", ev.motivo)
+            assinado = serializar(assinar(xml, ident, mat))
+            ev.xml_pedido_path = storage.write_once(f"{base}/{doc.chave_acesso}-ped-canc-{ev.id.hex[:8]}.xml", assinado)
+    except Exception as e:
+        ev.status, ev.resposta = "rejeitado", {"erro": str(e)[:300]}
+        db.commit()
+        return ev
+    ev.resposta = {**(ev.resposta or {}), "envios": envios + 1}
+    db.commit()
+    client = (client_factory or cliente_padrao)(db, doc.ambiente, mat)
+    try:
+        res = client.registrar_evento(doc.chave_acesso, assinado)
+    except Exception as e:  # noqa: BLE001 — rede: não se sabe se o Sistema Nacional recebeu
+        from .sefin import Resultado
+        res = Resultado("incerto", mensagens=[{"codigo": "REDE", "descricao": f"{type(e).__name__}: {str(e)[:200]}"}])
+    ev.resposta = {"tipo": res.tipo, "mensagens": res.mensagens[:20], "bruto": res.bruto, "envios": envios + 1}
+    if res.tipo == "autorizado":
+        ev.status = "registrado"
+        if res.xml_nfse:
+            ev.xml_evento_path = storage.write_new_version(f"{base}/{doc.chave_acesso}-evento-canc-{ev.id.hex[:8]}.xml", res.xml_nfse)
+        doc.status = job.status = "cancelado"
+        doc.danfse_path = None  # o próximo DANFSe sai com a marca d'água CANCELADA (NT 008, 2.5.1)
+        doc.cancelado_em = utcnow()
+        db.execute(update(EmailJob).where(EmailJob.document_id == doc.id, EmailJob.status == "pendente")
+                   .values(status="cancelado"))
+        audit.registrar(db, "nfse.cancelada", tenant_id=doc.tenant_id, entidade="fiscal_document", entidade_id=doc.id)
+    elif res.tipo == "incerto":
+        ev.status = "resultado_incerto"
+    else:
+        ev.status = "rejeitado"
+    db.commit()
+    return ev
+
+
+# ============================================================================ ações manuais
+class AcaoInvalida(ValueError):
+    pass
+
+
+def aprovar(db: Session, job: EmissionJob, user_id, role: str) -> None:
+    if job.status not in ("aguardando_aprovacao", "rascunho"):
+        raise AcaoInvalida("Somente jobs aguardando aprovação/rascunho podem ser aprovados")
+    if job.ambiente == "producao" and role != "admin":
+        raise AcaoInvalida("Aprovação em produção exige perfil administrador")
+    erros = validar_snapshot(job.snapshot, leiaute_dps=leiaute(job.ambiente))
+    if erros:
+        raise AcaoInvalida("Cadastro incompleto: " + "; ".join(erros))
+    job.status, job.status_motivo = "pendente", None
+    job.aprovado_por, job.aprovado_em = user_id, utcnow()
+    job.next_attempt_at = utcnow()
+    if job.agendado_para > utcnow() and job.origem != "recorrente":
+        job.agendado_para = utcnow()
+
+
+def descartar(db: Session, job: EmissionJob) -> None:
+    if job.document_id and job.status != "rejeitado":  # rejeição definitiva da SEFIN: nenhuma NFS-e foi gerada
+        doc = db.get(FiscalDocument, job.document_id)
+        if doc and doc.transmitido_em is not None:
+            raise AcaoInvalida("Documento já transmitido: use consulta/cancelamento fiscal, não descarte local")
+    if job.status not in ("rascunho", "aguardando_aprovacao", "bloqueado", "pendente", "rejeitado"):
+        raise AcaoInvalida(f"Não é possível descartar job em '{job.status}'")
+    job.status, job.status_motivo = "cancelado", DESCARTADO
+
+
+DESCARTADO = "Descartado pelo usuário (sem efeito fiscal)"
+
+
+def reprogramar(db: Session, job: EmissionJob) -> None:
+    """Libera a competência de um job recorrente descartado para o agendador gerá-la de novo.
+
+    Só vale para job descartado (cancelado sem efeito fiscal). O novo job usa a configuração atual da
+    programação (dia, hora, valor); se o horário já passou, entra como atrasado e pede aprovação.
+    """
+    if not job.rule_id:
+        raise AcaoInvalida("Só emissões de programação podem ser reprogramadas; para avulsa, faça nova emissão")
+    if job.status != "cancelado" or job.status_motivo != DESCARTADO:
+        raise AcaoInvalida("Só é possível reprogramar uma emissão descartada")
+    if job.liberado:
+        raise AcaoInvalida("Esta competência já foi reprogramada")
+    if job.document_id:
+        doc = db.get(FiscalDocument, job.document_id)
+        if doc and doc.status in ("autorizado", "cancelado", "resultado_incerto", "transmitindo"):
+            raise AcaoInvalida("Já existe NFS-e para esta emissão: não é possível reprogramar")
+    ativo = db.scalar(select(EmissionJob.id).where(
+        EmissionJob.tenant_id == job.tenant_id, EmissionJob.issuer_id == job.issuer_id,
+        EmissionJob.ambiente == job.ambiente, EmissionJob.rule_id == job.rule_id,
+        EmissionJob.competencia == job.competencia, EmissionJob.liberado.is_(False), EmissionJob.id != job.id))
+    if ativo:
+        raise AcaoInvalida("Já existe outra emissão desta programação para a competência")
+    rule = db.get(RecurrenceRule, job.rule_id)
+    if rule is None or rule.status != "ativa":
+        raise AcaoInvalida("A programação não está ativa")
+    job.liberado = True
+    job.status_motivo = DESCARTADO + " — competência reprogramada"
+
+
+def _dados_atuais(db: Session, job: EmissionJob):
+    """Cadastro atual do job (emissor, tomador, serviço, valor) para refazer ou conferir a nota."""
+    issuer = db.get(Issuer, job.issuer_id)
+    if job.rule_id:
+        rule = db.get(RecurrenceRule, job.rule_id)
+        oc = ocorrencias_regra(db, rule, issuer, job.agendado_para.astimezone(tz()).year,
+                               job.agendado_para.astimezone(tz()).month)
+        cust, serv = rule.customer, rule.service
+        valor = oc.valor if oc else job.valor
+        desc = (oc.descricao_extra if oc else None) or rule.descricao_complementar
+        data_em = oc.data if oc else job.agendado_para.astimezone(tz()).date()
+    else:
+        cust = db.get(Customer, job.customer_id)
+        serv = db.get(ServiceProfile, uuid.UUID(job.snapshot["service"]["id"]))
+        valor, desc, data_em = job.valor, job.snapshot.get("descricao_extra"), utcnow().astimezone(tz()).date()
+    return issuer, cust, serv, valor, desc, data_em
+
+
+ONDE = {
+    "emissor": "Cadastros › Emissores",
+    "tomador": "Cadastros › Tomadores",
+    "servico": "Cadastros › Serviços (NFS-e)",
+    "nota": "a própria nota: descarte e crie de novo com o valor certo",
+}
+
+
+def _onde(msg: str) -> str:
+    m = msg.lower()
+    if "perfil de serviço" in m:
+        return "servico"
+    if "tomador" in m:
+        return "tomador"
+    if "valor do serviço" in m:
+        return "nota"
+    if "emissor" in m or "simples nacional" in m or "me/epp" in m:
+        return "emissor"
+    return "servico"
+
+
+def diagnosticar(snapshot: dict, job: EmissionJob, ambiente: str) -> list[dict]:
+    """Pendências do cadastro com o lugar onde corrigir (emissor, tomador, serviço ou a própria nota)."""
+    ids = {"emissor": str(job.issuer_id), "tomador": str(job.customer_id) if job.customer_id else None,
+           "servico": (snapshot.get("service") or {}).get("id"), "nota": str(job.id)}
+    out = []
+    for e in validar_snapshot(snapshot, leiaute_dps=leiaute(ambiente)):
+        onde = _onde(e)
+        out.append({"mensagem": e, "onde": onde, "onde_rotulo": ONDE[onde], "id": ids[onde]})
+    return out
+
+
+def corrigir_formatacao(db: Session, issuer: Issuer, cust: Customer | None) -> list[str]:
+    """Tira máscara de telefone, CEP e CPF/CNPJ do emissor e do tomador (o XSD só aceita dígitos).
+    Correção segura: o valor continua o mesmo, só sai a pontuação."""
+    from ..security import limpar_documento, limpar_telefone
+    feitas: list[str] = []
+
+    def _ajustar(obj, campo, novo, rotulo, onde):
+        velho = getattr(obj, campo)
+        if velho and novo != velho:
+            setattr(obj, campo, novo)
+            feitas.append(f"{rotulo} do {onde} sem pontuação: {velho} → {novo}")
+
+    for obj, onde in ((issuer, "emissor"), (cust, "tomador")):
+        if obj is None:
+            continue
+        _ajustar(obj, "telefone", limpar_telefone(obj.telefone), "Telefone", onde)
+        if onde == "emissor" or getattr(obj, "tipo_documento", None) != "EXTERIOR":
+            _ajustar(obj, "cep", limpar_documento(obj.cep) or None, "CEP", onde)
+    if cust is not None and cust.tipo_documento in ("CPF", "CNPJ") and cust.documento:
+        _ajustar(cust, "documento", limpar_documento(cust.documento), cust.tipo_documento, "tomador")
+    if feitas:
+        audit.registrar(db, "cadastro.formatacao_corrigida", tenant_id=issuer.tenant_id, entidade="issuer",
+                        entidade_id=issuer.id, detalhes={"correcoes": feitas})
+    return feitas
+
+
+def corrigir_cadastro(db: Session, issuer: Issuer, serv: ServiceProfile) -> list[str]:
+    """Correções que têm uma única resposta certa a partir de dado oficial; o resto fica para o usuário.
+    Nunca completa código com zero nem escolhe entre várias opções."""
+    from ..fiscal import amarracao, lista_servicos
+    feitas: list[str] = []
+    ctn, ctm = serv.codigo_trib_nacional, serv.codigo_trib_municipal
+    if ctm and issuer.op_simples_nacional == "2":
+        serv.codigo_trib_municipal = None
+        feitas.append(f"Código municipal {ctm} retirado do serviço: emissor MEI não informa código municipal (E0313)")
+    elif ctm == amarracao.SEM_DESDOBRO:
+        serv.codigo_trib_municipal = None
+        feitas.append("Código municipal 000 (sem desdobro) retirado do serviço: ele não vai na nota")
+    elif ctn and issuer.op_simples_nacional != "2":
+        lista = amarracao.codigos_municipais(db, serv.municipio_incidencia_ibge or issuer.municipio_ibge, ctn)
+        if lista is not None:
+            validos = [c["codigo"] for c in lista if c["codigo"] != amarracao.SEM_DESDOBRO]
+            if ctm not in validos and len(validos) == 1:
+                serv.codigo_trib_municipal = validos[0]
+                feitas.append(f"Código municipal {'trocado de ' + ctm + ' para' if ctm else 'preenchido com'} "
+                              f"{validos[0]}, o único que o município administra para o cTribNac {ctn} (ADN)")
+            elif ctm and not validos:
+                serv.codigo_trib_municipal = None
+                feitas.append(f"Código municipal {ctm} retirado: o município não tem desdobro para o cTribNac {ctn} (ADN)")
+    if issuer.op_simples_nacional == "2":  # MEI: regras E0583, E0600 e E0676 têm uma única resposta
+        if serv.iss_retido:
+            serv.iss_retido = False
+            feitas.append("Retenção do ISS desmarcada no serviço: emissor MEI não pode ter ISS retido (E0583)")
+        if serv.retencoes:
+            serv.retencoes = {}
+            feitas.append("Retenções federais apagadas do serviço: emissor MEI não informa tributos federais (E0676)")
+    if ctn and lista_servicos.servico(ctn):
+        nbs = [n["codigo"] for n in lista_servicos.nbs_correlatas(ctn)]
+        if len(nbs) == 1 and serv.nbs != nbs[0]:
+            feitas.append(f"NBS {'trocada de ' + serv.nbs + ' para' if serv.nbs else 'preenchida com'} {nbs[0]}, "
+                          f"a única ligada ao cTribNac {ctn} no Anexo VIII")
+            serv.nbs = nbs[0]
+    if feitas:
+        serv.versao += 1
+        serv.revisado_por = serv.revisado_em = None  # alteração exige nova revisão fiscal
+        audit.registrar(db, "servico.corrigido_automaticamente", tenant_id=serv.tenant_id, entidade="service",
+                        entidade_id=serv.id, detalhes={"correcoes": feitas})
+    return feitas
+
+
+def reprocessar(db: Session, job: EmissionJob) -> dict:
+    """Bloqueado sem documento → aplica as correções seguras, refaz o snapshot com o cadastro atual e confere.
+    Sem pendências volta para aprovação; com pendências fica bloqueado dizendo onde corrigir.
+    Bloqueado com documento → volta para consulta (resultado_incerto), sem novo número.
+    Rejeitado pela SEFIN (rejeição definitiva, nenhuma NFS-e gerada) → a DPS rejeitada fica guardada como
+    histórico e o job segue como o bloqueado sem documento; a nova DPS recebe o próximo número."""
+    if job.status not in ("bloqueado", "rejeitado"):
+        raise AcaoInvalida("Somente notas bloqueadas ou rejeitadas podem ser reprocessadas")
+    correcao_emissor: list[str] = []
+    if job.status == "rejeitado":
+        issuer_rej = db.get(Issuer, job.issuer_id)
+        if "E0120" in (job.status_motivo or "") and issuer_rej.enviar_im_prestador:
+            issuer_rej.enviar_im_prestador = False
+            correcao_emissor.append("Envio da IM do prestador desligado no emissor: a SEFIN rejeitou com E0120 "
+                                    "(IM sem informações complementares no CNC NFS-e do município)")
+            audit.registrar(db, "emissor.corrigido_automaticamente", tenant_id=issuer_rej.tenant_id, entidade="issuer",
+                            entidade_id=issuer_rej.id, detalhes={"correcoes": correcao_emissor})
+        job.document_id = None  # o documento rejeitado continua no banco (status rejeitado) para auditoria
+    elif job.document_id:
+        job.status, job.status_motivo = "resultado_incerto", "Reprocessamento manual: consultar situação"
+        job.consultas_incerto = 0
+        job.next_attempt_at = utcnow()
+        return {"correcoes": [], "pendencias": []}
+    issuer, cust, serv, valor, desc, data_em = _dados_atuais(db, job)
+    correcoes = correcao_emissor + corrigir_formatacao(db, issuer, cust) + corrigir_cadastro(db, issuer, serv)
+    db.flush()
+    job.snapshot = montar_snapshot(issuer, cust, serv, valor, job.competencia, data_em, desc)
+    job.valor = Decimal(valor)
+    job.ambiente = issuer.ambiente
+    job.tentativas = 0
+    pend = diagnosticar(job.snapshot, job, job.ambiente)
+    if pend:
+        job.status = "bloqueado"
+        job.status_motivo = ("Reprocessada com pendências. Corrija e reprocesse de novo: "
+                             + "; ".join(f"{p['mensagem']} (em {p['onde_rotulo']})" for p in pend))[:600]
+    else:
+        job.status, job.status_motivo = "aguardando_aprovacao", "Reprocessado — confira e aprove"
+    return {"correcoes": correcoes, "pendencias": pend}
+
+
+def conferir(db: Session, job: EmissionJob) -> list[dict]:
+    """Pendências que o cadastro atual ainda tem para esta nota (sem alterar nada)."""
+    issuer, cust, serv, valor, desc, data_em = _dados_atuais(db, job)
+    return diagnosticar(montar_snapshot(issuer, cust, serv, valor, job.competencia, data_em, desc), job, issuer.ambiente)
+
+
+def reenviar_mesma_dps(db: Session, job: EmissionJob, role: str) -> None:
+    """Admin, após conferir no portal que a DPS NÃO foi registrada."""
+    if role != "admin":
+        raise AcaoInvalida("Somente administrador")
+    if job.status != "bloqueado" or not job.document_id:
+        raise AcaoInvalida("Disponível apenas para jobs bloqueados que já possuem DPS assinada")
+    job.status, job.status_motivo = "pendente", "Reenvio manual da MESMA DPS autorizado"
+    job.next_attempt_at = utcnow()
+    job.tentativas = 0
+
+
+def gerar_competencia_manual(db: Session, rule: RecurrenceRule, ano: int, mes: int, user_id) -> EmissionJob:
+    """Gera job de um mês de referência passado/futuro SOB DEMANDA (sempre exige aprovação)."""
+    issuer = db.get(Issuer, rule.issuer_id)
+    oc = ocorrencias_regra(db, rule, issuer, ano, mes)
+    if oc is None:
+        raise AcaoInvalida("A regra não possui ocorrência nesse mês (vigência)")
+    if oc.pulada:
+        raise AcaoInvalida("Competência marcada para não emitir (exceção)")
+    jid = _criar_job_recorrente(db, rule, issuer, oc, utcnow(), get_settings().tolerancia_atraso_min)
+    if not jid:
+        raise AcaoInvalida("Já existe job para esta competência")
+    job = db.get(EmissionJob, jid)
+    if job.status == "pendente":
+        job.status = "aguardando_aprovacao"
+    job.criado_por = user_id
+    job.agendado_para = min(job.agendado_para, utcnow())
+    return job
+
+
+def contar_fila(db: Session) -> dict[str, int]:
+    return dict(db.execute(select(EmissionJob.status, func.count()).group_by(EmissionJob.status)).all())

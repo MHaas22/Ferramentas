@@ -1,0 +1,11 @@
+.env
+backend/.env
+**/node_modules/
+**/__pycache__/
+frontend/dist/
+storage/
+backups/
+*.pfx
+*.p12
+*.pem
+xsd/*.xsd

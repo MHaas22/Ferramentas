@@ -1,0 +1,8 @@
+CT PRICE - PROTOTIPO DE INTEGRACAO NFS-e NACIONAL
+Requer Python 3.11+.
+Windows: abra PowerShell nesta pasta, execute:
+py -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe app.py
+Abra http://127.0.0.1:5050
+Somente homologacao. Recebe DPS XML pronta, assina e transmite. Nao gera DPS a partir de formulario, nao cadastra empresas, nao gera PDF e nao possui banco de dados. Assinatura e endpoint precisam ser confirmados em teste real com certificado e XSD vigente. Nao hospedar publicamente. Nao foi testado contra o governo. Em caso de timeout, consultar a DPS antes de reenviar para evitar duplicidade. Documentacao: https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/documentacao-atual

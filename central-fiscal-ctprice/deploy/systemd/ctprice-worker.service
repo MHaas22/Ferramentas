@@ -1,0 +1,21 @@
+[Unit]
+Description=CT Price NFS-e - Worker de emissão (agendador e fila)
+After=network-online.target postgresql.service ctprice-api.service
+Wants=network-online.target
+
+[Service]
+User=ctprice
+WorkingDirectory=/opt/ctprice-nfse/backend
+EnvironmentFile=/opt/ctprice-nfse/.env
+ExecStart=/opt/ctprice-nfse/.venv/bin/python -m app.worker
+Restart=always
+RestartSec=10
+KillSignal=SIGTERM
+TimeoutStopSec=120
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/ctprice-nfse/storage
+
+[Install]
+WantedBy=multi-user.target
