@@ -218,7 +218,7 @@
     // CONFIGURAÇÃO
     // ============================================================
     const API_URL = "consulta.php?cnpj=";                       // intermediário na hospedagem (guarda a chave do CNPJá)
-    const BATCH_INTERVAL_MS = 1200;                            // pausa entre consultas da planilha
+    const BATCH_INTERVAL_MS = 6500;                            // pausa entre consultas da planilha (limite de 10/min do CNPJá)
     const CACHE_TTL_MS = 24 * 60 * 60 * 1000;                  // reaproveita consultas por 24h
     const OFFICIAL_URL = "https://www8.receita.fazenda.gov.br/simplesnacional/aplicacoes.aspx?id=21";
     // ============================================================
@@ -330,6 +330,12 @@
         return res;
       }
       res.simplesTxt = "Optante";
+      if (reg.semIbsCbs) {
+        // Só os dados abertos da Receita estavam disponíveis: dizem que é optante, mas não o regime de IBS/CBS.
+        res.regime = "Confirmar na Receita";
+        res.detalhe = ["Optante pelo Simples segundo os dados abertos da Receita. A opção pelo regime regular de IBS/CBS não está disponível gratuitamente para este CNPJ: use o botão Consultar na Receita.", ...notas].join(" ");
+        return res;
+      }
       const ibs = regularStatus(reg, "IBS"), cbs = regularStatus(reg, "CBS");
       const ativos = [["IBS", ibs], ["CBS", cbs]].filter(([, st]) => st.ativo);
       if (!ativos.length) {
@@ -387,7 +393,7 @@
           cacheSet(cnpj, result);
           return { result, cached: false };
         } catch (err) {
-          if (!err.retryAfter || attempt >= 3) throw err;
+          if (!err.retryAfter || attempt >= 5) throw err;
           if (onWait) onWait(err.retryAfter);
           await sleep(err.retryAfter);
         }

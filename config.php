@@ -1,6 +1,6 @@
 <?php
 /*
- * Configuração da Consulta Simples Nacional.
+ * Configuração do Radar Simples.
  *
  * Na hospedagem, este arquivo deve se chamar config.php e ficar na mesma pasta
  * que consulta.php. Ele nunca é mostrado a quem acessa a página.
@@ -25,5 +25,9 @@ return array(
 
     // Qual versão da API do CNPJá usar: 'auto' (recomendado), 'v2' (atual) ou 'legado'
     // (contas da versão anterior, legacy.cnpja.com). Em 'auto', a página descobre sozinha.
-    'api' => 'auto',
+    'api' => 'legado',
+
+    // false = modo gratuito: só usa dados que o CNPJá já tem guardados e os dados
+    // abertos da Receita, sem gastar créditos. true = busca na hora e gasta créditos.
+    'usar_creditos' => false,
 );

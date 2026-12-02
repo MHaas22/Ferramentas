@@ -38,6 +38,7 @@ if ($chave === '' || strpos($chave, 'COLE_SUA_CHAVE') !== false) {
     erro(503, 'SEM_CHAVE', 'A chave do CNPJá ainda não foi informada no arquivo config.php.');
 }
 $idadeMaxima    = isset($config['idade_maxima_regime']) ? trim((string)$config['idade_maxima_regime']) : '';
+$usarCreditos   = !empty($config['usar_creditos']);
 $cacheHoras     = isset($config['cache_horas']) ? max(0, (int)$config['cache_horas']) : 24;
 $limiteMinuto   = isset($config['limite_por_minuto']) ? max(0, (int)$config['limite_por_minuto']) : 30;
 $pastaCache     = __DIR__ . '/cache';
@@ -139,7 +140,7 @@ function tratar_erros($status, $json, $legado) {
     if ($status === 402 || ($status === 429 && strpos($msg, 'credit') !== false)) {
         erro(502, 'COTA_ESGOTADA', 'Os créditos ou a cota mensal da conta CNPJá acabaram.');
     }
-    if ($status === 429) { header('Retry-After: 5'); erro(429, 'LIMITE', 'Limite de consultas por minuto atingido. Aguarde alguns segundos.'); }
+    if ($status === 429) { header('Retry-After: 20'); erro(429, 'LIMITE', 'Limite de consultas por minuto atingido. Aguarde alguns segundos.'); }
     if ($status === 503) erro(502, 'FONTE_INDISPONIVEL', 'O Simples Nacional está temporariamente indisponível. Tente novamente em instantes.');
     if (($status !== 200 && $status !== 206) || !is_array($json)) {
         erro(502, 'ERRO_FONTE', 'O serviço de consulta respondeu com erro (HTTP ' . $status . '). Tente novamente.');
@@ -254,12 +255,72 @@ if ($modoApi === 'auto' || $modoApi === 'v2') {
     }
 }
 if ($dados === null) {
-    $url = $base . '/office/' . $cnpj . '?simples=true&simplesHistory=true';
-    if ($dias > 0) $url .= '&maxAge=' . $dias;
-    list($status, $json) = chamar_api($url, $cabecalhos);
-    tratar_erros($status, $json, true);
-    $dados = normalizar_legado($cnpj, $json);
+    // API anterior. Modo gratuito (padrão): usa só o cache do CNPJá (strategy=CACHE),
+    // que não gasta créditos. Se o CNPJ não estiver no cache, recorre aos dados
+    // abertos da Receita pela BrasilAPI (também grátis), que dizem se é optante,
+    // mas não trazem a opção pelo regime regular de IBS/CBS.
+    $estrategia = $usarCreditos ? ($dias > 0 ? '&maxAge=' . $dias : '') : '&strategy=CACHE';
+
+    list($stSimples, $jsSimples) = chamar_api($base . '/simples?taxId=' . $cnpj . '&history=true' . $estrategia, $cabecalhos);
+    if ($stSimples !== 404) tratar_erros($stSimples, $jsSimples, true);
     if ($temPasta) gravar_arquivo($arquivoModo, $PREFIXO, array('modo' => 'legado', 'chave' => substr(hash('sha256', $chave), 0, 16)));
+
+    // Cadastro (nome, situação, cidade): dados abertos da Receita pela BrasilAPI, grátis e
+    // sem contar no limite por minuto do CNPJá. Se a BrasilAPI falhar, usa o cache do CNPJá.
+    $urlAberto = isset($config['url_dados_abertos']) && $config['url_dados_abertos'] !== '' ? rtrim($config['url_dados_abertos'], '/') : 'https://brasilapi.com.br/api/cnpj/v1';
+    list($stAberto, $jsAberto) = chamar_api($urlAberto . '/' . $cnpj, array('Accept: application/json'));
+    $aberto = ($stAberto === 200 && is_array($jsAberto)) ? $jsAberto : null;
+    $office = null;
+    if (!$aberto && $stAberto !== 404) {
+        list($stOffice, $jsOffice) = chamar_api($base . '/office/' . $cnpj . '?strategy=CACHE', $cabecalhos);
+        if ($stOffice === 200 && is_array($jsOffice)) $office = $jsOffice;
+    }
+    if ($stSimples === 404 && !$office && !$aberto) {
+        erro(404, 'NAO_ENCONTRADO', 'CNPJ não encontrado na Receita Federal.');
+    }
+
+    if (!$aberto && $office) {
+        $base_dados = normalizar_legado($cnpj, $office);
+    } else {
+        $base_dados = array(
+            'cnpj'       => $cnpj,
+            'nome'       => isset($aberto['razao_social']) ? $aberto['razao_social'] : '',
+            'fantasia'   => isset($aberto['nome_fantasia']) ? $aberto['nome_fantasia'] : '',
+            'situacao'   => isset($aberto['descricao_situacao_cadastral']) ? ucfirst(strtolower($aberto['descricao_situacao_cadastral'])) : '',
+            'cidade'     => isset($aberto['municipio']) ? $aberto['municipio'] : '',
+            'uf'         => isset($aberto['uf']) ? $aberto['uf'] : '',
+            'atualizado' => '',
+            'regime'     => null,
+            'parcial'    => false,
+            'api'        => 'legado',
+        );
+    }
+
+    if ($stSimples === 200 && is_array($jsSimples)) {
+        // Mesmo formato da consulta por office com simples=true
+        $comSimples = normalizar_legado($cnpj, array('company' => array(
+            'simples' => isset($jsSimples['simples']) ? $jsSimples['simples'] : null,
+            'simei'   => isset($jsSimples['simei']) ? $jsSimples['simei'] : null,
+        )));
+        $base_dados['regime'] = $comSimples['regime'];
+        if (!empty($jsSimples['updated'])) $base_dados['atualizado'] = $jsSimples['updated'];
+        $base_dados['fonte'] = 'cnpja';
+    } elseif ($aberto && array_key_exists('opcao_pelo_simples', $aberto)) {
+        $optante = $aberto['opcao_pelo_simples'] === true;
+        $mei = !empty($aberto['opcao_pelo_mei']);
+        $base_dados['regime'] = array(
+            'codigo'       => $optante ? ($mei ? 'SIMPLES_NACIONAL_SIMEI' : 'SIMPLES_NACIONAL') : 'NAO_OPTANTE',
+            'nome'         => '',
+            'simplesDesde' => isset($aberto['data_opcao_pelo_simples']) ? $aberto['data_opcao_pelo_simples'] : null,
+            'simeiDesde'   => isset($aberto['data_opcao_pelo_mei']) ? $aberto['data_opcao_pelo_mei'] : null,
+            'ibsDesde'     => null,
+            'cbsDesde'     => null,
+            'timeline'     => array(),
+            'semIbsCbs'    => true, // dados abertos não informam a opção pelo regime regular
+        );
+        $base_dados['fonte'] = 'dados-abertos';
+    }
+    $dados = $base_dados;
 }
 
 if ($temPasta && $cacheHoras > 0 && empty($dados['parcial']) && $dados['regime']) gravar_arquivo($arquivoCache, $PREFIXO, $dados);

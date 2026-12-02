@@ -26,4 +26,10 @@ return array(
     // Qual versão da API do CNPJá usar: 'auto' (recomendado), 'v2' (atual) ou 'legado'
     // (contas da versão anterior, legacy.cnpja.com). Em 'auto', a página descobre sozinha.
     'api' => 'auto',
+
+    // false (recomendado) = modo gratuito: usa só dados que o CNPJá já tem guardados
+    // e os dados abertos da Receita, sem gastar créditos. true = quando o CNPJá não
+    // tiver o dado guardado, busca na hora na Receita e gasta créditos da conta.
+    // (Vale para chaves da versão anterior do CNPJá, legacy.cnpja.com.)
+    'usar_creditos' => false,
 );
