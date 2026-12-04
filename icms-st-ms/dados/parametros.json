@@ -1,5 +1,5 @@
 {
-  "atualizado_em": "2026-12-03",
+  "atualizado_em": "2026-12-04",
   "aliquota_interna": 17,
   "fecomp": 2,
   "aliquotas_interestaduais": [
@@ -12,5 +12,5 @@
     "fecomp": "Lei Estadual nº 1.810/1997, art. 41-A (adicional de 2 p.p. ao FECOMP sobre mercadorias específicas)"
   },
   "observacao": "Valores padrão da calculadora. Itens do Subanexo I com alíquota implícita diferente continuam sendo detectados automaticamente.",
-  "acompanhar": "Alíquota modal: PL 174/2026 (número citado por mais de uma fonte; outra citou 185/2026) eleva de 17% para 19% a partir de 2027; aprovado na CCJR da Assembleia (início de dezembro/2026), segue para votação em plenário, prevista até 17/12/2026. Só alterar com lei publicada e data de vigência."
+  "acompanhar": "Alíquota modal: projeto do Executivo eleva de 17% para 19% a partir de 2027; aprovado em 1ª votação na Assembleia em 03/12/2026 (19 votos a 4); falta a 2ª votação (acordo para votar o pacote até 17/12/2026) e a sanção. Só alterar com lei publicada e data de vigência."
 }
