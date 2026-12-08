@@ -20,7 +20,7 @@ const vazio = () => ({ id: '', cnpj: '', razao_social: '', nome_fantasia: '', in
   emissao_api_confirmada: false, enviar_im_prestador: false, ativo: true })
 const form = reactive<any>(vazio())
 const aberto = ref(false)
-const cert = reactive({ emissor: null as any, arquivo: null as File | null, senha: '' })
+const cert = reactive({ emissor: null as any, arquivo: null as File | null, senha: '', aposCadastro: false })
 const prod = reactive({ emissor: null as any, confirmacao: '' })
 
 function editar(e?: any) {
@@ -37,6 +37,7 @@ const MODELOS = [{ id: 'NFSE', rotulo: 'NFS-e (serviços)' }, { id: '55', rotulo
 const TIPO: Record<string, [string, string]> = { comercio: ['Comércio', 'st-info'], industria: ['Indústria', 'st-info'],
   transporte: ['Transporte', 'st-info'], alimentacao: ['Alimentação (ICMS)', 'st-info'], servico: ['Serviço', 'st-ok'], outro: ['Outra', 'st-neutro'] }
 const modelos = ref<string[]>(['NFSE'])
+const semCertificado = computed(() => /certificado A1/.test(ieRes.erro))
 const analise = computed(() => cartao.dados?.analise || null)
 const ieRes = reactive({ carregando: false, dados: null as any, erro: '' })
 async function consultarIe() {
@@ -122,7 +123,10 @@ async function salvar() {
       const n = moduloDfe() ? await habilitarModelos(novo.id, novo.ambiente) : 0
       if (n) avisar(`Emissor salvo e habilitado para ${n} modelo(s) DF-e no simulador e na homologação (credenciamento pendente de confirmação).`)
       else avisar('Emissor salvo.')
-      aberto.value = false; carregarEmissores(); return
+      aberto.value = false; carregarEmissores()
+      // Próximo passo do cadastro: o certificado A1 (assina as notas e, sem IE, permite buscá-la na SEFAZ)
+      Object.assign(cert, { emissor: novo, arquivo: null, senha: '', aposCadastro: true })
+      return
     }
     avisar('Emissor salvo.'); aberto.value = false; carregarEmissores()
   } catch (e) { falha(e) }
@@ -133,8 +137,9 @@ async function enviarCert() {
   f.append('arquivo', cert.arquivo); f.append('senha', cert.senha)
   try {
     const r = await api.upload(`/api/emissores/${cert.emissor.id}/certificado`, f)
-    avisar(`Certificado aceito. Validade até ${dataBR(r.validade)}.`)
-    cert.emissor = null; cert.senha = ''; cert.arquivo = null; carregarEmissores()
+    avisar(`Certificado aceito. Validade até ${dataBR(r.validade)}.`
+      + (r.ie ? ` Inscrição estadual ${r.ie} preenchida pela SEFAZ.` : r.ie_erro ? ` IE não preenchida: ${r.ie_erro}` : ''))
+    cert.emissor = null; cert.senha = ''; cert.arquivo = null; cert.aposCadastro = false; carregarEmissores()
   } catch (e) { falha(e) } finally { cert.senha = '' }
 }
 const hab = reactive<any>({ emissor: null, lista: [], modelo: '55', ambiente: 'simulado', serie: '1', credenciamento_confirmado: false,
@@ -263,7 +268,8 @@ watch([emissores, () => rota.query.editar], () => {
         <div class="ct-field"><label>Inscrição estadual (NF-e/NFC-e)</label>
           <div class="flex gap-2"><input v-model="form.inscricao_estadual" class="ct-input">
             <button v-if="moduloDfe()" type="button" class="ct-btn sm" :disabled="ieRes.carregando || somenteCnpj(form.cnpj).length !== 14" title="Consulta Cadastro da SEFAZ (contribuintes do ICMS)" @click="consultarIe">{{ ieRes.carregando ? 'Buscando…' : 'Buscar na SEFAZ' }}</button></div>
-          <span v-if="ieRes.erro" class="ajuda" style="color:var(--ct-warn)">{{ ieRes.erro }}</span>
+          <span v-if="ieRes.erro && semCertificado && !form.id" class="ajuda">Sem certificado ainda: ao salvar, o sistema pede o certificado A1 e busca a IE na SEFAZ logo em seguida.</span>
+          <span v-else-if="ieRes.erro" class="ajuda" style="color:var(--ct-warn)">{{ ieRes.erro }}</span>
           <span v-else-if="ieRes.dados?.cadastros?.length" class="ajuda">{{ ieRes.dados.cadastros[0].situacao_texto }} · NF-e {{ ieRes.dados.cadastros[0].cred_nfe || '—' }}<template v-if="ieRes.dados.cadastros[0].regime_apuracao"> · {{ ieRes.dados.cadastros[0].regime_apuracao }}</template></span>
           <span v-else-if="analise?.precisa_ie" class="ajuda">Atividade de comércio/indústria/transporte: a IE é obrigatória para NF-e.</span></div>
         <div class="ct-field"><label>CRT (NF-e)</label><select v-model="form.crt" class="ct-select"><option value="">—</option>
@@ -306,6 +312,8 @@ watch([emissores, () => rota.query.editar], () => {
 
   <Modal v-if="cert.emissor" titulo="Certificado A1" @fechar="cert.emissor = null">
     <p class="mb-3">Emissor: <b>{{ cert.emissor.razao_social }}</b></p>
+    <Aviso v-if="cert.aposCadastro" class="mb-3">Emissor cadastrado. Agora importe o certificado A1: ele assina as notas<template v-if="!cert.emissor.inscricao_estadual && cert.emissor.uf === 'MS'">
+      e, logo após o envio, a inscrição estadual é buscada na SEFAZ-MS e preenchida no cadastro</template>. Se não tiver o arquivo agora, feche e envie depois pelo ícone de certificado na lista.</Aviso>
     <form @submit.prevent="enviarCert">
       <div class="ct-fields" style="grid-template-columns:1fr">
         <div class="ct-field"><label>Arquivo .pfx / .p12</label>

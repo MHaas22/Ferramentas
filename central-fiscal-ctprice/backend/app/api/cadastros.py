@@ -175,8 +175,27 @@ async def enviar_certificado(iid: uuid.UUID, arquivo: UploadFile = File(...), se
     audit.registrar(db, "certificado.enviado", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="issuer",
                     entidade_id=i.id, detalhes={"fingerprint": info.fingerprint, "validade": info.not_after.isoformat()})
     db.commit()
+    out = {"subject": info.subject, "cnpj_titular": info.cnpj, "validade": info.not_after.isoformat()}
+    if not i.inscricao_estadual and i.uf == "MS":
+        out.update(_buscar_ie(db, ctx, i))
     # nunca devolve o certificado nem a senha
-    return {"subject": info.subject, "cnpj_titular": info.cnpj, "validade": info.not_after.isoformat()}
+    return out
+
+
+def _buscar_ie(db: Session, ctx: Ctx, i: Issuer) -> dict:
+    """Com o certificado recém-enviado, busca a IE na Consulta Cadastro da SEFAZ e grava se o emissor não tiver."""
+    from ..services import inscricao_estadual
+    try:
+        r = inscricao_estadual.consultar(db, ctx.tenant_id, i.cnpj, i.uf, i)
+    except inscricao_estadual.ConsultaIEIndisponivel as e:
+        return {"ie_erro": str(e)}
+    if not r["ie"]:
+        return {"ie_erro": f"SEFAZ: {r['cstat']} — {r['motivo'] or 'sem inscrição habilitada'}"}
+    i.inscricao_estadual = r["ie"]
+    audit.registrar(db, "emissor.ie_preenchida", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="issuer",
+                    entidade_id=i.id, detalhes={"ie": r["ie"], "cstat": r["cstat"]})
+    db.commit()
+    return {"ie": r["ie"]}
 
 
 # ================================================================== tomadores
