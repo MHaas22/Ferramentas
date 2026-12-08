@@ -127,7 +127,7 @@ def mudar_pausa(body: PausaIn, ctx: Ctx = Depends(tenant_ctx("admin")), db: Sess
 
 # ======================================================================== habilitações
 class HabIn(BaseModel):
-    modelo: str = Field(pattern=r"^(55|65)$")
+    modelo: str = Field(pattern=r"^(55|65|57|67|58)$")
     ambiente: str = Field(pattern=r"^(simulado|homologacao|producao)$")
     serie: str = Field("1", pattern=r"^\d{1,3}$")
     credenciamento_confirmado: bool = False

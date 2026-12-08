@@ -45,7 +45,7 @@ def _ca_bundle():
 OPERACAO = {"NFeAutorizacao4": "nfeAutorizacaoLote", "NFeRetAutorizacao4": "nfeRetAutorizacaoLote",
             "NFeConsultaProtocolo4": "nfeConsultaNF", "NFeStatusServico4": "nfeStatusServicoNF",
             "NFeRecepcaoEvento4": "nfeRecepcaoEvento", "NFeInutilizacao4": "nfeInutilizacaoNF",
-            "NFeDistribuicaoDFe": "nfeDistDFeInteresse"}
+            "NFeDistribuicaoDFe": "nfeDistDFeInteresse", "CadConsultaCadastro4": "consultaCadastro"}
 
 
 @dataclass
@@ -277,6 +277,16 @@ class SefazSoap:
         resp = parse_seguro(r.content)
         res = resp.find(f".//{{{SOAP12}}}Body")
         return res[0][0] if len(res) and len(res[0]) else res
+
+    def consulta_cadastro(self, uf: str, cnpj: str) -> etree._Element:
+        """Consulta Cadastro de contribuintes do ICMS (consCad 2.00, Ajuste SINIEF 07/05 cl. 17ª-B)."""
+        c = etree.Element(f"{{{NS}}}ConsCad", nsmap={None: NS})
+        c.set("versao", "2.00")
+        inf = etree.SubElement(c, f"{{{NS}}}infCons")
+        etree.SubElement(inf, f"{{{NS}}}xServ").text = "CONS-CAD"
+        etree.SubElement(inf, f"{{{NS}}}UF").text = uf
+        etree.SubElement(inf, f"{{{NS}}}CNPJ").text = cnpj
+        return self._post(self.ws["CadConsultaCadastro4"], "CadConsultaCadastro4", c, timeout=30)
 
     def autorizar(self, xml_nfe: bytes, sincrono: bool = True) -> Retorno:
         import requests

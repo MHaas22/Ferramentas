@@ -8,7 +8,8 @@
     "NFeConsultaProtocolo4": "https://hom.nfe.sefaz.ms.gov.br/ws/NFeConsultaProtocolo4",
     "NFeRecepcaoEvento4": "https://hom.nfe.sefaz.ms.gov.br/ws/NFeRecepcaoEvento4",
     "NFeInutilizacao4": "https://hom.nfe.sefaz.ms.gov.br/ws/NFeInutilizacao4",
-    "NFeStatusServico4": "https://hom.nfe.sefaz.ms.gov.br/ws/NFeStatusServico4"
+    "NFeStatusServico4": "https://hom.nfe.sefaz.ms.gov.br/ws/NFeStatusServico4",
+      "CadConsultaCadastro4": "https://hom.nfe.sefaz.ms.gov.br/ws/CadConsultaCadastro4"
    },
    "producao": {
     "NFeAutorizacao4": "https://nfe.sefaz.ms.gov.br/ws/NFeAutorizacao4",
@@ -16,7 +17,8 @@
     "NFeConsultaProtocolo4": "https://nfe.sefaz.ms.gov.br/ws/NFeConsultaProtocolo4",
     "NFeRecepcaoEvento4": "https://nfe.sefaz.ms.gov.br/ws/NFeRecepcaoEvento4",
     "NFeInutilizacao4": "https://nfe.sefaz.ms.gov.br/ws/NFeInutilizacao4",
-    "NFeStatusServico4": "https://nfe.sefaz.ms.gov.br/ws/NFeStatusServico4"
+    "NFeStatusServico4": "https://nfe.sefaz.ms.gov.br/ws/NFeStatusServico4",
+      "CadConsultaCadastro4": "https://nfe.sefaz.ms.gov.br/ws/CadConsultaCadastro4"
    }
   },
   "AN": {
