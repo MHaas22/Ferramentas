@@ -359,6 +359,20 @@ def test_homologacao_dfe_bloqueada_por_padrao_e_certificado_expirado(db, fx, mon
     monkeypatch.setenv("DFE_HOMOLOGACAO_HABILITADA", "true")
     get_settings.cache_clear()
     try:
+        # sem responsável técnico (infRespTec, exigido pela SEFAZ-MS) a transmissão fica bloqueada
+        for k in ("RESP_TEC_CNPJ", "RESP_TEC_CONTATO", "RESP_TEC_EMAIL", "RESP_TEC_FONE"):
+            monkeypatch.setenv(k, "")
+        get_settings.cache_clear()
+        d1 =dfe.criar_documento(db, fx["tenant"].id, None, dados_doc(fx))
+        dfe.enviar_aprovacao(db, d1)
+        dfe.aprovar(db, d1, None, "fiscal")
+        db.commit()
+        d1 = dfe.processar_um(db, fab())
+        assert d1.status == "bloqueado" and "Responsável técnico" in d1.status_motivo
+        for k, v in (("RESP_TEC_CNPJ", "12345678000195"), ("RESP_TEC_CONTATO", "Suporte"),
+                     ("RESP_TEC_EMAIL", "suporte@exemplo.com.br"), ("RESP_TEC_FONE", "6733334444")):
+            monkeypatch.setenv(k, v)
+        get_settings.cache_clear()
         pfx = gerar_pfx_teste(i.cnpj, "x123", dias=10, inicio=dt.datetime(2025, 1, 1, tzinfo=dt.timezone.utc))
         info = carregar_pfx(pfx, "x123").info
         db.add(Certificate(tenant_id=i.tenant_id, issuer_id=i.id, pfx_enc=encrypt(pfx), senha_enc=encrypt(b"x123"),

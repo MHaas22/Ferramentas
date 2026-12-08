@@ -87,6 +87,30 @@ def test_nfe_e_nfce_assinadas_validam_no_xsd(db, fx, modelo):
     assert_valido(storage.read(doc.xml_proc_path), "nfe/procNFe_v4.00.xsd")
 
 
+def test_nfe_com_responsavel_tecnico_valida_no_xsd(db, fx, monkeypatch):
+    from app.config import get_settings
+    for k, v in (("RESP_TEC_CNPJ", "12.345.678/0001-95"), ("RESP_TEC_CONTATO", "Suporte CT Price"),
+                 ("RESP_TEC_EMAIL", "suporte@exemplo.com.br"), ("RESP_TEC_FONE", "(67) 3333-4444")):
+        monkeypatch.setenv(k, v)
+    get_settings.cache_clear()
+    try:
+        doc = emitir(db, fx, "55")
+        xml = storage.read(doc.xml_path)
+        assert b"<infRespTec><CNPJ>12345678000195</CNPJ>" in xml and b"<fone>6733334444</fone>" in xml
+        assert_valido(xml, "nfe/nfe_v4.00.xsd")
+    finally:
+        monkeypatch.undo()
+        get_settings.cache_clear()
+
+
+def test_nfe_nao_referencia_nfce_em_operacao_normal(db, fx):
+    import datetime as dt_
+    from app.fiscal import chave as chv
+    ref = chv.montar("MS", dt_.date(2026, 12, 1), "12345678000195", "65", 1, 1, "1", chv.gerar_cnf(1))
+    doc = emitir(db, fx, "55", referencias=[ref])
+    assert doc.status == "bloqueado" and "BA02-35" in doc.status_motivo
+
+
 def test_nfce_contingencia_offline_valida_no_xsd(db, fx):
     d = dfe.criar_documento(db, fx["tenant"].id, None, dados_doc(fx, "65"))
     dfe.enviar_aprovacao(db, d)
@@ -298,3 +322,32 @@ def test_reprocessar_tira_pontuacao_do_cadastro(db, cenario):
     assert any("Telefone do tomador" in c for c in r["correcoes"])
     assert db.get(Issuer, cenario["issuer"].id).telefone == "6733137300"
     assert db.get(Customer, cenario["customer"].id).telefone == "6733130000"
+
+
+def test_lote_e_evento_enviam_nfe_com_xmlns_proprio(monkeypatch):
+    """Rejeição 297 em homologação (08/12/2026): o <NFe>/<evento> anexado via lxml perdia o xmlns próprio."""
+    import requests
+    from app.fiscal import sefaz
+    enviados = []
+
+    def falso_post(url, data=None, **kw):
+        enviados.append(data)
+        raise requests.ConnectionError("sem rede no teste")
+    monkeypatch.setattr(requests, "post", falso_post)
+    cli = sefaz.SefazSoap("55", "MS", "homologacao", b"", b"")
+    nfe = b'<?xml version="1.0"?><NFe xmlns="http://www.portalfiscal.inf.br/nfe"><infNFe Id="NFe1"/></NFe>'
+    assert cli.autorizar(nfe).tipo == "incerto"
+    ev = b'<evento xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.00"><infEvento Id="ID1"/></evento>'
+    assert cli.evento(ev).tipo == "incerto"
+    assert b'<indSinc>1</indSinc><NFe xmlns="http://www.portalfiscal.inf.br/nfe"><infNFe' in enviados[0]
+    assert b'</idLote><evento xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.00">' in enviados[1]
+
+
+def test_c14n_inclusiva_de_subarvore_sem_xmlns_vazio():
+    """lxml 6.2.1/libxml2 2.11.9 punha xmlns="" nos netos ao canonicalizar subárvore (rejeição 297 na SEFAZ-MS)."""
+    from lxml import etree
+    from app.fiscal import dsig
+    r = etree.fromstring(b'<NFe xmlns="http://www.portalfiscal.inf.br/nfe"><infNFe Id="NFe1"><ide><cUF>50</cUF>'
+                         b'</ide></infNFe></NFe>')
+    assert dsig._c14n(r[0]) == (b'<infNFe xmlns="http://www.portalfiscal.inf.br/nfe" Id="NFe1"><ide><cUF>50</cUF>'
+                                b'</ide></infNFe>')

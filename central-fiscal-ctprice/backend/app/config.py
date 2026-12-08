@@ -75,6 +75,14 @@ class Settings(BaseSettings):
     dfe_homologacao_habilitada: bool = False
     dfe_producao_habilitada: bool = False
     dfe_envio_sincrono: bool = True
+    # Responsável técnico (grupo infRespTec da NF-e/NFC-e) — obrigatório na SEFAZ-MS (rejeição 972).
+    # Sem os quatro campos válidos a transmissão fora do simulador fica bloqueada.
+    # PEM com as raízes confiáveis para os web services SEFAZ (certifi + ICP-Brasil v10); vazio = só o certifi
+    sefaz_ca_bundle: str = ""
+    resp_tec_cnpj: str = ""
+    resp_tec_contato: str = ""
+    resp_tec_email: str = ""
+    resp_tec_fone: str = ""
     ver_aplic: str = "CTPRICE-NFSE-1.0"
     # Algoritmo da assinatura da DPS/eventos NFS-e: "sha256" ou "sha1" (confirmar na produção restrita)
     nfse_assinatura_algoritmo: Literal["sha256", "sha1"] = "sha256"

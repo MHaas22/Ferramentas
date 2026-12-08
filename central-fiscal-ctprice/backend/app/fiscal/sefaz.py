@@ -34,6 +34,18 @@ from .nfe_xml import NS
 
 WSDL = "http://www.portalfiscal.inf.br/nfe/wsdl/"
 SOAP12 = "http://www.w3.org/2003/05/soap-envelope"
+def _ca_bundle():
+    """Cadeia confiável para os servidores SEFAZ (ICP-Brasil não está no certifi). SEFAZ_CA_BUNDLE vazio = padrão."""
+    from ..config import get_settings
+    b = get_settings().sefaz_ca_bundle
+    return str(b) if b else True
+
+
+# Operação SOAP de cada serviço (WSDL do Portal NF-e) — vai no parâmetro "action" do Content-Type (SOAP 1.2).
+OPERACAO = {"NFeAutorizacao4": "nfeAutorizacaoLote", "NFeRetAutorizacao4": "nfeRetAutorizacaoLote",
+            "NFeConsultaProtocolo4": "nfeConsultaNF", "NFeStatusServico4": "nfeStatusServicoNF",
+            "NFeRecepcaoEvento4": "nfeRecepcaoEvento", "NFeInutilizacao4": "nfeInutilizacaoNF",
+            "NFeDistribuicaoDFe": "nfeDistDFeInteresse"}
 
 
 @dataclass
@@ -238,21 +250,27 @@ class SefazSoap:
         self.ambiente = ambiente
         self._cert, self._key, self._chain = cert_pem, key_pem, chain_pem
 
-    def _post(self, url: str, servico: str, corpo: etree._Element, timeout: int = 45) -> etree._Element:
+    def _post(self, url: str, servico: str, corpo, timeout: int = 45) -> etree._Element:
+        """corpo: elemento lxml ou bytes já serializados (inseridos sem alteração no nfeDadosMsg)."""
         import requests
-        env = etree.Element(f"{{{SOAP12}}}Envelope", nsmap={"soap12": SOAP12})
-        body = etree.SubElement(env, f"{{{SOAP12}}}Body")
-        msg = etree.SubElement(body, f"{{{WSDL}{servico}}}nfeDadosMsg", nsmap={None: WSDL + servico})
-        msg.append(corpo)
-        dados = etree.tostring(env, encoding="UTF-8", xml_declaration=True)
+        if isinstance(corpo, (bytes, bytearray)):
+            dados = (b'<?xml version="1.0" encoding="UTF-8"?><soap12:Envelope xmlns:soap12="' + SOAP12.encode()
+                     + b'"><soap12:Body><nfeDadosMsg xmlns="' + (WSDL + servico).encode() + b'">' + bytes(corpo)
+                     + b"</nfeDadosMsg></soap12:Body></soap12:Envelope>")
+        else:
+            env = etree.Element(f"{{{SOAP12}}}Envelope", nsmap={"soap12": SOAP12})
+            body = etree.SubElement(env, f"{{{SOAP12}}}Body")
+            msg = etree.SubElement(body, f"{{{WSDL}{servico}}}nfeDadosMsg", nsmap={None: WSDL + servico})
+            msg.append(corpo)
+            dados = etree.tostring(env, encoding="UTF-8", xml_declaration=True)
         with tempfile.TemporaryDirectory() as tmp:
             cp, kp = Path(tmp) / "c.pem", Path(tmp) / "k.pem"
             cp.write_bytes(self._cert + self._chain)
             fd = os.open(kp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "wb") as f:
                 f.write(self._key)
-            r = requests.post(url, data=dados, cert=(str(cp), str(kp)), timeout=timeout, verify=True,
-                              headers={"Content-Type": f'application/soap+xml; charset=utf-8; action="{WSDL}{servico}/nfeAutorizacaoLote"'})
+            r = requests.post(url, data=dados, cert=(str(cp), str(kp)), timeout=timeout, verify=_ca_bundle(),
+                              headers={"Content-Type": f'application/soap+xml; charset=utf-8; action="{WSDL}{servico}/{OPERACAO[servico]}"'})
         r.raise_for_status()
         resp = parse_seguro(r.content)
         res = resp.find(f".//{{{SOAP12}}}Body")
@@ -260,11 +278,14 @@ class SefazSoap:
 
     def autorizar(self, xml_nfe: bytes, sincrono: bool = True) -> Retorno:
         import requests
-        envi = etree.Element(f"{{{NS}}}enviNFe", nsmap={None: NS})
-        envi.set("versao", "4.00")
-        etree.SubElement(envi, f"{{{NS}}}idLote").text = str(random.randint(1, 10**15 - 1))
-        etree.SubElement(envi, f"{{{NS}}}indSinc").text = "1" if sincrono else "0"
-        envi.append(parse_seguro(xml_nfe))
+        # Lote montado como texto: a NF-e assinada entra byte a byte, com o próprio xmlns. Se passar pelo lxml
+        # (append), o xmlns redundante do <NFe> é removido e a SEFAZ rejeita com 297 (assinatura difere).
+        nfe = etree.tostring(parse_seguro(xml_nfe), encoding="UTF-8")  # valida e remove a declaração <?xml?>
+        if not nfe.startswith(b'<NFe xmlns="' + NS.encode() + b'"'):
+            raise ValueError("NF-e assinada sem xmlns próprio no elemento NFe")
+        envi = (b'<enviNFe xmlns="' + NS.encode() + b'" versao="4.00"><idLote>'
+                + str(random.randint(1, 10**15 - 1)).encode() + b"</idLote><indSinc>"
+                + (b"1" if sincrono else b"0") + b"</indSinc>" + nfe + b"</enviNFe>")
         try:
             ret = self._post(self.ws["NFeAutorizacao4"], "NFeAutorizacao4", envi)
         except requests.ConnectTimeout as e:
@@ -304,10 +325,10 @@ class SefazSoap:
         return Retorno("rejeitado", cstat, ret.findtext(f"{{{NS}}}xMotivo"))
 
     def evento(self, xml_evento: bytes, nacional: bool = False) -> Retorno:
-        env = etree.Element(f"{{{NS}}}envEvento", nsmap={None: NS})
-        env.set("versao", "1.00")
-        etree.SubElement(env, f"{{{NS}}}idLote").text = str(random.randint(1, 10**15 - 1))
-        env.append(parse_seguro(xml_evento))
+        # mesmo cuidado do lote de NF-e: o <evento> assinado entra byte a byte, com o próprio xmlns (evita 297)
+        ev = etree.tostring(parse_seguro(xml_evento), encoding="UTF-8")
+        env = (b'<envEvento xmlns="' + NS.encode() + b'" versao="1.00"><idLote>'
+               + str(random.randint(1, 10**15 - 1)).encode() + b"</idLote>" + ev + b"</envEvento>")
         url = self.ws_an["RecepcaoEvento4"] if nacional else self.ws["NFeRecepcaoEvento4"]
         try:
             ret = self._post(url, "NFeRecepcaoEvento4", env)

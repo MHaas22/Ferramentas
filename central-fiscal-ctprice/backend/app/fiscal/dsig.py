@@ -9,6 +9,7 @@ Em ambos: X509Certificate do certificado final em KeyInfo, Signature sem prefixo
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 
 from cryptography import x509
@@ -29,7 +30,13 @@ class AssinaturaInvalida(ValueError):
 
 
 def _c14n(el, exclusivo: bool = False) -> bytes:
-    return etree.tostring(el, method="c14n", exclusive=exclusivo, with_comments=False)
+    if exclusivo:
+        return etree.tostring(el, method="c14n", exclusive=True, with_comments=False)
+    # C14N 1.0 inclusiva de SUBÁRVORE: o lxml 6.2.1 / libxml2 2.11.9 emite xmlns="" indevido nos netos
+    # (ex.: <ide><cUF xmlns="">), o que muda o DigestValue — a SEFAZ-MS rejeitou com 297 em 08/12/2026 e o .NET
+    # SignedXml também acusa falha. Canonicalizar uma cópia independente (que leva as declarações de namespace
+    # em escopo) produz a saída correta da especificação.
+    return etree.tostring(copy.deepcopy(el), method="c14n", exclusive=False, with_comments=False)
 
 
 def _cert_b64(cert_pem: bytes) -> str:
