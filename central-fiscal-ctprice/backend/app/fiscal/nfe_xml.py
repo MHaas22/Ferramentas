@@ -1,9 +1,10 @@
 """Montagem do XML NF-e (55) / NFC-e (65) — leiaute 4.00.
 
-Sequência de tags conforme MOC 7.0 (Anexo I) conhecido até jun/2026 — CONFIRMAR contra o XSD
-do pacote de liberação vigente (validação XSD é obrigatória fora do ambiente simulado).
-Grupos suportados: ICMS00/10/20/40/60, ICMSSN101/102/500, IPI (Trib/NT), PIS/COFINS
-(Aliq/NT/Outr). Grupo IBS/CBS da Reforma Tributária: NÃO serializado (pendência documentada).
+Sequência de tags validada contra o PL_010i v1.02 (validação XSD obrigatória fora do ambiente simulado).
+Grupos: ICMS00/10/20/30/40/51/60/70/90, ICMSSN101/102/201/202/500/900, IPI (Trib/NT), PIS/COFINS
+(Aliq/NT/Outr) e IBSCBS (NT 2025.002 v1.60: gIBSCBS com gRed; NT 2026.005 v1.01: tpRegimeIBSCBS, cAtivSN,
+gTribSN) com o total IBSCBSTot. vItem/vNFTot não são enviados: regras W60/VB01 só em 2027 e, em 2026,
+o IBS/CBS não integra o valor da nota.
 """
 from __future__ import annotations
 
@@ -80,46 +81,158 @@ def id_dest(emit_uf: str, dest: dict | None) -> str:
     return "1" if (dest.get("uf") or emit_uf) == emit_uf else "2"
 
 
+def _st(x, ic: dict):
+    _e(x, "modBCST", ic.get("mod_bc_st", "4"))
+    if ic.get("p_mva_st") not in (None, "", "0"):
+        _e(x, "pMVAST", vun(ic["p_mva_st"]))
+    _o(x, "pRedBCST", vun(ic["p_red_bc_st"]) if ic.get("p_red_bc_st") else None)
+    _e(x, "vBCST", m2(ic["v_bc_st"]))
+    _e(x, "pICMSST", vun(ic["p_icms_st"]))
+    _e(x, "vICMSST", m2(ic["v_icms_st"]))
+
+
+def _proprio(x, ic: dict, red_obrig: bool = False, fcp: bool = True, dif: bool = False):
+    _e(x, "modBC", ic.get("mod_bc", "3"))
+    if red_obrig:
+        _e(x, "pRedBC", vun(ic.get("p_red_bc", "0")))
+        _e(x, "vBC", m2(ic["v_bc"]))
+    else:
+        _e(x, "vBC", m2(ic["v_bc"]))
+        _o(x, "pRedBC", vun(ic["p_red_bc"]) if ic.get("p_red_bc") else None)
+    _e(x, "pICMS", vun(ic["p_icms"]))
+    if dif and ic.get("v_icms_op"):
+        _e(x, "vICMSOp", m2(ic["v_icms_op"]))
+        _e(x, "pDif", vun(ic["p_dif"]))
+        _e(x, "vICMSDif", m2(ic["v_icms_dif"]))
+    _e(x, "vICMS", m2(ic["v_icms"]))
+    if fcp and ic.get("p_fcp"):
+        _e(x, "vBCFCP", m2(ic["v_bc"]))
+        _e(x, "pFCP", vun(ic["p_fcp"]))
+        _e(x, "vFCP", m2(ic["v_fcp"]))
+
+
 def _icms(parent, t: dict):
     ic = t["icms"]
     g = _e(parent, "ICMS")
     if "csosn" in ic:
         cs = ic["csosn"]
-        nome = "ICMSSN101" if cs == "101" else "ICMSSN500" if cs == "500" else "ICMSSN102"
+        nome = {"101": "ICMSSN101", "201": "ICMSSN201", "202": "ICMSSN202", "203": "ICMSSN202", "500": "ICMSSN500",
+                "900": "ICMSSN900"}.get(cs, "ICMSSN102")
         x = _e(g, nome)
         _e(x, "orig", t["origem"])
         _e(x, "CSOSN", cs)
-        if cs == "101":
+        if cs == "900" and ic.get("v_bc"):
+            _e(x, "modBC", ic.get("mod_bc", "3"))
+            _e(x, "vBC", m2(ic["v_bc"]))
+            _o(x, "pRedBC", vun(ic["p_red_bc"]) if ic.get("p_red_bc") else None)
+            _e(x, "pICMS", vun(ic["p_icms"]))
+            _e(x, "vICMS", m2(ic["v_icms"]))
+        if cs in ("201", "202", "203") or (cs == "900" and ic.get("v_bc_st")):
+            _st(x, ic)
+        if cs in ("101", "201") or (cs == "900" and ic.get("v_cred")):
             _e(x, "pCredSN", vun(ic["p_cred_sn"]))
             _e(x, "vCredICMSSN", m2(ic["v_cred"]))
         return
     cst = ic["cst"]
-    nome = {"00": "ICMS00", "10": "ICMS10", "20": "ICMS20", "40": "ICMS40", "41": "ICMS40", "50": "ICMS40",
-            "60": "ICMS60"}[cst]
+    nome = {"00": "ICMS00", "10": "ICMS10", "20": "ICMS20", "30": "ICMS30", "40": "ICMS40", "41": "ICMS40",
+            "50": "ICMS40", "51": "ICMS51", "60": "ICMS60", "70": "ICMS70", "90": "ICMS90"}[cst]
     x = _e(g, nome)
     _e(x, "orig", t["origem"])
     _e(x, "CST", cst)
-    if cst in ("00", "10", "20"):
+    if cst == "00":
         _e(x, "modBC", ic.get("mod_bc", "3"))
-        if cst == "20":
-            _e(x, "pRedBC", vun(ic.get("p_red_bc", "0")))
         _e(x, "vBC", m2(ic["v_bc"]))
         _e(x, "pICMS", vun(ic["p_icms"]))
         _e(x, "vICMS", m2(ic["v_icms"]))
-        if ic.get("p_fcp") and cst in ("00", "10", "20"):
-            if cst == "00":
-                _e(x, "pFCP", vun(ic["p_fcp"]))
-                _e(x, "vFCP", m2(ic["v_fcp"]))
-            else:
-                _e(x, "vBCFCP", m2(ic["v_bc"]))
-                _e(x, "pFCP", vun(ic["p_fcp"]))
-                _e(x, "vFCP", m2(ic["v_fcp"]))
-    if cst == "10":
-        _e(x, "modBCST", ic.get("mod_bc_st", "4"))
-        _e(x, "pMVAST", vun(ic.get("p_mva_st", "0")))
-        _e(x, "vBCST", m2(ic["v_bc_st"]))
-        _e(x, "pICMSST", vun(ic["p_icms_st"]))
-        _e(x, "vICMSST", m2(ic["v_icms_st"]))
+        if ic.get("p_fcp"):
+            _e(x, "pFCP", vun(ic["p_fcp"]))
+            _e(x, "vFCP", m2(ic["v_fcp"]))
+    elif cst == "10":
+        _proprio(x, ic)
+        _st(x, ic)
+    elif cst == "20":
+        _proprio(x, ic, red_obrig=True)
+    elif cst == "30":
+        _st(x, ic)
+    elif cst == "51":
+        if ic.get("v_bc"):
+            _e(x, "modBC", ic.get("mod_bc", "3"))
+            _o(x, "pRedBC", vun(ic["p_red_bc"]) if ic.get("p_red_bc") else None)
+            _e(x, "vBC", m2(ic["v_bc"]))
+            _e(x, "pICMS", vun(ic["p_icms"]))
+            _e(x, "vICMSOp", m2(ic["v_icms_op"]))
+            _e(x, "pDif", vun(ic["p_dif"]))
+            _e(x, "vICMSDif", m2(ic["v_icms_dif"]))
+            _e(x, "vICMS", m2(ic["v_icms"]))
+    elif cst == "70":
+        _proprio(x, ic, red_obrig=True)
+        _st(x, ic)
+    elif cst == "90":
+        if ic.get("v_bc"):
+            _proprio(x, ic)
+        if ic.get("v_bc_st"):
+            _st(x, ic)
+
+
+def _ibscbs(imp, g: dict):
+    x = _e(imp, "IBSCBS")
+    _e(x, "CST", g["cst"])
+    _e(x, "cClassTrib", g["cclasstrib"])
+    if g.get("grupo"):
+        gi = _e(x, "gIBSCBS")
+        _e(gi, "vBC", m2(g["v_bc"]))
+        red = g.get("p_red_aliq")
+        for tag, nome in (("gIBSUF", "ibs_uf"), ("gIBSMun", "ibs_mun")):
+            u = _e(gi, tag)
+            _e(u, "pIBSUF" if nome == "ibs_uf" else "pIBSMun", q4(g[f"p_{nome}"]))
+            if red:
+                r = _e(u, "gRed")
+                _e(r, "pRedAliq", q4(red))
+                _e(r, "pAliqEfet", q4(g[f"p_efet_{nome}"]))
+            _e(u, "vIBSUF" if nome == "ibs_uf" else "vIBSMun", m2(g[f"v_{nome}"]))
+        _e(gi, "vIBS", m2(g["v_ibs"]))
+        c = _e(gi, "gCBS")
+        _e(c, "pCBS", q4(g["p_cbs"]))
+        if red:
+            r = _e(c, "gRed")
+            _e(r, "pRedAliq", q4(red))
+            _e(r, "pAliqEfet", q4(g["p_efet_cbs"]))
+        _e(c, "vCBS", m2(g["v_cbs"]))
+    sn = g.get("sn")
+    if sn:
+        ts = _e(x, "gTribSN")
+        if "p_ibs_sn" in sn:
+            gi = _e(ts, "gIBSSN")
+            _e(gi, "pIBSSN", q4(sn["p_ibs_sn"]))
+            _e(gi, "vIBSSN", m2(sn["v_ibs_sn"]))
+        gc = _e(ts, "gCBSSN")
+        _e(gc, "pCBSSN", q4(sn["p_cbs_sn"]))
+        _e(gc, "vCBSSN", m2(sn["v_cbs_sn"]))
+
+
+def _ibscbs_tot(total, z: dict):
+    x = _e(total, "IBSCBSTot")
+    _e(x, "vBCIBSCBS", m2(z["v_bc_ibscbs"]))
+    if z.get("gibscbs"):
+        gi = _e(x, "gIBS")
+        for tag, k in (("gIBSUF", "v_ibs_uf"), ("gIBSMun", "v_ibs_mun")):
+            u = _e(gi, tag)
+            _e(u, "vDif", "0.00")
+            _e(u, "vDevTrib", "0.00")
+            _e(u, "vIBSUF" if tag == "gIBSUF" else "vIBSMun", m2(z[k]))
+        _e(gi, "vIBS", m2(z["v_ibs"]))
+        _e(gi, "vCredPres", "0.00")
+        _e(gi, "vCredPresCondSus", "0.00")
+        c = _e(x, "gCBS")
+        _e(c, "vDif", "0.00")
+        _e(c, "vDevTrib", "0.00")
+        _e(c, "vCBS", m2(z["v_cbs"]))
+        _e(c, "vCredPres", "0.00")
+        _e(c, "vCredPresCondSus", "0.00")
+    if z.get("ibs_sn") or z.get("cbs_sn"):
+        ts = _e(x, "gTribSN")
+        _e(ts, "vIBSSN", m2(z["v_ibs_sn"]))
+        _e(ts, "vCBSSN", m2(z["v_cbs_sn"]))
 
 
 def _pis_cofins(parent, nome: str, g: dict):
@@ -196,6 +309,13 @@ def montar(doc, itens, pagamentos, referencias, *, chave: str, cnf: str, numero:
     _endereco(emit, "enderEmit", em)
     _e(emit, "IE", em.get("inscricao_estadual") or "")
     _e(emit, "CRT", em["crt"])
+    ibs_itens = [it.tributos.get("ibs_cbs") for it in itens if it.tributos.get("ibs_cbs")]
+    regimes = {g.get("tp_regime") for g in ibs_itens}
+    if len(regimes) > 1:
+        raise BloqueioFiscal("Itens com tpRegimeIBSCBS diferentes: o regime de apuração é do emitente (revise as regras)")
+    tp_regime = next(iter(regimes), None)
+    _o(emit, "tpRegimeIBSCBS", tp_regime)
+    _checar_ibscbs(doc, em, ibs_itens, itens, amb)
 
     if de:
         dest = _e(inf, "dest")
@@ -236,6 +356,7 @@ def montar(doc, itens, pagamentos, referencias, *, chave: str, cnf: str, numero:
         if it.desconto and Decimal(it.desconto) > 0:
             _e(prod, "vDesc", m2(it.desconto))
         _e(prod, "indTot", "1")
+        _o(prod, "cAtivSN", (it.tributos.get("ibs_cbs") or {}).get("c_ativ_sn"))
         imp = _e(det, "imposto")
         t = it.tributos
         _icms(imp, t)
@@ -253,18 +374,23 @@ def montar(doc, itens, pagamentos, referencias, *, chave: str, cnf: str, numero:
                 _e(x, "CST", t["ipi"]["cst"])
         _pis_cofins(imp, "PIS", t["pis"])
         _pis_cofins(imp, "COFINS", t["cofins"])
+        if t.get("ibs_cbs"):
+            _ibscbs(imp, t["ibs_cbs"])
         if t.get("ipi_devol"):
             dv = _e(det, "impostoDevol")
             _e(dv, "pDevol", m2(t["ipi_devol"]["p_devol"]))
             _e(_e(dv, "IPI"), "vIPIDevol", m2(t["ipi_devol"]["v_ipi_devol"]))
 
     tot = doc.totais
-    icmstot = _e(_e(inf, "total"), "ICMSTot")
+    total = _e(inf, "total")
+    icmstot = _e(total, "ICMSTot")
     for tag, k in (("vBC", "v_bc"), ("vICMS", "v_icms"), ("vICMSDeson", None), ("vFCP", "v_fcp"), ("vBCST", "v_bc_st"),
                    ("vST", "v_st"), ("vFCPST", None), ("vFCPSTRet", None), ("vProd", "v_prod"), ("vFrete", None),
                    ("vSeg", None), ("vDesc", "v_desc"), ("vII", None), ("vIPI", "v_ipi"), ("vIPIDevol", "v_ipi_devol"),
                    ("vPIS", "v_pis"), ("vCOFINS", "v_cofins"), ("vOutro", None), ("vNF", "v_nf")):
         _e(icmstot, tag, m2(tot.get(k, "0") if k else "0"))
+    if tot.get("ibs_cbs"):
+        _ibscbs_tot(total, tot["ibs_cbs"])
 
     transp = _e(inf, "transp")
     _e(transp, "modFrete", "9")
@@ -292,6 +418,34 @@ def montar(doc, itens, pagamentos, referencias, *, chave: str, cnf: str, numero:
         for tag in ("CNPJ", "xContato", "email", "fone"):
             _e(g, tag, rt[tag])
     return root
+
+
+INICIO_LEI_IBSCBS_NORMAL = dt.date(2026, 8, 3)     # UB12-10 (NT 2025.002 v1.51): regime normal
+INICIO_SN_OBRIGATORIO = dt.date(2027, 3, 1)        # Simples Nacional: obrigatoriedade do IBSCBS
+INICIO_PROD_NT_2026_005 = dt.date(2026, 12, 14)    # campos do Simples aceitos em produção
+
+
+def _checar_ibscbs(doc, em, ibs_itens, itens, amb):
+    data = doc.dh_emi.date() if doc.dh_emi else dt.date.today()
+    crt = em.get("crt")
+    if ibs_itens and len(ibs_itens) != len(itens):
+        raise BloqueioFiscal("IBS/CBS configurado só em parte dos itens: todas as regras usadas na nota precisam do grupo")
+    if ibs_itens and doc.finalidade == "3":
+        raise BloqueioFiscal("NF-e de ajuste (finNFe=3) não admite o grupo IBSCBS (rejeição 1307)")
+    usa_sn = any(g.get("c_ativ_sn") or g.get("sn") or g.get("tp_regime") for g in ibs_itens)
+    if usa_sn and amb == "1" and data < INICIO_PROD_NT_2026_005:
+        raise BloqueioFiscal("Campos do Simples Nacional da NT 2026.005 (cAtivSN/gTribSN/tpRegimeIBSCBS) só são aceitos "
+                             f"em produção a partir de {INICIO_PROD_NT_2026_005:%d/%m/%Y}")
+    if ibs_itens or doc.modelo != "55" or doc.ambiente == "simulado":
+        return
+    if doc.finalidade in ("2", "4"):
+        return  # exceção 1 da UB12-10 (complementar/devolução de nota anterior a 2027)
+    if crt == "3" and data >= INICIO_LEI_IBSCBS_NORMAL:
+        raise BloqueioFiscal("Regime normal: o grupo IBS/CBS é obrigatório desde 03/08/2026 (LC 214/2025; rejeição 1115). "
+                             "Configure CST e cClassTrib do IBS/CBS (ibs_cbs) na regra fiscal.")
+    if crt in ("1", "2") and data >= INICIO_SN_OBRIGATORIO:
+        raise BloqueioFiscal("Simples Nacional: o grupo IBS/CBS é obrigatório a partir de 01/03/2027. "
+                             "Configure CST, cClassTrib, cAtivSN e alíquotas efetivas (ibs_cbs) na regra fiscal.")
 
 
 def resp_tec(s=None) -> dict | None:

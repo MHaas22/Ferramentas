@@ -25,17 +25,31 @@ async function criarRegra() {
   try { await api.post('/api/regras-fiscais', b); avisar('Regra criada. Cadastre uma versão com os parâmetros.'); nova.aberto = false; carregar() } catch (e) { falha(e) }
 }
 const ver = reactive<any>({ regra: null, vigencia_inicio: '', vigencia_fim: '', fundamento: '', p: {} as Record<string, string> })
-const CAMPOS: [string, string][] = [['icms_cst', 'CST ICMS (00,10,20,40,41,50,60)'], ['icms_csosn', 'CSOSN (101,102,103,300,400,500)'],
+const CAMPOS: [string, string][] = [['icms_cst', 'CST ICMS (00,10,20,30,40,41,50,51,60,70,90)'],
+  ['icms_csosn', 'CSOSN (101,102,103,201,202,203,300,400,500,900)'], ['icms_dif', 'Diferimento ICMS % (CST 51)'],
   ['icms_aliquota', 'Alíquota ICMS %'], ['icms_reducao_bc', 'Redução BC ICMS %'], ['fcp_aliquota', 'FCP %'], ['st_mva', 'MVA ST %'],
   ['st_aliquota', 'Alíquota interna ST %'], ['sn_aliquota_credito', 'Crédito SN %'], ['ipi_cst', 'CST IPI'], ['ipi_enquadramento', 'cEnq IPI'],
   ['ipi_aliquota', 'Alíquota IPI %'], ['pis_cst', 'CST PIS'], ['pis_aliquota', 'Alíquota PIS %'], ['cofins_cst', 'CST COFINS'],
-  ['cofins_aliquota', 'Alíquota COFINS %'], ['cbenef', 'cBenef']]
+  ['cofins_aliquota', 'Alíquota COFINS %'], ['cbenef', 'cBenef'],
+  // IBS/CBS (NT 2025.002 / NT 2026.005) — gravados em parametros.ibs_cbs
+  ['ibs_cbs.cst', 'CST IBS/CBS (000, 200, 400, 410)'], ['ibs_cbs.cclasstrib', 'cClassTrib (6 dígitos)'],
+  ['ibs_cbs.p_red_aliq', 'Redução de alíquota IBS/CBS % (CST 200)'], ['ibs_cbs.p_ibs_uf', 'IBS UF % (vazio = lei)'],
+  ['ibs_cbs.p_ibs_mun', 'IBS Município % (vazio = lei)'], ['ibs_cbs.p_cbs', 'CBS % (vazio = lei)'],
+  ['ibs_cbs.c_ativ_sn', 'cAtivSN Simples (01,02,03,04,90)'], ['ibs_cbs.tp_regime', 'tpRegimeIBSCBS (só optante/pendente)'],
+  ['ibs_cbs.p_ibs_sn', 'IBS efetivo Simples %'], ['ibs_cbs.p_cbs_sn', 'CBS efetiva Simples %']]
 function abrirVersao(r: any) {
   const ult = r.versoes[0]?.parametros || {}
-  Object.assign(ver, { regra: r, vigencia_inicio: '', vigencia_fim: '', fundamento: '', p: Object.fromEntries(CAMPOS.map(([k]) => [k, ult[k] ?? ''])) })
+  const valor = (k: string) => k.startsWith('ibs_cbs.') ? (ult.ibs_cbs || {})[k.slice(8)] : ult[k]
+  Object.assign(ver, { regra: r, vigencia_inicio: '', vigencia_fim: '', fundamento: '', p: Object.fromEntries(CAMPOS.map(([k]) => [k, valor(k) ?? ''])) })
 }
 async function salvarVersao() {
-  const parametros = Object.fromEntries(Object.entries(ver.p).filter(([, v]) => v !== '' && v !== null).map(([k, v]) => [k, String(v).replace(',', '.')]))
+  const parametros: Record<string, any> = {}
+  for (const [k, v] of Object.entries(ver.p)) {
+    if (v === '' || v === null || v === undefined) continue
+    const txt = /cst|cclass|c_ativ|tp_regime|enquadramento|cbenef/.test(k) ? String(v).trim() : String(v).replace(',', '.')
+    if (k.startsWith('ibs_cbs.')) (parametros.ibs_cbs ||= {})[k.slice(8)] = txt
+    else parametros[k] = txt
+  }
   try {
     await api.post(`/api/regras-fiscais/${ver.regra.id}/versoes`, { vigencia_inicio: ver.vigencia_inicio, vigencia_fim: ver.vigencia_fim || null,
       parametros, fundamento: ver.fundamento || null })

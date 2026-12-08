@@ -1,5 +1,5 @@
 {
- "_aviso": "Conferido em 28/11/2026: NF-e 55 MS e Ambiente Nacional na 'Relação de Serviços Web' do Portal NF-e (www.nfe.fazenda.gov.br e hom.nfe.fazenda.gov.br/portal/webServices.aspx); NFC-e 65 MS (NFeAutorizacao4 e urlQRCode) na página NFC-e do site da SEFAZ-MS (sefaz.ms.gov.br/documentos-fiscais-eletronicos/nfc-e). Demais serviços NFC-e seguem o mesmo padrão de caminho e devem ser conferidos na mesma página. Contingência NF-e de MS: SVC-RS (não implementada). Reconferir antes de habilitar. CT-e/CT-e OS (MS) e MDF-e (SVRS, autorizador de MS) conferidos em 28/11/2026 nos portais www.cte.fazenda.gov.br/portal/webServices.aspx, sefaz.ms.gov.br (CT-e homologação) e dfe-portal.svrs.rs.gov.br/MDFe/Servicos. CTeRecepcaoOSV4 de homologação segue o mesmo padrão de URL da página da SEFAZ-MS (conferir no credenciamento).",
+ "_aviso": "Conferido em 28/11/2026: NF-e 55 MS e Ambiente Nacional na 'Relação de Serviços Web' do Portal NF-e (www.nfe.fazenda.gov.br e hom.nfe.fazenda.gov.br/portal/webServices.aspx); NFC-e 65 MS (NFeAutorizacao4 e urlQRCode) na página NFC-e do site da SEFAZ-MS (sefaz.ms.gov.br/documentos-fiscais-eletronicos/nfc-e). Demais serviços NFC-e seguem o mesmo padrão de caminho e devem ser conferidos na mesma página. Contingência NF-e de MS: SVC-RS (tpEmis=7), URLs conferidas em 08/12/2026 na 'Relação de Serviços Web' (produção e homologação); a SVC-RS não tem inutilização. Reconferir antes de habilitar. CT-e/CT-e OS (MS) e MDF-e (SVRS, autorizador de MS) conferidos em 28/11/2026 nos portais www.cte.fazenda.gov.br/portal/webServices.aspx, sefaz.ms.gov.br (CT-e homologação) e dfe-portal.svrs.rs.gov.br/MDFe/Servicos. CTeRecepcaoOSV4 de homologação segue o mesmo padrão de URL da página da SEFAZ-MS (conferir no credenciamento).",
  "55": {
   "MS": {
    "homologacao": {
@@ -27,6 +27,22 @@
    "producao": {
     "NFeDistribuicaoDFe": "https://www1.nfe.fazenda.gov.br/NFeDistribuicaoDFe/NFeDistribuicaoDFe.asmx",
     "RecepcaoEvento4": "https://www.nfe.fazenda.gov.br/NFeRecepcaoEvento4/NFeRecepcaoEvento4.asmx"
+   }
+  },
+  "SVC-RS": {
+   "homologacao": {
+    "NFeAutorizacao4": "https://nfe-homologacao.svrs.rs.gov.br/ws/NfeAutorizacao/NFeAutorizacao4.asmx",
+    "NFeRetAutorizacao4": "https://nfe-homologacao.svrs.rs.gov.br/ws/NfeRetAutorizacao/NFeRetAutorizacao4.asmx",
+    "NFeConsultaProtocolo4": "https://nfe-homologacao.svrs.rs.gov.br/ws/NfeConsulta/NfeConsulta4.asmx",
+    "NFeRecepcaoEvento4": "https://nfe-homologacao.svrs.rs.gov.br/ws/recepcaoevento/recepcaoevento4.asmx",
+    "NFeStatusServico4": "https://nfe-homologacao.svrs.rs.gov.br/ws/NfeStatusServico/NfeStatusServico4.asmx"
+   },
+   "producao": {
+    "NFeAutorizacao4": "https://nfe.svrs.rs.gov.br/ws/NfeAutorizacao/NFeAutorizacao4.asmx",
+    "NFeRetAutorizacao4": "https://nfe.svrs.rs.gov.br/ws/NfeRetAutorizacao/NFeRetAutorizacao4.asmx",
+    "NFeConsultaProtocolo4": "https://nfe.svrs.rs.gov.br/ws/NfeConsulta/NfeConsulta4.asmx",
+    "NFeRecepcaoEvento4": "https://nfe.svrs.rs.gov.br/ws/recepcaoevento/recepcaoevento4.asmx",
+    "NFeStatusServico4": "https://nfe.svrs.rs.gov.br/ws/NfeStatusServico/NfeStatusServico4.asmx"
    }
   }
  },

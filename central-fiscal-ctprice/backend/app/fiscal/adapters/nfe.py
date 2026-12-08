@@ -11,7 +11,8 @@ class NFeAdapter(FiscalAdapter):
     nome = "nfe_ms"
     modelo = "55"
     operacoes = frozenset({"validate", "build", "sign", "submit", "reconcile", "query", "event:110111",
-                           "event:110110", "inutilizar", "render", "distribuir", "devolucao"})
+                           "event:110110", "event:210200", "event:210210", "event:210220", "event:210240",
+                           "inutilizar", "render", "distribuir", "devolucao", "contingencia", "manifestacao"})
 
 
 class NFCeAdapter(FiscalAdapter):

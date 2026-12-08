@@ -95,6 +95,10 @@ def _ciclo_dfe(db, dfe_factory, out: dict) -> None:
         if not dfe.processar_evento_um(db, dfe_factory):
             break
         out["dfe_eventos"] += 1
+    for _ in range(20):
+        if not dfe.processar_manifestacao_um(db, dfe_factory):
+            break
+        out["dfe_manifestacoes"] = out.get("dfe_manifestacoes", 0) + 1
     for _ in range(10):
         if not dfe.processar_inutilizacao_um(db, dfe_factory):
             break

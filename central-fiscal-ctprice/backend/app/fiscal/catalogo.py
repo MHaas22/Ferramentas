@@ -29,16 +29,21 @@ CATALOGO: list[dict] = [
                   "restrita, algoritmo de assinatura exigido (sha256|sha1 configurável), DANFSe local (NT 008); "
                   "homologação não executada."},
     {"modelo": "55", "nome": "NF-e", "uf": "MS", "versao_leiaute": "4.00",
-     "adaptador": "nfe_ms", "recorrencia_permitida": False, "contingencia_permitida": False, "testes_locais": True,
+     "adaptador": "nfe_ms", "recorrencia_permitida": False, "contingencia_permitida": True, "testes_locais": True,
      "operacoes": ["validate", "build", "sign", "submit", "reconcile", "query", "event:110111", "event:110110",
-                   "inutilizar", "render:danfe", "distribuir", "devolucao"],
+                   "event:210200", "event:210210", "event:210220", "event:210240", "inutilizar", "render:danfe",
+                   "distribuir", "devolucao", "contingencia:svc-rs"],
      "fonte": F_NFE,
-     "pendencia": "XML validado contra o PL_010i v1.02 oficial (instalado em XSD_DIR em 08/12/2026); URLs SEFAZ/MS "
-                  "reconferidas em 08/12/2026; infRespTec serializado (RESP_TEC_*); BA02-35 bloqueia referência a NFC-e. "
-                  "Grupo IBS/CBS (RTC) NÃO serializado: regime normal (CRT 3) é rejeitado em homologação (1115) e a lei "
-                  "exige desde 03/08/2026; Simples Nacional (NT 2026.005: cAtivSN/gTribSN) obrigatório em 01/03/2027. "
-                  "Envio síncrono obrigatório em produção em 05/04/2027 (já configurado). SVC-RS e manifestação do destinatário não implementadas; DANFE em HTML "
-                  "não conferido com o MOC; grupos de ICMS limitados (00/10/20/40/41/50/60, SN 101/102/103/300/400/500)."},
+     "pendencia": "XML validado contra o PL_010i v1.02 oficial (XSD_DIR, 08/12/2026); URLs SEFAZ/MS, Ambiente Nacional e "
+                  "SVC-RS conferidas em 08/12/2026; infRespTec; BA02-35. IBS/CBS (NT 2025.002 v1.60 e NT 2026.005 v1.01) "
+                  "serializado: CST 000/200/400/410, gRed, tpRegimeIBSCBS, cAtivSN, gTribSN e IBSCBSTot, alíquotas de "
+                  "2026 da LC 214/2025 (UB18/UB37/UB56); regime normal sem IBS/CBS é bloqueado (1115); campos do Simples "
+                  "em produção só a partir de 14/12/2026. Demais CST de IBS/CBS (diferimento, monofasia, crédito "
+                  "presumido, compra governamental), vItem/vNFTot (2027) e o IBS/CBS na devolução não implementados. "
+                  "Contingência SVC-RS (tpEmis=7) e manifestação do destinatário (210200/210210/210220/210240) "
+                  "implementadas, não testadas na SEFAZ. DANFE em PDF no leiaute da NT 2026.010. ICMS 00/10/20/30/"
+                  "40/41/50/51/60/70/90 e SN 101/102/103/201/202/203/300/400/500/900 (sem FCP-ST, desoneração e "
+                  "partilha/DIFAL). Envio síncrono obrigatório em produção em 05/04/2027 (já configurado)."},
     {"modelo": "65", "nome": "NFC-e", "uf": "MS", "versao_leiaute": "4.00",
      "adaptador": "nfce_ms", "recorrencia_permitida": False, "contingencia_permitida": True, "testes_locais": True,
      "operacoes": ["validate", "build", "sign", "submit", "reconcile", "query", "event:110111", "inutilizar",

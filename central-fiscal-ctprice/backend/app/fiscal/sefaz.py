@@ -161,7 +161,7 @@ class SimuladorSefaz:
         return Retorno("autorizado" if cstat == "100" else "cancelado", cstat, r.situacao, protocolo=r.protocolo,
                        xml_ret=_prot_xml(chave, tp, "100", "Autorizado o uso da NF-e", r.protocolo, digest))
 
-    def evento(self, xml_evento: bytes) -> Retorno:
+    def evento(self, xml_evento: bytes, nacional: bool = False) -> Retorno:
         ev = parse_seguro(xml_evento)
         try:
             verificar(ev)
@@ -242,10 +242,12 @@ _WS = json.loads((Path(__file__).parent / "webservices.json").read_text(encoding
 
 
 class SefazSoap:
-    def __init__(self, modelo: str, uf: str, ambiente: str, cert_pem: bytes, key_pem: bytes, chain_pem: bytes = b""):
+    def __init__(self, modelo: str, uf: str, ambiente: str, cert_pem: bytes, key_pem: bytes, chain_pem: bytes = b"",
+                 svc: str | None = None):
         if ambiente not in ("homologacao", "producao"):
             raise ValueError("SefazSoap não atende o ambiente simulado")
-        self.ws = _WS[modelo][uf][ambiente]
+        # svc="SVC-RS": NF-e emitida em contingência (tpEmis=7) vai para a Sefaz Virtual do RS (autorizador de MS)
+        self.ws = _WS[modelo][svc][ambiente] if svc else _WS[modelo][uf][ambiente]
         self.ws_an = _WS["55"]["AN"][ambiente]
         self.ambiente = ambiente
         self._cert, self._key, self._chain = cert_pem, key_pem, chain_pem

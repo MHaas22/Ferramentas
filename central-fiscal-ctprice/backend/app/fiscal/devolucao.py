@@ -99,13 +99,15 @@ def importar_xml(db: Session, tenant_id, issuer: Issuer, data: bytes, *, origem:
     tp = inf.findtext(f"{N}ide/{N}tpAmb")
     if (issuer.ambiente == "producao") != (tp == "1"):
         raise BloqueioFiscal("Ambiente do XML (tpAmb) incompatível com o ambiente do emitente")
-    if db.scalar(select(ReceivedDocument.id).where(ReceivedDocument.issuer_id == issuer.id, ReceivedDocument.chave == chave)):
+    existente = db.scalar(select(ReceivedDocument).where(ReceivedDocument.issuer_id == issuer.id,
+                                                         ReceivedDocument.chave == chave))
+    if existente is not None and existente.tipo != "resumo":
         raise BloqueioFiscal("XML já importado para este emitente")
     emit = inf.find(f"{N}emit")
     rel = storage.write_once(f"{tenant_id}/{issuer.id}/recebidos/{chave}-procNFe.xml", data)
     dh = inf.findtext(f"{N}ide/{N}dhEmi")
-    rd = ReceivedDocument(
-        tenant_id=tenant_id, issuer_id=issuer.id, chave=chave, modelo="55", origem=origem, nsu=nsu,
+    campos = dict(
+        tenant_id=tenant_id, issuer_id=issuer.id, chave=chave, modelo="55", origem=origem, nsu=nsu, tipo="completo",
         emitente_documento=emit.findtext(f"{N}CNPJ") or emit.findtext(f"{N}CPF"),
         emitente_nome=emit.findtext(f"{N}xNome")[:120],
         emitente={"uf": emit.findtext(f"{N}enderEmit/{N}UF"), "ie": emit.findtext(f"{N}IE"),
@@ -117,7 +119,14 @@ def importar_xml(db: Session, tenant_id, issuer: Issuer, data: bytes, *, origem:
         valor_total=Decimal(inf.findtext(f"{N}total/{N}ICMSTot/{N}vNF") or "0"),
         protocolo=prot.findtext(f"{N}infProt/{N}nProt"), xml_path=rel, xml_sha256=storage.sha256(data),
         validacao=validacao)
-    db.add(rd)
+    if existente is not None:  # o resumo (resNFe) vira o XML completo, mantendo as manifestações já feitas
+        rd = existente
+        for k, v in campos.items():
+            setattr(rd, k, v)
+        rd.nsu = nsu or existente.nsu
+    else:
+        rd = ReceivedDocument(**campos)
+        db.add(rd)
     db.flush()
     for det in inf.findall(f"{N}det"):
         p = det.find(f"{N}prod")
@@ -225,3 +234,33 @@ def gerar_devolucao(db: Session, tenant_id, user_id, recebido: ReceivedDocument,
                     detalhes={"origem": recebido.chave})
     db.flush()
     return doc
+
+
+def importar_resumo(db: Session, tenant_id, issuer: Issuer, data: bytes, *, nsu: str | None = None) -> ReceivedDocument | None:
+    """resNFe da distribuição DF-e: NF-e emitida contra o CNPJ ainda sem XML completo. O XML completo só é
+    entregue depois da manifestação (Ciência ou Confirmação). Devolve None se a chave já existe."""
+    try:
+        raiz = parse_seguro(data)
+    except Exception as e:
+        raise BloqueioFiscal("Resumo de NF-e inválido") from e
+    if raiz.tag != f"{N}resNFe":
+        raise BloqueioFiscal("Esperado resNFe")
+    chave = raiz.findtext(f"{N}chNFe") or ""
+    if not chv.valida(chave) or chave[20:22] != "55":
+        raise BloqueioFiscal("Resumo com chave inválida ou de outro modelo")
+    if db.scalar(select(ReceivedDocument.id).where(ReceivedDocument.issuer_id == issuer.id, ReceivedDocument.chave == chave)):
+        return None
+    rel = storage.write_once(f"{tenant_id}/{issuer.id}/recebidos/{chave}-resNFe.xml", data)
+    dh = raiz.findtext(f"{N}dhEmi")
+    rd = ReceivedDocument(
+        tenant_id=tenant_id, issuer_id=issuer.id, chave=chave, modelo="55", origem="distribuicao", tipo="resumo",
+        nsu=nsu, emitente_documento=raiz.findtext(f"{N}CNPJ") or raiz.findtext(f"{N}CPF") or "",
+        emitente_nome=(raiz.findtext(f"{N}xNome") or "")[:120], emitente={"ie": raiz.findtext(f"{N}IE")},
+        dh_emi=dt.datetime.fromisoformat(dh) if dh else None, valor_total=Decimal(raiz.findtext(f"{N}vNF") or "0"),
+        protocolo=raiz.findtext(f"{N}nProt"), xml_path=rel, xml_sha256=storage.sha256(data),
+        validacao={"resumo": f"cSitNFe={raiz.findtext(f'{N}cSitNFe')}; XML completo após Ciência/Confirmação",
+                   "tp_nf": raiz.findtext(f"{N}tpNF")})
+    db.add(rd)
+    db.flush()
+    return rd
+

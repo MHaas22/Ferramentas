@@ -470,6 +470,31 @@ class ReceivedItem(Base):
     impostos: Mapped[dict] = mapped_column(JSONType, default=dict, nullable=False)
 
 
+class Manifestacao(TimestampMixin, Base):
+    """Manifestação do destinatário (NT 2012.002 / MOC 7.0): eventos 210200 Confirmação, 210210 Ciência,
+    210220 Desconhecimento e 210240 Operação não Realizada, enviados ao Ambiente Nacional (cOrgao 91)."""
+    __tablename__ = "manifestacoes"
+    __table_args__ = (
+        ForeignKeyConstraint(["tenant_id", "received_document_id"], ["received_documents.tenant_id", "received_documents.id"],
+                             ondelete="RESTRICT"),
+        CheckConstraint("tipo_evento IN ('210200','210210','210220','210240')", name="ck_manif_tipo"),
+        CheckConstraint("status IN ('pendente','registrado','rejeitado','resultado_incerto')", name="ck_manif_status"),
+        Index("ix_manif_status", "status"),
+    )
+    id: Mapped[uuid.UUID] = PK()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    received_document_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    tipo_evento: Mapped[str] = mapped_column(String(6), nullable=False)
+    justificativa: Mapped[str | None] = mapped_column(String(255))
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pendente")
+    protocolo: Mapped[str | None] = mapped_column(String(20))
+    cstat: Mapped[str | None] = mapped_column(String(4))
+    xmotivo: Mapped[str | None] = mapped_column(String(400))
+    xml_path: Mapped[str | None] = mapped_column(String(400))
+    xml_ret_path: Mapped[str | None] = mapped_column(String(400))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+
+
 class DistributionCursor(Base):
     __tablename__ = "distribution_cursors"
     __table_args__ = (_fk_issuer(), UniqueConstraint("issuer_id", "ambiente", name="uq_dist_cursor"))
