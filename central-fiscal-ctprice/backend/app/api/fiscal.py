@@ -369,8 +369,13 @@ def nova_versao(rid: uuid.UUID, body: VersaoIn, ctx: Ctx = Depends(tenant_ctx("f
     p = body.parametros
     if not (p.get("icms_cst") or p.get("icms_csosn")) or not p.get("pis_cst") or not p.get("cofins_cst"):
         raise HTTPException(422, "Parâmetros mínimos: CST/CSOSN de ICMS, CST de PIS e de COFINS")
-    for k, v in p.items():
-        if k.endswith(("aliquota", "_mva", "reducao_bc", "credito")) and v not in (None, ""):
+    ib = p.get("ibs_cbs")
+    if ib is not None and not isinstance(ib, dict):
+        raise HTTPException(422, "ibs_cbs deve ser um objeto")
+    pares = list(p.items()) + [(f"ibs_cbs.{k}", v) for k, v in (ib or {}).items() if k.startswith("p_")]
+    for k, v in pares:
+        if (k.endswith(("aliquota", "_mva", "reducao_bc", "credito", "icms_dif")) or k.startswith("ibs_cbs.")) \
+                and v not in (None, ""):
             try:
                 if not (Decimal(str(v)) >= 0 and Decimal(str(v)) <= 100 or k == "st_mva"):
                     raise ValueError
@@ -439,7 +444,7 @@ def simular(body: SimularIn, ctx: Ctx = Depends(tenant_ctx()), db: Session = Dep
     try:
         regra, versao = motor.escolher_regra(db, ctx.tenant_id, c)
         r = motor.calcular_item(versao, regra, quantidade=body.quantidade, valor_unitario=body.valor_unitario,
-                                desconto=body.desconto, origem=p.origem)
+                                desconto=body.desconto, origem=p.origem, crt=i.crt, data=c.data)
     except BloqueioFiscal as e:
         return {"ok": False, "erro": str(e)}
     return {"ok": True, "cfop": r.cfop, "tributos": r.tributos, "trilha": r.trilha,

@@ -287,7 +287,25 @@ async def importar(issuer_id: uuid.UUID, arquivo: UploadFile = File(...), ctx: C
 def detalhe_recebido(rid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
     r = owned(db, ReceivedDocument, rid, ctx.tenant_id)
     itens = db.scalars(select(ReceivedItem).where(ReceivedItem.received_document_id == r.id).order_by(ReceivedItem.n_item))
-    return to_dict(r, exclude=("xml_path",)) | {"itens": [to_dict(i) | {"saldo": str(saldo(db, i))} for i in itens]}
+    from ..models_fiscal import Manifestacao
+    manif = db.scalars(select(Manifestacao).where(Manifestacao.received_document_id == r.id).order_by(Manifestacao.created_at))
+    return to_dict(r, exclude=("xml_path",)) | {
+        "itens": [to_dict(i) | {"saldo": str(saldo(db, i))} for i in itens],
+        "manifestacoes": [to_dict(m, exclude=("xml_path", "xml_ret_path")) | {"descricao": dfe.MANIFESTACOES[m.tipo_evento]}
+                          for m in manif]}
+
+
+class ManifIn(BaseModel):
+    tipo: str = Field(pattern=r"^2102(00|10|20|40)$")
+    justificativa: str | None = Field(None, max_length=255)
+
+
+@router.post("/recebidos/{rid}/manifestacao")
+def manifestar(rid: uuid.UUID, body: ManifIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
+    r = owned(db, ReceivedDocument, rid, ctx.tenant_id)
+    m = _bloq(lambda: dfe.solicitar_manifestacao(db, r, body.tipo, body.justificativa, ctx.user.id))
+    db.commit()
+    return to_dict(m, exclude=("xml_path", "xml_ret_path"))
 
 
 class DevItem(BaseModel):

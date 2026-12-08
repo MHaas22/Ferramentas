@@ -149,7 +149,7 @@ const TIPOS_EV: Record<string, string> = { '110111': 'Cancelamento', '110110': '
       <button v-if="det.status === 'autorizado' && det.modelo === '55'" class="ct-btn sm" @click="ev.tipo = '110110'">Carta de correção</button>
       <button v-if="det.status === 'autorizado' && det.modelo === '58'" class="ct-btn ct-btn--primary sm" @click="ev.tipo = '110112'">Encerrar MDF-e</button>
       <button v-if="det.status === 'autorizado' && det.modelo === '58'" class="ct-btn sm" @click="ev.tipo = '110114'">Incluir condutor</button>
-      <button v-if="det.modelo === '65' && ['pendente','aguardando_aprovacao'].includes(det.status) && !det.tem_xml" class="ct-btn sm" @click="cont = ' '">Emitir em contingência</button>
+      <button v-if="['55','65'].includes(det.modelo) && ['pendente','aguardando_aprovacao'].includes(det.status) && !det.tem_xml" class="ct-btn sm" @click="cont = ' '">{{ det.modelo === '55' ? 'Emitir na SVC-RS (contingência)' : 'Emitir em contingência' }}</button>
       <button v-if="['rascunho','aguardando_aprovacao','pendente','bloqueado','rejeitado'].includes(det.status) && !det.transmitido_em" class="ct-btn sm perigo" @click="acao('descartar', 'Descartado (sem efeito fiscal).')">Descartar</button>
     </div>
     <div v-if="ev.tipo === '110112'" class="mt-4">
@@ -178,7 +178,7 @@ const TIPOS_EV: Record<string, string> = { '110111': 'Cancelamento', '110110': '
         <button class="ct-btn sm" @click="ev.tipo = ''">Cancelar</button></div>
     </div>
     <div v-if="cont" class="mt-4">
-      <Aviso tipo="warn">Contingência offline só para NFC-e nova, quando autorizada para o emissor e a UF. Nunca use para contornar um envio com resultado incerto.</Aviso>
+      <Aviso tipo="warn">{{ det.modelo === '55' ? 'NF-e: contingência na SVC-RS (tpEmis=7), só quando a SEFAZ-MS estiver fora e a SVC ativada, e se autorizada para o emissor.' : 'Contingência offline só para NFC-e nova, quando autorizada para o emissor e a UF.' }} Nunca use para contornar um envio com resultado incerto.</Aviso>
       <div class="ct-field mt-3"><label>Justificativa (mín. 15)</label><input v-model="cont" class="ct-input" maxlength="256"></div>
       <div class="ct-actions mt-3"><button class="ct-btn ct-btn--primary sm" :disabled="cont.trim().length < 15" @click="acao('contingencia', 'Contingência registrada.', { justificativa: cont.trim() }); cont = ''">Confirmar contingência</button></div>
     </div>

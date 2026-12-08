@@ -218,7 +218,7 @@ def calcular(db: Session, doc: DfeDocument, data: dt.date | None = None) -> list
         try:
             regra, versao = motor.escolher_regra(db, doc.tenant_id, ctx)
             res = motor.calcular_item(versao, regra, quantidade=it.quantidade, valor_unitario=it.valor_unitario,
-                                      desconto=it.desconto, origem=it.origem)
+                                      desconto=it.desconto, origem=it.origem, crt=doc.emitente.get("crt"), data=data)
             it.cfop, it.tributos, it.trilha, it.regra_versao_id = res.cfop, res.tributos, res.trilha, res.regra_versao_id
             it.valor_bruto = Decimal(res.tributos["v_prod"])
         except BloqueioFiscal as e:
@@ -307,7 +307,8 @@ def descartar(db: Session, doc: DfeDocument) -> None:
 
 
 def solicitar_contingencia(db: Session, doc: DfeDocument, justificativa: str, user_id) -> None:
-    """NFC-e offline (tpEmis=9). Nunca para documento já preparado/transmitido em emissão normal."""
+    """NFC-e offline (tpEmis=9) ou NF-e na SVC-RS (tpEmis=7, contingência de MS — MOC 7.0, Anexo III).
+    Nunca para documento já preparado/transmitido em emissão normal."""
     issuer = db.get(Issuer, doc.issuer_id)
     cap = capacidade(db, doc.modelo, issuer.uf)
     adaptador(doc.modelo).exigir("contingencia")
@@ -322,7 +323,8 @@ def solicitar_contingencia(db: Session, doc: DfeDocument, justificativa: str, us
                              "Contingência não pode ser usada para contornar resposta ambígua ou evitar duplicidade.")
     if len((justificativa or "").strip()) < 15:
         raise BloqueioFiscal("Justificativa da contingência deve ter ao menos 15 caracteres")
-    doc.tp_emis, doc.dh_cont = "9", utcnow().astimezone(tz()).replace(microsecond=0)
+    doc.tp_emis = "7" if doc.modelo == "55" else "9"
+    doc.dh_cont = utcnow().astimezone(tz()).replace(microsecond=0)
     doc.x_just_cont = justificativa.strip()[:256]
     audit.registrar(db, "dfe.contingencia", tenant_id=doc.tenant_id, user_id=user_id, entidade="dfe", entidade_id=doc.id)
 
@@ -475,7 +477,8 @@ def cliente_padrao(db: Session, doc_or_modelo, ambiente: str, mat):
         return TransporteSoap(modelo, "MS", ambiente, mat.cert_pem, mat.key_pem, mat.chain_pem)
     if ambiente == "simulado":
         return SimuladorSefaz(db, modelo=modelo)
-    return SefazSoap(modelo, "MS", ambiente, mat.cert_pem, mat.key_pem, mat.chain_pem)
+    svc = "SVC-RS" if modelo == "55" and getattr(doc_or_modelo, "tp_emis", "1") == "7" else None
+    return SefazSoap(modelo, "MS", ambiente, mat.cert_pem, mat.key_pem, mat.chain_pem, svc=svc)
 
 
 def _tentativa(db, doc, operacao, inicio, ret=None, resultado=None):
@@ -861,7 +864,7 @@ def processar_inutilizacao_um(db: Session, client_factory=None) -> Inutilizacao 
 def distribuir(db: Session, client_factory=None, agora: dt.datetime | None = None) -> int:
     """Busca XML destinados aos emissores (NF-e 55) respeitando o intervalo mínimo entre consultas."""
     from ..models_fiscal import DistributionCursor
-    from .devolucao import importar_xml
+    from .devolucao import importar_resumo, importar_xml
     agora = agora or utcnow()
     if pausa_geral(db):
         return 0
@@ -887,9 +890,14 @@ def distribuir(db: Session, client_factory=None, agora: dt.datetime | None = Non
         client = (client_factory or cliente_padrao)(db, "55", issuer.ambiente, mat)
         ret = client.distribuicao(issuer.cnpj, cur.ult_nsu)
         for d in ret.docs:
+            schema = (d.get("schema") or "").lower()
             try:
-                importar_xml(db, issuer.tenant_id, issuer, d["xml"], origem="distribuicao", nsu=d["nsu"])
-                total += 1
+                if schema.startswith("resnfe"):
+                    if importar_resumo(db, issuer.tenant_id, issuer, d["xml"], nsu=d["nsu"]):
+                        total += 1
+                elif schema.startswith("procnfe"):
+                    importar_xml(db, issuer.tenant_id, issuer, d["xml"], origem="distribuicao", nsu=d["nsu"])
+                    total += 1
             except BloqueioFiscal:
                 continue
         if ret.ult_nsu:
@@ -898,6 +906,86 @@ def distribuir(db: Session, client_factory=None, agora: dt.datetime | None = Non
         cur.proxima_consulta = agora + dt.timedelta(hours=1 if ret.cstat == "137" else 0, minutes=1)
         db.commit()
     return total
+
+
+# =========================================================================== manifestação do destinatário
+MANIFESTACOES = {"210210": "Ciência da Operação", "210200": "Confirmação da Operação",
+                 "210220": "Desconhecimento da Operação", "210240": "Operação não Realizada"}
+CONCLUSIVAS = ("210200", "210220", "210240")
+
+
+def solicitar_manifestacao(db: Session, rd, tipo: str, justificativa: str | None, user_id):
+    """Fila a manifestação do destinatário (Ambiente Nacional). Regras: uma manifestação conclusiva por nota
+    (a SEFAZ aceita trocar a conclusiva, mas não volta para Ciência); 210240 exige justificativa de 15 a 255."""
+    from ..models_fiscal import Manifestacao
+    if tipo not in MANIFESTACOES:
+        raise BloqueioFiscal("Tipo de manifestação inválido")
+    adaptador("55").exigir(f"event:{tipo}")
+    if rd.modelo != "55":
+        raise BloqueioFiscal("Manifestação do destinatário só para NF-e (modelo 55)")
+    j = (justificativa or "").strip()
+    if tipo == "210240" and not 15 <= len(j) <= 255:
+        raise BloqueioFiscal("Operação não Realizada: justificativa de 15 a 255 caracteres")
+    feitas = {m.tipo_evento: m.status for m in db.scalars(select(Manifestacao).where(
+        Manifestacao.received_document_id == rd.id, Manifestacao.status.in_(("pendente", "registrado", "resultado_incerto"))))}
+    if tipo == "210210" and any(t in feitas for t in CONCLUSIVAS):
+        raise BloqueioFiscal("A nota já tem manifestação conclusiva: Ciência não é mais aceita")
+    if tipo in feitas:
+        raise BloqueioFiscal(f"{MANIFESTACOES[tipo]} já solicitada para esta NF-e")
+    issuer = db.get(Issuer, rd.issuer_id)
+    if issuer.ambiente != "simulado":
+        hab = habilitacao(db, issuer, "55", issuer.ambiente)
+        if not hab:
+            raise BloqueioFiscal("Emissor sem habilitação de NF-e neste ambiente")
+    m = Manifestacao(tenant_id=rd.tenant_id, received_document_id=rd.id, tipo_evento=tipo,
+                     justificativa=j or None, created_by=user_id)
+    db.add(m)
+    db.flush()
+    audit.registrar(db, "dfe.manifestacao_solicitada", tenant_id=rd.tenant_id, user_id=user_id,
+                    entidade="received_document", entidade_id=rd.id, detalhes={"tipo": tipo})
+    return m
+
+
+def processar_manifestacao_um(db: Session, client_factory=None):
+    from ..models_fiscal import Manifestacao, ReceivedDocument
+    db.expire_all()
+    if pausa_geral(db):
+        return None
+    m = db.scalar(select(Manifestacao).where(Manifestacao.status == "pendente").order_by(Manifestacao.created_at)
+                  .limit(1).with_for_update(skip_locked=True))
+    if not m:
+        return None
+    rd = db.get(ReceivedDocument, m.received_document_id)
+    issuer = db.get(Issuer, rd.issuer_id)
+    try:
+        if issuer.ambiente != "simulado" and travas(db, DfeDocument(modelo="55", ambiente=issuer.ambiente), issuer):
+            raise BloqueioFiscal(travas(db, DfeDocument(modelo="55", ambiente=issuer.ambiente), issuer))
+        mat = material_certificado(db, issuer, issuer.ambiente)
+        dh = utcnow().astimezone(tz()).replace(microsecond=0)
+        xml = nfe_xml.evento(m.tipo_evento, chave=rd.chave, cnpj=issuer.cnpj, ambiente=issuer.ambiente, n_seq=1, dh=dh,
+                             dados={"justificativa": m.justificativa}, c_orgao="91")
+        dsig.assinar(xml.find(f"{{{nfe_xml.NS}}}infEvento"), mat.key_pem, mat.cert_pem, "sha1")
+        data = serializar(xml)
+    except Exception as e:
+        m.status, m.xmotivo = "rejeitado", str(e)[:400]
+        db.commit()
+        return m
+    base = f"{rd.tenant_id}/{issuer.id}/recebidos"
+    m.xml_path = storage.write_new_version(f"{base}/{rd.chave}-ev{m.tipo_evento}.xml", data)
+    db.commit()
+    client = (client_factory or cliente_padrao)(db, "55", issuer.ambiente, mat)
+    ret = client.evento(data, nacional=True)
+    m.cstat, m.xmotivo, m.protocolo = ret.cstat, ret.xmotivo, ret.protocolo
+    if ret.tipo == "registrado":
+        m.status = "registrado"
+        if ret.xml_ret:
+            m.xml_ret_path = storage.write_new_version(f"{base}/{rd.chave}-ret-ev{m.tipo_evento}.xml", ret.xml_ret)
+        audit.registrar(db, "dfe.manifestacao_registrada", tenant_id=rd.tenant_id, entidade="received_document",
+                        entidade_id=rd.id, detalhes={"tipo": m.tipo_evento, "protocolo": m.protocolo})
+    else:
+        m.status = "resultado_incerto" if ret.tipo == "incerto" else "rejeitado"
+    db.commit()
+    return m
 
 
 def parse_xml_armazenado(rel: str):
