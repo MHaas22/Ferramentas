@@ -346,6 +346,8 @@ def travas(db: Session, doc: DfeDocument, issuer: Issuer) -> str | None:
         return f"Credenciamento do emissor para o modelo {doc.modelo} em {doc.ambiente} não confirmado"
     if not xsd_modelo(doc.modelo).is_file():
         return f"XSD oficial ({xsd_modelo(doc.modelo).name}) ausente em XSD_DIR — transmissão bloqueada"
+    if doc.modelo in ("55", "65") and nfe_xml.resp_tec(s) is None:
+        return "Responsável técnico (RESP_TEC_CNPJ/CONTATO/EMAIL/FONE) não configurado no servidor — obrigatório na SEFAZ-MS"
     if doc.modelo == "65" and (not hab.csc_id or not hab.csc_enc):
         return "CSC da NFC-e não configurado"
     if doc.ambiente == "homologacao":

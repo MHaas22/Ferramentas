@@ -15,7 +15,7 @@ commit indicado abaixo. Conferir os hashes de `SHA256SUMS` com o pacote oficial 
 |---|---|---|
 | `nfse/` | `DPS`, `NFSe`, `tiposComplexos` e `tiposSimples`: `esquemas-xsd-producao-restrita-20261124.zip` (leiaute NT 009), cópia de `OwnerPro-Software/nfsen-php-sdk` (`storage/schemes/nt009`, commit 1d28dfd), que relaxa 4 padrões de identificador (CNPJ alfanumérico/Ids de evento — marcados no XSD). Demais arquivos (eventos): pacote de 20/10/2026 via nfelib | 24/11/2026 |
 | `nfse-producao/` | `DPS`, `tiposComplexos`, `tiposSimples` do leiaute de **produção** (`esquemas-xsd-v1.01-20260209.zip`), cópia de `OwnerPro-Software/nfsen-php-sdk` (`storage/schemes`, commit 1a1d4ad, 05/03/2026). Usada para provar que a DPS do leiaute `v101` valida em produção e a do `nt009` não. `TSSerieDPS` foi alinhado ao pacote oficial (`^0{0,4}\d{1,5}$`, conferido no pacote instalado em 28/11/2026); a Central remove as âncoras ao carregar (ver `backend/app/fiscal/xsd_carga.py`) | 09/02/2026 |
-| `nfe/` | PL_010f (zip PL_010f_v1.04), NT 2025.002 v1.50 e NT 2026.007 v1.00 — Portal NF-e | 31/08/2026 |
+| `nfe/` | PL_010i (zip PL_010i_v1.02, sha256 47816c41…f25b), NT 2025.002 v1.60 e NT 2026.011 v1.00 — Portal NF-e, baixado do portal oficial em 08/12/2026 (leiauteNFe, nfe, tiposBasico, DFeTiposBasicos, xmldsig); demais arquivos (envi/ret/cons/inut) seguem do PL_010f | 07/12/2026 |
 | `nfe_evento_cancel/`, `nfe_evento_cce/` | Pacotes de evento Cancelamento 1.00 e CC-e 1.00 — Portal NF-e | — |
 | `nfe_dist_dfe/` | PL_NFeDistDFe_104 — Portal NF-e | 03/07/2026 |
 | `cte/` | PL_CTe_400_NT2026.004 RTC_1.00 — dfe-portal.svrs | 16/10/2026 |

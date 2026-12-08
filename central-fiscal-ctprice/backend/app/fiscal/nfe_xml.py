@@ -46,7 +46,8 @@ def vun(v) -> str:
 def _e(parent, tag, text=None):
     el = etree.SubElement(parent, f"{{{NS}}}{tag}")
     if text is not None:
-        el.text = str(text)
+        # TString do leiaute: sem espaço no início/fim nem quebras; espaços repetidos viram um só
+        el.text = " ".join(str(text).split())
     return el
 
 
@@ -180,6 +181,11 @@ def montar(doc, itens, pagamentos, referencias, *, chave: str, cnf: str, numero:
         _e(ide, "dhCont", doc.dh_cont.isoformat(timespec="seconds"))
         _e(ide, "xJust", doc.x_just_cont[:256])
     for ref in referencias:
+        # NT 2026.002 regra BA02-35 (produção 14/12/2026): NF-e de saída não referencia NFC-e (mod 65),
+        # salvo complementar (2) ou devolução (4).
+        if not nfce and ref.chave[20:22] == "65" and doc.finalidade not in ("2", "4"):
+            raise BloqueioFiscal(f"NF-e não pode referenciar NFC-e ({ref.chave}) salvo complementar ou devolução "
+                                 "(NT 2026.002, regra BA02-35)")
         nr = _e(ide, "NFref")
         _e(nr, "refNFe", ref.chave)
 
@@ -280,7 +286,24 @@ def montar(doc, itens, pagamentos, referencias, *, chave: str, cnf: str, numero:
         _e(pag, "vTroco", m2(soma - v_nf))
     if doc.info_adicional:
         _e(_e(inf, "infAdic"), "infCpl", doc.info_adicional[:5000])
+    rt = resp_tec(s)
+    if rt:
+        g = _e(inf, "infRespTec")
+        for tag in ("CNPJ", "xContato", "email", "fone"):
+            _e(g, tag, rt[tag])
     return root
+
+
+def resp_tec(s=None) -> dict | None:
+    """Grupo infRespTec (NT 2018.005): obrigatório na SEFAZ-MS desde 03/06/2019 (rejeição 972 sem ele).
+    Devolve None se a configuração RESP_TEC_* estiver incompleta. CSRT não é enviado (dispensado em MS)."""
+    s = s or get_settings()
+    d = {"CNPJ": "".join(c for c in s.resp_tec_cnpj if c.isalnum()).upper(),
+         "xContato": s.resp_tec_contato.strip()[:60], "email": s.resp_tec_email.strip()[:60],
+         "fone": "".join(c for c in s.resp_tec_fone if c.isdigit())}
+    if len(d["CNPJ"]) != 14 or len(d["xContato"]) < 2 or "@" not in d["email"] or not 6 <= len(d["fone"]) <= 14:
+        return None
+    return d
 
 
 def adicionar_supl(root: etree._Element, qr: str, url_chave: str) -> None:

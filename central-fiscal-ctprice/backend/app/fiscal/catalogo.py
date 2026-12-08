@@ -33,8 +33,11 @@ CATALOGO: list[dict] = [
      "operacoes": ["validate", "build", "sign", "submit", "reconcile", "query", "event:110111", "event:110110",
                    "inutilizar", "render:danfe", "distribuir", "devolucao"],
      "fonte": F_NFE,
-     "pendencia": "XML validado contra PL_010f de referência e URLs SEFAZ/MS conferidas (28/11/2026); pacote oficial "
-                  "deve ser instalado em XSD_DIR; grupo IBS/CBS (RTC) não serializado; SVC-RS não implementada; contingência SVC e manifestação do destinatário não implementadas; DANFE em HTML "
+     "pendencia": "XML validado contra o PL_010i v1.02 oficial (instalado em XSD_DIR em 08/12/2026); URLs SEFAZ/MS "
+                  "reconferidas em 08/12/2026; infRespTec serializado (RESP_TEC_*); BA02-35 bloqueia referência a NFC-e. "
+                  "Grupo IBS/CBS (RTC) NÃO serializado: regime normal (CRT 3) é rejeitado em homologação (1115) e a lei "
+                  "exige desde 03/08/2026; Simples Nacional (NT 2026.005: cAtivSN/gTribSN) obrigatório em 01/03/2027. "
+                  "Envio síncrono obrigatório em produção em 05/04/2027 (já configurado). SVC-RS e manifestação do destinatário não implementadas; DANFE em HTML "
                   "não conferido com o MOC; grupos de ICMS limitados (00/10/20/40/41/50/60, SN 101/102/103/300/400/500)."},
     {"modelo": "65", "nome": "NFC-e", "uf": "MS", "versao_leiaute": "4.00",
      "adaptador": "nfce_ms", "recorrencia_permitida": False, "contingencia_permitida": True, "testes_locais": True,
