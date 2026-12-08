@@ -284,6 +284,13 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
     <p class="mt-3"><b>Descrição:</b> {{ det.descricao }}</p>
     <p class="mt-1"><b>Emissor:</b> {{ det.emissor }} · <b>Tomador:</b> {{ det.tomador }} ({{ documentoBR(det.tomador_documento) }})</p>
 
+    <template v-if="det.dfe">
+      <h3 class="font-extrabold mt-5 mb-2" style="color:var(--ct-green-900)">Documento DF-e ({{ det.modelo_nome }})</h3>
+      <p><b>Situação:</b> <StatusChip :status="det.dfe.status" /> · <b>Nº:</b> {{ det.dfe.numero || '—' }}</p>
+      <p class="mt-1 mono text-xs break-all"><b>Chave:</b> {{ det.dfe.chave || '—' }}</p>
+      <p v-if="det.dfe.status_motivo" class="mt-1 text-xs">{{ det.dfe.status_motivo }}</p>
+      <div class="ct-actions mt-2"><router-link class="ct-btn sm" to="/dfe">Abrir em NF-e · CT-e · MDF-e</router-link></div>
+    </template>
     <template v-if="det.documento">
       <h3 class="font-extrabold mt-5 mb-2" style="color:var(--ct-green-900)">Documento fiscal</h3>
       <div class="ct-kv" style="margin-top:0">

@@ -99,7 +99,7 @@ function clicar(d: DiaCalendario | null) { if (d && (d.qtd || d.descartadas)) se
     </div>
     <p v-else-if="!resumo.qtd && !carregando" class="text-sm mt-3" style="color:var(--ct-muted)">Nenhuma nota programada neste mês.</p>
     <p v-else class="text-sm mt-3" style="color:var(--ct-muted)">Clique num dia com notas para ver a lista.</p>
-    <div class="ct-actions mt-3"><router-link class="ct-btn sm" to="/recorrencias/previa">Abrir prévia completa</router-link></div>
+    <div class="ct-actions mt-3"><router-link class="ct-btn sm" :to="{ path: '/cadastros/programacoes', query: { ver: 'previa' } }">Abrir prévia completa</router-link></div>
   </CtCard>
 </template>
 

@@ -23,7 +23,8 @@ def test_matriz_de_capacidades(client, db):
     m = client.get("/api/capacidades", headers=h).json()
     por = {(c["modelo"], c["uf"]): c for c in m["itens"]}
     assert por[("55", "MS")]["adaptador"] == "nfe_ms" and por[("65", "MS")]["contingencia_permitida"]
-    assert por[("NFSE", "BR")]["recorrencia_permitida"] and not por[("55", "MS")]["recorrencia_permitida"]
+    assert por[("NFSE", "BR")]["recorrencia_permitida"] and por[("55", "MS")]["recorrencia_permitida"]
+    assert not por[("63", "MS")]["recorrencia_permitida"]
     assert por[("57", "MS")]["adaptador"] == "cte_ms" and "event:110112" in por[("58", "MS")]["operacoes"]
     assert "inutilizar" not in por[("57", "MS")]["operacoes"] + por[("67", "MS")]["operacoes"] + por[("58", "MS")]["operacoes"]
     for mod in ("63", "64", "62", "66", "75", "76", "77", "99"):

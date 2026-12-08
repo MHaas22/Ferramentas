@@ -262,12 +262,17 @@ class RecurrenceRule(TimestampMixin, Base):
         CheckConstraint("modo IN ('automatico','aprovacao')", name="ck_rule_modo"),
         CheckConstraint("politica_dia_nao_util IN ('emitir','antecipar','postergar')", name="ck_rule_politica"),
         CheckConstraint("politica_atraso IN ('aprovacao','bloquear')", name="ck_rule_atraso"),
+        CheckConstraint("(modelo = 'NFSE' AND service_profile_id IS NOT NULL AND customer_id IS NOT NULL) OR "
+                        "(modelo <> 'NFSE' AND dados_dfe IS NOT NULL)", name="ck_rule_modelo"),
     )
     id: Mapped[uuid.UUID] = PK()
     tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False)
     issuer_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
-    customer_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
-    service_profile_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    # NFSE (DPS a partir do serviço) ou modelo DF-e (55, 65, 57, 67, 58) a partir do modelo em dados_dfe
+    modelo: Mapped[str] = mapped_column(String(5), nullable=False, default="NFSE", server_default="NFSE")
+    customer_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    service_profile_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    dados_dfe: Mapped[dict | None] = mapped_column(JSONType)
     external_id: Mapped[str] = mapped_column(String(60), nullable=False)
     descricao_complementar: Mapped[str | None] = mapped_column(String(1000))
     valor: Mapped[Decimal] = mapped_column(Numeric(15, 2), nullable=False)
@@ -374,6 +379,8 @@ class EmissionJob(TimestampMixin, Base):
     issuer_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     rule_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     customer_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    # NFSE: document_id aponta para fiscal_documents; demais modelos: para dfe_documents
+    modelo: Mapped[str] = mapped_column(String(5), nullable=False, default="NFSE", server_default="NFSE")
     origem: Mapped[str] = mapped_column(String(12), nullable=False, default="recorrente")  # recorrente|avulsa|lote
     competencia: Mapped[dt.date] = mapped_column(Date, nullable=False)
     ambiente: Mapped[str] = mapped_column(String(12), nullable=False)

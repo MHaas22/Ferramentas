@@ -1,23 +1,27 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { api, qs } from '../api'
 import CtCard from '../components/CtCard.vue'
 import Modal from '../components/Modal.vue'
 import Aviso from '../components/Aviso.vue'
 import Icon from '../components/Icon.vue'
-import NfseSubnav from '../components/NfseSubnav.vue'
 import StatusChip from '../components/StatusChip.vue'
 import { useEmissores } from '../comum'
-import { brl, competenciaBR, dataBR, paraDecimal } from '../format'
-import { avisar, falha, pode } from '../store'
+import { MEIOS_PAG, brl, competenciaBR, dataBR, paraDecimal } from '../format'
+import { avisar, falha, moduloDfe, pode } from '../store'
 
-const route = useRoute(), router = useRouter()
-const sub = computed(() => (route.params.sub === 'previa' ? 'previa' : 'programacoes'))
+const route = useRoute()
+// Programações e prévia ficam em Cadastros › Programações; a prévia é um seletor interno da tela.
+const sub = ref<'programacoes' | 'previa'>(route.query.ver === 'previa' ? 'previa' : 'programacoes')
 const { emissores } = useEmissores()
 const filtro = reactive({ issuer_id: '', status: '' })
 const regras = ref<any[]>([])
-const tomadores = ref<any[]>([]), servicos = ref<any[]>([])
+const tomadores = ref<any[]>([]), servicos = ref<any[]>([]), produtos = ref<any[]>([]), modelos = ref<any[]>([])
+const docsModelo = ref<any[]>([])
+const MERCADORIA = ['55', '65']
+const SEM_DEST = ['65', '58']
+const NOME_MODELO: Record<string, string> = { NFSE: 'NFS-e', '55': 'NF-e', '65': 'NFC-e', '57': 'CT-e', '67': 'CT-e OS', '58': 'MDF-e' }
 
 async function carregar() { try { regras.value = await api.get('/api/recorrencias' + qs(filtro)) } catch (e) { falha(e) } }
 watch(filtro, carregar, { deep: true, immediate: true })
@@ -27,24 +31,83 @@ const form = reactive<any>({})
 const aberto = ref(false)
 async function carregarRefs(iid: string) {
   if (!iid) return
-  const [t, s] = await Promise.all([api.get('/api/tomadores' + qs({ issuer_id: iid, limit: 1000 })), api.get('/api/servicos' + qs({ issuer_id: iid }))])
-  tomadores.value = t.itens; servicos.value = s
+  const [t, s, m] = await Promise.all([api.get('/api/tomadores' + qs({ issuer_id: iid, limit: 1000 })), api.get('/api/servicos' + qs({ issuer_id: iid })),
+    moduloDfe() ? api.get('/api/recorrencias/modelos' + qs({ issuer_id: iid })) : Promise.resolve([])])
+  tomadores.value = t.itens; servicos.value = s; modelos.value = m.length ? m : [{ modelo: 'NFSE', nome: 'NFS-e', liberado: true }]
+  if (moduloDfe()) produtos.value = (await api.get('/api/produtos' + qs({ issuer_id: iid }))).filter((p: any) => p.ativo !== false)
+}
+async function carregarDocsModelo() {
+  docsModelo.value = []
+  if (!aberto.value || form.modelo === 'NFSE' || !form.issuer_id) return
+  try { docsModelo.value = (await api.get('/api/dfe' + qs({ issuer_id: form.issuer_id, modelo: form.modelo, limit: 50 }))).itens } catch { /* sem acesso ao DF-e */ }
 }
 watch(() => form.issuer_id, v => { if (aberto.value) carregarRefs(v).catch(falha) })
+watch(() => [form.modelo, form.issuer_id], () => { carregarDocsModelo() })
+const ehDfe = computed(() => form.modelo && form.modelo !== 'NFSE')
+const ehMercadoria = computed(() => MERCADORIA.includes(form.modelo))
+function novoItem() { return { product_id: '', quantidade: '1', valor_unitario: '' } }
+const docBase = ref('')
+async function usarDocumento() {
+  if (!docBase.value) return
+  try {
+    const m = await api.get(`/api/recorrencias/modelo-de-documento/${docBase.value}`)
+    const d = m.dados_dfe
+    form.customer_id = m.customer_id || form.customer_id
+    if (MERCADORIA.includes(form.modelo)) {
+      form.itens = (d.itens || []).map((i: any) => ({ product_id: i.product_id, quantidade: fmtNum(i.quantidade),
+        valor_unitario: fmtNum(i.valor_unitario) }))
+      Object.assign(form.pag, d.pagamento || { meio: '01' })
+      form.natureza_operacao = d.natureza_operacao || form.natureza_operacao
+      form.info_adicional = d.info_adicional || ''
+    } else {
+      form.transporte = d.transporte; form.info_adicional = d.info_adicional || ''
+    }
+    avisar('Conteúdo copiado do documento. Confira e salve.')
+  } catch (e) { falha(e) }
+}
+function fmtNum(v: any) { return v == null || v === '' ? '' : Number(v).toLocaleString('pt-BR', { maximumFractionDigits: 4 }) }
+function dadosDfe() {
+  const info = form.info_adicional || undefined
+  if (!MERCADORIA.includes(form.modelo)) return { transporte: form.transporte, info_adicional: info }
+  const itens = form.itens.filter((i: any) => i.product_id).map((i: any) => {
+    const q = paraDecimal(i.quantidade), vu = i.valor_unitario ? paraDecimal(i.valor_unitario) : null
+    if (!q) throw new Error('Quantidade inválida em um dos itens')
+    if (i.valor_unitario && !vu) throw new Error('Valor unitário inválido em um dos itens')
+    return { product_id: i.product_id, quantidade: q, ...(vu ? { valor_unitario: vu } : {}) }
+  })
+  return { itens, pagamento: { meio: form.pag.meio, ...(form.pag.descricao ? { descricao: form.pag.descricao } : {}) },
+    natureza_operacao: form.natureza_operacao || undefined, info_adicional: info }
+}
 function editar(r?: any) {
+  const d = r?.dados_dfe || {}
+  docBase.value = ''
   Object.assign(form, {
-    id: '', issuer_id: filtro.issuer_id || emissores.value[0]?.id || '', customer_id: '', service_profile_id: '', external_id: '',
+    id: '', modelo: 'NFSE', issuer_id: filtro.issuer_id || emissores.value[0]?.id || '', customer_id: '', service_profile_id: '', external_id: '',
+    itens: [novoItem()], pag: { meio: '01', descricao: '' }, natureza_operacao: 'VENDA DE MERCADORIA', info_adicional: '', transporte: null,
     descricao_complementar: '', valor: '', dia: 10, hora: '08:00', competencia_ref: 'atual', data_inicio: '', data_fim: '',
     status: 'ativa', modo: 'aprovacao', politica_dia_nao_util: 'emitir', politica_atraso: 'aprovacao', enviar_email: true,
   }, r ? { ...r, hora: r.hora.slice(0, 5), valor: Number(r.valor).toLocaleString('pt-BR', { minimumFractionDigits: 2 }),
-            data_fim: r.data_fim || '', descricao_complementar: r.descricao_complementar || '' } : {})
+            data_fim: r.data_fim || '', descricao_complementar: r.descricao_complementar || '',
+            customer_id: r.customer_id || '', service_profile_id: r.service_profile_id || '',
+            itens: d.itens?.length ? d.itens.map((i: any) => ({ product_id: i.product_id, quantidade: fmtNum(i.quantidade),
+              valor_unitario: fmtNum(i.valor_unitario) })) : [novoItem()],
+            pag: { meio: d.pagamento?.meio || '01', descricao: d.pagamento?.descricao || '' },
+            natureza_operacao: d.natureza_operacao || 'VENDA DE MERCADORIA', info_adicional: d.info_adicional || '',
+            transporte: d.transporte || null } : {})
   aberto.value = true
   carregarRefs(form.issuer_id).catch(falha)
 }
 async function salvar() {
-  const valor = paraDecimal(form.valor)
-  if (!valor) return falha('Valor inválido. Use o formato 1.500,00')
-  const body: any = { ...form, valor, data_fim: form.data_fim || null, descricao_complementar: form.descricao_complementar || null }
+  const body: any = { ...form, data_fim: form.data_fim || null, descricao_complementar: form.descricao_complementar || null,
+    customer_id: form.customer_id || null, service_profile_id: null, dados_dfe: null, valor: null }
+  if (form.modelo === 'NFSE') {
+    body.valor = paraDecimal(form.valor)
+    if (!body.valor) return falha('Valor inválido. Use o formato 1.500,00')
+    body.service_profile_id = form.service_profile_id || null
+  } else {
+    if (!MERCADORIA.includes(form.modelo) && !form.transporte) return falha('Escolha um documento já emitido para usar como modelo.')
+    try { body.dados_dfe = dadosDfe() } catch (e) { return falha(e) }
+  }
   for (const k of Object.keys(body)) if (!(k in RULE_FIELDS)) delete body[k]
   try {
     if (form.id) await api.put(`/api/recorrencias/${form.id}`, body)
@@ -52,7 +115,7 @@ async function salvar() {
     avisar('Programação salva.'); aberto.value = false; carregar()
   } catch (e) { falha(e) }
 }
-const RULE_FIELDS: Record<string, 1> = Object.fromEntries(['issuer_id', 'customer_id', 'service_profile_id', 'external_id',
+const RULE_FIELDS: Record<string, 1> = Object.fromEntries(['issuer_id', 'modelo', 'dados_dfe', 'customer_id', 'service_profile_id', 'external_id',
   'descricao_complementar', 'valor', 'dia', 'hora', 'competencia_ref', 'data_inicio', 'data_fim', 'status', 'modo',
   'politica_dia_nao_util', 'politica_atraso', 'enviar_email'].map(k => [k, 1]))
 
@@ -134,10 +197,13 @@ const POL: Record<string, string> = { emitir: 'Emite mesmo sem expediente', ante
 </script>
 
 <template>
-  <NfseSubnav />
+  <div class="ct-actions mb-3" role="tablist" aria-label="Programações">
+    <button class="ct-btn sm" :class="{ 'ct-btn--primary': sub === 'programacoes' }" role="tab" :aria-selected="sub === 'programacoes'" @click="sub = 'programacoes'"><Icon nome="recorrencia" />Programações</button>
+    <button class="ct-btn sm" :class="{ 'ct-btn--primary': sub === 'previa' }" role="tab" :aria-selected="sub === 'previa'" @click="sub = 'previa'"><Icon nome="calendario" />Prévia do mês</button>
+  </div>
 
   <section v-if="sub === 'programacoes'" class="ct-grid" style="grid-template-columns:minmax(0,1fr)">
-    <CtCard titulo="Programações mensais" sub="Contratos recorrentes por tomador. Vários contratos por tomador são permitidos." icone="recorrencia">
+    <CtCard titulo="Programações mensais" :sub="moduloDfe() ? 'Emissões mensais automáticas de qualquer modelo ativo: NFS-e, NF-e, NFC-e, CT-e, CT-e OS e MDF-e.' : 'Contratos recorrentes por tomador. Vários contratos por tomador são permitidos.'" icone="recorrencia">
       <template #acoes><button v-if="pode.editar()" class="ct-btn ct-btn--primary sm" :disabled="!emissores.length" @click="editar()"><Icon nome="mais" />Nova programação</button></template>
       <div class="ct-fields">
         <div class="ct-field"><label>Emissor</label><select v-model="filtro.issuer_id" class="ct-select"><option value="">Todos</option>
@@ -147,11 +213,12 @@ const POL: Record<string, string> = { emitir: 'Emite mesmo sem expediente', ante
       </div>
       <div class="ct-table-wrap">
         <table class="ct-table">
-          <thead><tr><th>Id</th><th>Tomador</th><th>Serviço</th><th class="n">Valor</th><th>Dia / hora</th><th>Competência</th><th>Modo</th><th>Vigência</th><th>Situação</th><th></th></tr></thead>
+          <thead><tr><th>Id</th><th>Modelo</th><th>Tomador / destinatário</th><th>Serviço / conteúdo</th><th class="n">Valor</th><th>Dia / hora</th><th>Competência</th><th>Modo</th><th>Vigência</th><th>Situação</th><th></th></tr></thead>
           <tbody>
             <tr v-for="r in regras" :key="r.id">
               <td class="mono">{{ r.external_id }}</td>
-              <td><b>{{ r.tomador }}</b></td>
+              <td><span class="ct-chip">{{ NOME_MODELO[r.modelo] || r.modelo }}</span></td>
+              <td><b>{{ r.tomador || '(sem destinatário)' }}</b></td>
               <td>{{ r.servico }}</td>
               <td class="n">{{ brl(r.reajustes.length ? r.reajustes[r.reajustes.length - 1].valor : r.valor) }}
                 <br v-if="r.reajustes.length"><small v-if="r.reajustes.length" style="color:var(--ct-muted)">{{ r.reajustes.length }} reajuste(s)</small></td>
@@ -164,7 +231,7 @@ const POL: Record<string, string> = { emitir: 'Emite mesmo sem expediente', ante
               <td class="acoes" v-if="pode.editar()">
                 <button class="icone-btn" title="Editar" @click="editar(r)"><Icon nome="editar" /></button>
                 <button class="icone-btn ml-1" :title="r.status === 'ativa' ? 'Pausar' : 'Reativar'" @click="alternar(r)"><Icon :nome="r.status === 'ativa' ? 'pausa' : 'play'" /></button>
-                <button class="icone-btn ml-1" title="Reajuste" @click="Object.assign(reaj, { regra: r, vigente_desde: '', valor: '', motivo: '' })"><Icon nome="dinheiro" /></button>
+                <button v-if="r.modelo === 'NFSE'" class="icone-btn ml-1" title="Reajuste" @click="Object.assign(reaj, { regra: r, vigente_desde: '', valor: '', motivo: '' })"><Icon nome="dinheiro" /></button>
                 <button class="icone-btn ml-1" title="Exceção de uma competência" @click="abrirExcecoes(r)"><Icon nome="calendario" /></button>
                 <button class="icone-btn ml-1" title="Gerar competência específica" @click="Object.assign(man, { regra: r, mes: '' })"><Icon nome="emissao" /></button>
                 <button v-if="pode.admin()" class="icone-btn ml-1" title="Autorização de produção" @click="producao(r)"><Icon nome="cadeado" /></button>
@@ -175,7 +242,7 @@ const POL: Record<string, string> = { emitir: 'Emite mesmo sem expediente', ante
                 </span>
               </td><td v-else></td>
             </tr>
-            <tr v-if="!regras.length"><td colspan="10" class="vazio">Nenhuma programação.</td></tr>
+            <tr v-if="!regras.length"><td colspan="11" class="vazio">Nenhuma programação.</td></tr>
           </tbody>
         </table>
       </div>
@@ -193,17 +260,17 @@ const POL: Record<string, string> = { emitir: 'Emite mesmo sem expediente', ante
       <template v-if="previa">
         <div class="ct-table-wrap">
           <table class="ct-table">
-            <thead><tr><th>Data</th><th>Hora</th><th>Tomador</th><th>Emissor</th><th>Competência</th><th class="n">Valor</th><th>Modo</th><th>Fila</th></tr></thead>
+            <thead><tr><th>Data</th><th>Hora</th><th>Modelo</th><th>Tomador</th><th>Emissor</th><th>Competência</th><th class="n">Valor</th><th>Modo</th><th>Fila</th></tr></thead>
             <tbody>
               <tr v-for="it in previa.itens" :key="it.rule_id" :style="it.pulada ? 'opacity:.55;text-decoration:line-through' : ''">
-                <td>{{ dataBR(it.data) }}</td><td>{{ it.hora }}</td><td>{{ it.tomador }} <span v-if="it.excecao" class="ct-chip ml-1">exceção</span></td>
+                <td>{{ dataBR(it.data) }}</td><td>{{ it.hora }}</td><td>{{ NOME_MODELO[it.modelo] || it.modelo }}</td><td>{{ it.tomador }} <span v-if="it.excecao" class="ct-chip ml-1">exceção</span></td>
                 <td>{{ it.emissor }}</td><td>{{ competenciaBR(it.competencia) }}</td><td class="n">{{ brl(it.valor) }}</td>
                 <td>{{ it.modo === 'automatico' ? 'Automática' : 'Aprovação' }}</td>
                 <td><StatusChip v-if="it.job_status" :status="it.job_status" /><span v-else style="color:var(--ct-muted)">programada</span>
                   <div v-if="it.descartada" class="text-xs" style="color:var(--ct-bad)">Descartada: não será emitida.
                     <button v-if="pode.editar()" class="ct-btn sm ml-1" @click="reprogramar(it)">Reprogramar</button></div></td>
               </tr>
-              <tr v-if="!previa.itens.length"><td colspan="8" class="vazio">Nenhuma emissão neste mês.</td></tr>
+              <tr v-if="!previa.itens.length"><td colspan="9" class="vazio">Nenhuma emissão neste mês.</td></tr>
             </tbody>
           </table>
         </div>
@@ -217,15 +284,25 @@ const POL: Record<string, string> = { emitir: 'Emite mesmo sem expediente', ante
       <div class="ct-fields">
         <div class="ct-field"><label>Emissor</label><select v-model="form.issuer_id" class="ct-select" required :disabled="!!form.id">
           <option v-for="e in emissores" :key="e.id" :value="e.id">{{ e.razao_social }}</option></select></div>
+        <div class="ct-field"><label>Modelo da nota</label><select v-model="form.modelo" class="ct-select" :disabled="!!form.id">
+          <option v-for="m in modelos" :key="m.modelo" :value="m.modelo" :disabled="!m.liberado" :title="m.motivo || ''">{{ m.nome }}{{ m.liberado ? '' : ' — indisponível' }}</option></select>
+          <span v-if="modelos.find(m => m.modelo === form.modelo && !m.liberado)" class="ajuda" style="color:var(--ct-warn)">{{ modelos.find(m => m.modelo === form.modelo)?.motivo }}</span>
+          <span v-else-if="modelos.some(m => !m.liberado)" class="ajuda">Modelos indisponíveis precisam de habilitação do emissor (Administração › DF-e).</span></div>
         <div class="ct-field"><label>Id externo (contrato)</label><input v-model="form.external_id" class="ct-input" required></div>
-        <div class="ct-field"><label>Tomador</label><select v-model="form.customer_id" class="ct-select" required><option value="">Selecione…</option>
+        <div class="ct-field"><label>{{ ehDfe ? 'Destinatário / tomador' : 'Tomador' }}</label><select v-model="form.customer_id" class="ct-select" :required="!SEM_DEST.includes(form.modelo)"><option value="">{{ SEM_DEST.includes(form.modelo) ? 'Sem destinatário' : 'Selecione…' }}</option>
           <option v-for="t in tomadores" :key="t.id" :value="t.id">{{ t.razao_social }}</option></select></div>
-        <div class="ct-field"><label>Serviço</label><select v-model="form.service_profile_id" class="ct-select" required><option value="">Selecione…</option>
+        <div v-if="!ehDfe" class="ct-field"><label>Serviço</label><select v-model="form.service_profile_id" class="ct-select" required><option value="">Selecione…</option>
           <option v-for="s in servicos.filter(x => x.ativo || x.id === form.service_profile_id)" :key="s.id" :value="s.id">{{ s.nome }}{{ s.codigo_trib_nacional && !/^\d\d\.\d\d\.\d\d /.test(s.nome) ? ` (${s.codigo_trib_nacional})` : '' }}</option></select>
           <span v-if="!servicos.some(x => x.ativo)" class="ajuda" style="color:var(--ct-warn)">Este emissor ainda não tem serviços prestados. <router-link to="/cadastros/emissores">Atribua em Cadastros › Emissores</router-link> (editar o emissor › Serviços prestados).</span>
           <span v-else class="ajuda">Só aparecem os serviços atribuídos a este emissor.</span></div>
-        <div class="ct-field"><label>Valor mensal (R$)</label><input v-model="form.valor" class="ct-input num" inputmode="decimal" placeholder="0,00" required :disabled="!!form.id">
+        <div v-if="!ehDfe" class="ct-field"><label>Valor mensal (R$)</label><input v-model="form.valor" class="ct-input num" inputmode="decimal" placeholder="0,00" required :disabled="!!form.id">
           <span v-if="form.id" class="ajuda">Para mudar o valor, use Reajuste (versionado).</span></div>
+        <div v-else class="ct-field"><label>Usar documento já emitido como modelo</label>
+          <div style="display:flex;gap:.5rem"><select v-model="docBase" class="ct-select"><option value="">{{ docsModelo.length ? 'Escolha…' : 'Nenhum documento deste modelo' }}</option>
+            <option v-for="d in docsModelo" :key="d.id" :value="d.id">{{ d.numero ? 'Nº ' + d.numero : 'rascunho' }} · {{ d.destinatario?.razao_social || 'sem destinatário' }} · {{ brl(d.valor_total) }}</option></select>
+            <button type="button" class="ct-btn sm" :disabled="!docBase" @click="usarDocumento">Copiar</button></div>
+          <span class="ajuda">{{ ehMercadoria ? 'Opcional: copia itens, pagamento e natureza.' : 'Obrigatório no transporte: copia o bloco do CT-e/MDF-e (percurso, carga, valores).' }}</span>
+          <span v-if="!ehMercadoria && form.transporte" class="ajuda" style="color:var(--ct-ok)">Conteúdo de transporte definido.</span></div>
         <div class="ct-field"><label>Dia de emissão (1–31)</label><input v-model.number="form.dia" class="ct-input" type="number" min="1" max="31" required></div>
         <div class="ct-field"><label>Horário (Campo Grande)</label><input v-model="form.hora" class="ct-input" type="time" required></div>
         <div class="ct-field"><label>Competência</label><select v-model="form.competencia_ref" class="ct-select">
@@ -240,8 +317,29 @@ const POL: Record<string, string> = { emitir: 'Emite mesmo sem expediente', ante
           <option value="aprovacao">Pedir aprovação</option><option value="bloquear">Bloquear</option></select></div>
         <div class="ct-field"><label>Situação</label><select v-model="form.status" class="ct-select">
           <option value="ativa">Ativa</option><option value="pausada">Pausada</option><option value="encerrada">Encerrada</option></select></div>
-        <div class="ct-field span-2"><label>Complemento da descrição</label><input v-model="form.descricao_complementar" class="ct-input" maxlength="1000"></div>
+        <div class="ct-field span-2"><label>{{ ehDfe ? 'Complemento das informações adicionais' : 'Complemento da descrição' }}</label><input v-model="form.descricao_complementar" class="ct-input" maxlength="1000"></div>
       </div>
+      <template v-if="ehMercadoria">
+        <h4 class="mt-4 mb-2">Itens da nota</h4>
+        <div v-for="(it, n) in form.itens" :key="n" class="ct-fields">
+          <div class="ct-field span-2"><label>Produto</label><select v-model="it.product_id" class="ct-select"><option value="">Selecione…</option>
+            <option v-for="p in produtos" :key="p.id" :value="p.id">{{ p.codigo }} · {{ p.descricao }}{{ p.valor_unitario ? ' · ' + brl(p.valor_unitario) : '' }}</option></select></div>
+          <div class="ct-field"><label>Quantidade</label><input v-model="it.quantidade" class="ct-input num" inputmode="decimal"></div>
+          <div class="ct-field"><label>Valor unitário (vazio = do produto)</label>
+            <div style="display:flex;gap:.5rem"><input v-model="it.valor_unitario" class="ct-input num" inputmode="decimal" placeholder="do cadastro">
+              <button type="button" class="icone-btn" title="Remover item" :disabled="form.itens.length === 1" @click="form.itens.splice(n, 1)"><Icon nome="x" /></button></div></div>
+        </div>
+        <button type="button" class="ct-btn sm" @click="form.itens.push(novoItem())"><Icon nome="mais" />Item</button>
+        <span v-if="!produtos.length" class="ajuda ml-1" style="color:var(--ct-warn)">Cadastre produtos em Cadastros › Produtos.</span>
+        <div class="ct-fields mt-3">
+          <div class="ct-field"><label>Forma de pagamento</label><select v-model="form.pag.meio" class="ct-select"><option v-for="m in MEIOS_PAG" :key="m[0]" :value="m[0]">{{ m[1] }}</option></select></div>
+          <div v-if="form.pag.meio === '99'" class="ct-field"><label>Descrição do pagamento</label><input v-model="form.pag.descricao" class="ct-input"></div>
+          <div class="ct-field"><label>Natureza da operação</label><input v-model="form.natureza_operacao" class="ct-input" maxlength="60"></div>
+          <div class="ct-field span-2"><label>Informações adicionais</label><input v-model="form.info_adicional" class="ct-input"></div>
+        </div>
+        <Aviso>O valor da nota é calculado pelos itens e pelas regras fiscais ao salvar (o documento é montado e conferido, sem ser gravado). Na data, a nota entra na fila de NF-e/NFC-e já aprovada pela programação.</Aviso>
+      </template>
+      <Aviso v-else-if="ehDfe">Na data, o documento é criado com o mesmo conteúdo de transporte e entra na fila DF-e já aprovado pela programação. Em produção valem as mesmas autorizações da NFS-e.</Aviso>
       <div class="ct-actions"><button class="ct-btn ct-btn--primary">Salvar</button><button type="button" class="ct-btn" @click="aberto = false">Cancelar</button></div>
     </form>
   </Modal>
@@ -266,7 +364,7 @@ const POL: Record<string, string> = { emitir: 'Emite mesmo sem expediente', ante
       <div class="ct-fields">
         <div class="ct-field"><label>Competência</label><input v-model="exc.competencia" class="ct-input" type="month" required></div>
         <label class="ct-check"><input v-model="exc.pular" type="checkbox"> Não emitir nesta competência</label>
-        <div class="ct-field"><label>Valor desta competência</label><input v-model="exc.valor" class="ct-input num" inputmode="decimal" placeholder="0,00" :disabled="exc.pular"></div>
+        <div v-if="exc.regra.modelo === 'NFSE'" class="ct-field"><label>Valor desta competência</label><input v-model="exc.valor" class="ct-input num" inputmode="decimal" placeholder="0,00" :disabled="exc.pular"></div>
         <div class="ct-field"><label>Outro dia de emissão</label><input v-model="exc.dia" class="ct-input" type="number" min="1" max="31" :disabled="exc.pular"></div>
         <div class="ct-field span-2"><label>Texto adicional na descrição</label><input v-model="exc.descricao" class="ct-input" :disabled="exc.pular"></div>
         <div class="ct-field span-2"><label>Motivo</label><input v-model="exc.motivo" class="ct-input"></div>
