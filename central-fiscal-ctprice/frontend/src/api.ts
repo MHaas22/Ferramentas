@@ -88,6 +88,9 @@ export async function abrirHtml(url: string) {
     try { msg = (await r.json()).detail || msg } catch { /* ignore */ }
     throw new ApiError(r.status, msg)
   }
-  const blob = new Blob([await r.text()], { type: 'text/html' })
+  // DANFE NF-e 55 vem em PDF; DANFE NFC-e (65) segue em HTML.
+  const pdf = (r.headers.get('content-type') || '').includes('application/pdf')
+  const blob = pdf ? new Blob([await r.arrayBuffer()], { type: 'application/pdf' })
+    : new Blob([await r.text()], { type: 'text/html' })
   if (janela) janela.location.href = URL.createObjectURL(blob)
 }

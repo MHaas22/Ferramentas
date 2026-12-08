@@ -50,7 +50,8 @@ def test_rbac_e_fluxo_dfe_pela_api(client, db):
     from app.fiscal import dfe
     assert dfe.processar_um(db).status == "autorizado"
     assert client.get(f"/api/dfe/{d['id']}/arquivo/proc", headers=hf).status_code == 200
-    assert "DANFE" in client.get(f"/api/dfe/{d['id']}/arquivo/danfe", headers=hf).text
+    r = client.get(f"/api/dfe/{d['id']}/arquivo/danfe", headers=hf)
+    assert r.status_code == 200 and r.headers["content-type"] == "application/pdf" and r.content[:5] == b"%PDF-"
     # fiscal não autoriza produção
     assert client.post(f"/api/emissores/{fx['issuer'].id}/habilitacoes/producao", headers=hf,
                        json={"modelo": "55", "serie": "1", "autorizar": True, "confirmacao": fx["issuer"].cnpj}).status_code == 403
