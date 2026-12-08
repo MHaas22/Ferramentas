@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..deps import Ctx, tenant_ctx
-from ..fiscal import dfe, render
+from ..fiscal import danfe, dfe, render
 from ..fiscal.adapters.base import BloqueioFiscal
 from ..fiscal.devolucao import gerar_devolucao, importar_xml, saldo
 from ..models import Issuer
@@ -206,6 +206,13 @@ def arquivo(did: uuid.UUID, tipo: str, ctx: Ctx = Depends(tenant_ctx()), db: Ses
     if tipo == "danfe":
         if dfe.transporte(d.modelo):
             raise HTTPException(422, "DACTE/DAMDFE ainda não implementado: use o XML autorizado")
+        if d.modelo == "55":
+            pdf = _bloq(lambda: danfe.gerar(d))
+            audit.registrar(db, "dfe.danfe", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="dfe", entidade_id=d.id)
+            db.commit()
+            return Response(pdf, media_type="application/pdf",
+                            headers={"Content-Disposition": f'inline; filename="DANFE-{d.chave}.pdf"',
+                                     "Cache-Control": "no-store"})
         h = _bloq(lambda: render.gerar(d))
         audit.registrar(db, "dfe.danfe", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="dfe", entidade_id=d.id)
         db.commit()

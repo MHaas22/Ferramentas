@@ -129,6 +129,21 @@ def test_nfe_autorizada_no_simulador(db, fx):
     assert db.scalar(select(func.count()).select_from(TransmissionAttempt)) == 1
     html = render.gerar(doc)
     assert "SEM VALOR FISCAL" in html and doc.chave[:4] in html
+    from app.fiscal import danfe
+    pdf = danfe.gerar(doc)
+    assert pdf[:5] == b"%PDF-" and len(pdf) > 3000
+
+
+def test_danfe_nfe_pdf_segue_leiaute_nt_2026_010(db, fx, monkeypatch):
+    import functools
+    from app.fiscal import danfe
+    monkeypatch.setattr(danfe.canvas, "Canvas", functools.partial(danfe.canvas.Canvas, pageCompression=0))
+    doc = emitir(db, fx)
+    pdf = danfe.gerar(doc).decode("latin-1")
+    for bloco in ("RECEBEMOS DE", "DANFE", "CHAVE DE ACESSO", "PROTOCOLO DE AUTORIZA", "TOTAL DO IBS",
+                  "TRANSPORTADOR", "DADOS ADICIONAIS", "RESERVADO AO FISCO", "SEM VALOR FISCAL", "FOLHA 1/1"):
+        assert bloco in pdf, bloco
+    assert danfe.chave_fmt(doc.chave) in pdf
 
 
 def test_nfce_autorizada_com_qrcode(db, fx):
