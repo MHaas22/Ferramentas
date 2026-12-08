@@ -29,7 +29,7 @@ CATALOGO: list[dict] = [
                   "restrita, algoritmo de assinatura exigido (sha256|sha1 configurável), DANFSe local (NT 008); "
                   "homologação não executada."},
     {"modelo": "55", "nome": "NF-e", "uf": "MS", "versao_leiaute": "4.00",
-     "adaptador": "nfe_ms", "recorrencia_permitida": False, "contingencia_permitida": True, "testes_locais": True,
+     "adaptador": "nfe_ms", "recorrencia_permitida": True, "contingencia_permitida": True, "testes_locais": True,
      "operacoes": ["validate", "build", "sign", "submit", "reconcile", "query", "event:110111", "event:110110",
                    "event:210200", "event:210210", "event:210220", "event:210240", "inutilizar", "render:danfe",
                    "distribuir", "devolucao", "contingencia:svc-rs"],
@@ -45,27 +45,27 @@ CATALOGO: list[dict] = [
                   "40/41/50/51/60/70/90 e SN 101/102/103/201/202/203/300/400/500/900 (sem FCP-ST, desoneração e "
                   "partilha/DIFAL). Envio síncrono obrigatório em produção em 05/04/2027 (já configurado)."},
     {"modelo": "65", "nome": "NFC-e", "uf": "MS", "versao_leiaute": "4.00",
-     "adaptador": "nfce_ms", "recorrencia_permitida": False, "contingencia_permitida": True, "testes_locais": True,
+     "adaptador": "nfce_ms", "recorrencia_permitida": True, "contingencia_permitida": True, "testes_locais": True,
      "operacoes": ["validate", "build", "sign", "submit", "reconcile", "query", "event:110111", "inutilizar",
                    "render:danfce", "qrcode:2", "contingencia:offline"],
      "fonte": F_NFE,
      "pendencia": "QR Code versão 2 implementado (versão 3 bloqueada até confirmação); URL de autorização e do QR "
                   "conferidas, demais serviços NFC-e MS a confirmar; CSC obtido no portal SEFAZ/MS; regras de contingência offline da UF a confirmar."},
     {"modelo": "57", "nome": "CT-e", "uf": "MS", "versao_leiaute": "4.00",
-     "adaptador": "cte_ms", "recorrencia_permitida": False, "contingencia_permitida": False, "testes_locais": True,
+     "adaptador": "cte_ms", "recorrencia_permitida": True, "contingencia_permitida": False, "testes_locais": True,
      "operacoes": ["validate", "build", "sign", "submit", "reconcile", "query", "event:110111", "qrcode"],
      "fonte": F_CTE,
      "pendencia": "Modal rodoviário, tpCTe normal; XML validado contra XSD 4.00 de referência; URLs SEFAZ-MS "
                   "conferidas (28/11/2026). Sem CC-e, EPEC, complementar/substituto, DACTE e contingência SVC; "
                   "envio SOAP nunca testado na SEFAZ; não há inutilização no CT-e 4.00."},
     {"modelo": "67", "nome": "CT-e OS", "uf": "MS", "versao_leiaute": "4.00",
-     "adaptador": "cteos_ms", "recorrencia_permitida": False, "contingencia_permitida": False, "testes_locais": True,
+     "adaptador": "cteos_ms", "recorrencia_permitida": True, "contingencia_permitida": False, "testes_locais": True,
      "operacoes": ["validate", "build", "sign", "submit", "reconcile", "query", "event:110111", "qrcode"],
      "fonte": F_CTE,
      "pendencia": "Modal rodoviário (fretamento/passageiros), XML validado contra XSD 4.00 de referência; "
                   "URL CTeRecepcaoOSV4 de homologação pelo padrão da SEFAZ-MS (conferir no credenciamento); sem DACTE OS."},
     {"modelo": "58", "nome": "MDF-e", "uf": "MS", "versao_leiaute": "3.00",
-     "adaptador": "mdfe_ms", "recorrencia_permitida": False, "contingencia_permitida": False, "testes_locais": True,
+     "adaptador": "mdfe_ms", "recorrencia_permitida": True, "contingencia_permitida": False, "testes_locais": True,
      "operacoes": ["validate", "build", "sign", "submit", "reconcile", "query", "event:110111", "event:110112",
                    "event:110114", "qrcode"],
      "fonte": F_MDFE,

@@ -16,7 +16,9 @@ from ..deps import Ctx, tenant_ctx
 from ..models import (
     Customer, EmissionJob, Issuer, RecurrenceAdjustment, RecurrenceOverride, RecurrenceRule, ServiceProfile, utcnow,
 )
-from ..services import audit
+from ..fiscal.adapters.base import BloqueioFiscal
+from ..models_fiscal import DfeDocument
+from ..services import audit, programacao_dfe
 from ..services.emission import AcaoInvalida, gerar_competencia_manual, ocorrencias_regra
 from .common import apply, owned, to_dict
 
@@ -25,11 +27,14 @@ router = APIRouter(prefix="/api/recorrencias", tags=["recorrencias"])
 
 class RuleIn(BaseModel):
     issuer_id: uuid.UUID
-    customer_id: uuid.UUID
-    service_profile_id: uuid.UUID
+    modelo: str = Field("NFSE", pattern="^(NFSE|55|65|57|67|58)$")
+    customer_id: uuid.UUID | None = None
+    service_profile_id: uuid.UUID | None = None
+    dados_dfe: dict | None = None
     external_id: str = Field(min_length=1, max_length=60)
     descricao_complementar: str | None = Field(None, max_length=1000)
-    valor: Decimal = Field(gt=0, max_digits=15, decimal_places=2)
+    # DF-e: calculado pelos itens (o valor enviado é ignorado)
+    valor: Decimal | None = Field(None, gt=0, max_digits=15, decimal_places=2)
     dia: int = Field(ge=1, le=31)
     hora: dt.time = dt.time(8, 0)
     competencia_ref: str = Field("atual", pattern="^(atual|anterior)$")
@@ -45,16 +50,35 @@ class RuleIn(BaseModel):
 CAMPOS = tuple(f for f in RuleIn.model_fields if f not in ("issuer_id",))
 
 
+COM_DESTINATARIO = ("55", "57", "67")  # NFC-e e MDF-e podem sair sem destinatário
+
+
 def _validar_refs(db: Session, ctx: Ctx, body: RuleIn):
-    owned(db, Issuer, body.issuer_id, ctx.tenant_id)
-    c = owned(db, Customer, body.customer_id, ctx.tenant_id)
-    s = owned(db, ServiceProfile, body.service_profile_id, ctx.tenant_id)
-    if c.issuer_id != body.issuer_id or s.issuer_id != body.issuer_id:
-        raise HTTPException(422, "Tomador e serviço devem pertencer ao mesmo emissor")
-    if not s.ativo:
-        raise HTTPException(422, "Serviço não está entre os serviços prestados por este emissor (inativo)")
+    """Confere referências e, no DF-e, monta o documento numa transação desfeita para calcular o valor."""
+    issuer = owned(db, Issuer, body.issuer_id, ctx.tenant_id)
     if body.data_fim and body.data_fim < body.data_inicio:
         raise HTTPException(422, "Data fim anterior ao início")
+    c = owned(db, Customer, body.customer_id, ctx.tenant_id) if body.customer_id else None
+    if c and c.issuer_id != body.issuer_id:
+        raise HTTPException(422, "Destinatário/tomador deve pertencer ao mesmo emissor")
+    if body.modelo == "NFSE":
+        if not c or not body.service_profile_id or body.valor is None:
+            raise HTTPException(422, "NFS-e: informe tomador, serviço e valor")
+        s = owned(db, ServiceProfile, body.service_profile_id, ctx.tenant_id)
+        if s.issuer_id != body.issuer_id:
+            raise HTTPException(422, "Tomador e serviço devem pertencer ao mesmo emissor")
+        if not s.ativo:
+            raise HTTPException(422, "Serviço não está entre os serviços prestados por este emissor (inativo)")
+        body.dados_dfe = None
+        return
+    body.service_profile_id = None
+    if body.modelo in COM_DESTINATARIO and not c:
+        raise HTTPException(422, f"{programacao_dfe.nome(body.modelo)}: informe o destinatário/tomador")
+    try:
+        body.dados_dfe = programacao_dfe.normalizar(body.modelo, body.dados_dfe or {})
+        body.valor = programacao_dfe.simular(db, issuer, body.modelo, body.customer_id, body.dados_dfe)
+    except BloqueioFiscal as e:
+        raise HTTPException(422, str(e)) from None
 
 
 def _regra(db: Session, rid: uuid.UUID, ctx: Ctx) -> RecurrenceRule:
@@ -68,11 +92,44 @@ def _out(db: Session, r: RecurrenceRule) -> dict:
     d = to_dict(r)
     d["tomador"] = r.customer.razao_social if r.customer else None
     d["tomador_documento"] = r.customer.documento if r.customer else None
-    d["servico"] = r.service.nome if r.service else None
+    d["servico"] = r.service.nome if r.service else _resumo_dfe(r)
+    d["modelo_nome"] = programacao_dfe.nome(r.modelo)
     d["reajustes"] = [to_dict(a) for a in db.scalars(select(RecurrenceAdjustment)
                                                      .where(RecurrenceAdjustment.rule_id == r.id)
                                                      .order_by(RecurrenceAdjustment.vigente_desde))]
     return d
+
+
+def _resumo_dfe(r: RecurrenceRule) -> str | None:
+    if r.modelo == "NFSE" or not r.dados_dfe:
+        return None
+    if r.modelo in programacao_dfe.MERCADORIA:
+        n = len(r.dados_dfe.get("itens") or [])
+        return f"{programacao_dfe.nome(r.modelo)} · {n} item(ns)"
+    return f"{programacao_dfe.nome(r.modelo)} · transporte"
+
+
+@router.get("/modelos")
+def modelos(issuer_id: uuid.UUID, ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
+    """Modelos que este emissor pode programar agora (NFS-e sempre; DF-e conforme matriz e habilitação)."""
+    issuer = owned(db, Issuer, issuer_id, ctx.tenant_id)
+    out = [{"modelo": "NFSE", "nome": "NFS-e", "liberado": True, "motivo": None}]
+    for m in programacao_dfe.MODELOS:
+        try:
+            programacao_dfe.checar_modelo(db, issuer, m)
+            out.append({"modelo": m, "nome": programacao_dfe.nome(m), "liberado": True, "motivo": None})
+        except BloqueioFiscal as e:
+            out.append({"modelo": m, "nome": programacao_dfe.nome(m), "liberado": False, "motivo": str(e)})
+    return out
+
+
+@router.get("/modelo-de-documento/{doc_id}")
+def modelo_de_documento(doc_id: uuid.UUID, ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
+    """Usa um documento DF-e já criado como base da programação (itens/pagamento ou bloco de transporte)."""
+    doc = owned(db, DfeDocument, doc_id, ctx.tenant_id)
+    return {"modelo": doc.modelo, "issuer_id": str(doc.issuer_id),
+            "customer_id": str(doc.customer_id) if doc.customer_id else None,
+            "dados_dfe": programacao_dfe.modelo_de_documento(doc, db)}
 
 
 @router.get("")
@@ -110,7 +167,9 @@ def editar(rid: uuid.UUID, body: RuleIn, ctx: Ctx = Depends(tenant_ctx("fiscal")
     if body.issuer_id != r.issuer_id:
         raise HTTPException(400, "Não é possível trocar o emissor de uma programação")
     _validar_refs(db, ctx, body)
-    if body.valor != r.valor:
+    if body.modelo != r.modelo:
+        raise HTTPException(400, "Não é possível trocar o modelo de uma programação")
+    if r.modelo == "NFSE" and body.valor != r.valor:
         raise HTTPException(409, "Para alterar o valor use 'Reajuste' (versionado por competência)")
     apply(r, body.model_dump(), CAMPOS)
     audit.registrar(db, "recorrencia.alterada", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="rule",
@@ -169,6 +228,8 @@ class AjusteIn(BaseModel):
 @router.post("/{rid}/reajustes")
 def reajustar(rid: uuid.UUID, body: AjusteIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
     r = _regra(db, rid, ctx)
+    if r.modelo != "NFSE":
+        raise HTTPException(422, "No DF-e o valor vem dos itens: edite os itens da programação")
     a = RecurrenceAdjustment(tenant_id=ctx.tenant_id, rule_id=r.id, vigente_desde=body.vigente_desde.replace(day=1),
                              valor=body.valor, motivo=body.motivo, created_by=ctx.user.id)
     db.add(a)
@@ -203,6 +264,8 @@ def listar_excecoes(rid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx()), db: Sessio
 def salvar_excecao(rid: uuid.UUID, body: OverrideIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
     """Edição de UMA competência sem alterar o contrato."""
     r = _regra(db, rid, ctx)
+    if r.modelo != "NFSE" and body.valor is not None:
+        raise HTTPException(422, "No DF-e o valor vem dos itens: a exceção pode pular, mudar o dia ou a descrição")
     comp = body.competencia.replace(day=1)
     if db.scalar(select(EmissionJob.id).where(EmissionJob.rule_id == r.id, EmissionJob.competencia == comp,
                                               EmissionJob.status.notin_(("cancelado",)))):
@@ -282,7 +345,8 @@ def previa(ano: int = Query(ge=2020, le=2100), mes: int = Query(ge=1, le=12), is
                         .order_by(EmissionJob.liberado, EmissionJob.created_at.desc()).limit(1))
         itens.append({
             "rule_id": str(r.id), "external_id": r.external_id, "emissor": issuer.razao_social,
-            "ambiente": issuer.ambiente, "tomador": r.customer.razao_social, "servico": r.service.nome,
+            "ambiente": issuer.ambiente, "tomador": r.customer.razao_social if r.customer else "(sem destinatário)",
+            "servico": r.service.nome if r.service else _resumo_dfe(r), "modelo": r.modelo,
             "data": oc.data.isoformat(), "hora": oc.quando_local.strftime("%H:%M"),
             "competencia": oc.competencia.isoformat(), "valor": str(oc.valor), "pulada": oc.pulada,
             "modo": r.modo, "excecao": bool(oc.descricao_extra) or oc.pulada,

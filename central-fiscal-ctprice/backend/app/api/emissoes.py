@@ -31,7 +31,13 @@ def _job_out(db: Session, j: EmissionJob, completo: bool = False) -> dict:
     d["tomador_documento"] = sn.get("customer", {}).get("documento") or sn.get("customer", {}).get("nif")
     d["emissor"] = sn.get("issuer", {}).get("razao_social")
     d["descricao"] = sn.get("descricao")
-    if j.document_id:
+    d["modelo_nome"] = "NFS-e" if j.modelo == "NFSE" else sn.get("descricao", "").split(" programada")[0]
+    if j.document_id and j.modelo != "NFSE":
+        from ..models_fiscal import DfeDocument
+        dd = db.get(DfeDocument, j.document_id)
+        d["dfe"] = {"id": str(dd.id), "status": dd.status, "chave": dd.chave, "numero": dd.numero,
+                    "modelo": dd.modelo, "status_motivo": dd.status_motivo} if dd else None
+    elif j.document_id:
         doc = db.get(FiscalDocument, j.document_id)
         d["documento"] = to_dict(doc, exclude=("xml_dps_path", "xml_nfse_path", "danfse_path")) | {
             "tem_xml_nfse": bool(doc.xml_nfse_path), "tem_danfse": bool(doc.danfse_path)}

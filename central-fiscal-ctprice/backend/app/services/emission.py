@@ -189,10 +189,21 @@ def agendar(db: Session, agora: dt.datetime | None = None, tenant_id=None) -> li
 def _criar_job_recorrente(db: Session, rule: RecurrenceRule, issuer: Issuer, oc, agora: dt.datetime,
                           tolerancia_min: int) -> uuid.UUID | None:
     customer, service = rule.customer, rule.service
-    snap = montar_snapshot(issuer, customer, service, oc.valor, oc.competencia, oc.data,
-                           oc.descricao_extra or rule.descricao_complementar)
+    modelo = rule.modelo or "NFSE"
     atrasado = (agora - oc.quando_utc) > dt.timedelta(minutes=tolerancia_min) or oc.quando_utc < rule.created_at
-    erros = validar_snapshot(snap, leiaute_dps=leiaute(issuer.ambiente))
+    if modelo == "NFSE":
+        snap = montar_snapshot(issuer, customer, service, oc.valor, oc.competencia, oc.data,
+                               oc.descricao_extra or rule.descricao_complementar)
+        erros = validar_snapshot(snap, leiaute_dps=leiaute(issuer.ambiente))
+    else:
+        from . import programacao_dfe
+        from ..fiscal.adapters.base import BloqueioFiscal
+        snap = programacao_dfe.snapshot(rule, issuer, customer, oc)
+        try:
+            programacao_dfe.checar_modelo(db, issuer, modelo)
+            erros = []
+        except BloqueioFiscal as e:
+            erros = [str(e)]
     motivo = None
     if erros:
         status, motivo = "bloqueado", "Cadastro incompleto: " + "; ".join(erros)
@@ -207,8 +218,8 @@ def _criar_job_recorrente(db: Session, rule: RecurrenceRule, issuer: Issuer, oc,
         status = "pendente"
     jid = uuid.uuid4()
     stmt = pg_insert(EmissionJob).values(
-        id=jid, tenant_id=rule.tenant_id, issuer_id=issuer.id, rule_id=rule.id, customer_id=customer.id,
-        origem="recorrente", competencia=oc.competencia, ambiente=issuer.ambiente, status=status,
+        id=jid, tenant_id=rule.tenant_id, issuer_id=issuer.id, rule_id=rule.id, customer_id=customer.id if customer else None,
+        modelo=modelo, origem="recorrente", competencia=oc.competencia, ambiente=issuer.ambiente, status=status,
         status_motivo=motivo, agendado_para=oc.quando_utc, atrasado=atrasado, snapshot=snap, valor=oc.valor,
         next_attempt_at=oc.quando_utc,
     ).on_conflict_do_nothing(
@@ -230,6 +241,7 @@ def recuperar_leases(db: Session, agora: dt.datetime | None = None) -> int:
     db.expire_all()
     n = 0
     for job in db.scalars(select(EmissionJob).where(EmissionJob.status == "transmitindo",
+                                                     or_(EmissionJob.modelo == "NFSE", EmissionJob.document_id.is_(None)),
                                                      EmissionJob.lease_until < agora).with_for_update(skip_locked=True)):
         doc = db.get(FiscalDocument, job.document_id) if job.document_id else None
         if doc and doc.transmitido_em:
@@ -248,7 +260,9 @@ def recuperar_leases(db: Session, agora: dt.datetime | None = None) -> int:
 
 def _claim(db: Session, status: str, agora: dt.datetime, worker: str) -> EmissionJob | None:
     s = get_settings()
-    sub = (select(EmissionJob.id).where(EmissionJob.status == status,
+    # DF-e programado só passa pelo claim "pendente" (cria o documento); daí em diante quem transmite é a fila DF-e
+    filtro_modelo = [] if status == "pendente" else [EmissionJob.modelo == "NFSE"]
+    sub = (select(EmissionJob.id).where(EmissionJob.status == status, *filtro_modelo,
                                         or_(EmissionJob.next_attempt_at.is_(None), EmissionJob.next_attempt_at <= agora),
                                         EmissionJob.agendado_para <= agora)
            .order_by(EmissionJob.agendado_para).limit(1).with_for_update(skip_locked=True)).scalar_subquery()
@@ -352,6 +366,9 @@ def processar_um(db: Session, client_factory: ClientFactory | None = None, worke
         return None
     issuer = db.get(Issuer, job.issuer_id)
     rule = db.get(RecurrenceRule, job.rule_id) if job.rule_id else None
+    if job.modelo != "NFSE":
+        from . import programacao_dfe
+        return programacao_dfe.processar_job(db, job, issuer, rule)
     doc = db.get(FiscalDocument, job.document_id) if job.document_id else None
 
     motivo = travas(job, issuer, rule)
@@ -649,7 +666,7 @@ def aprovar(db: Session, job: EmissionJob, user_id, role: str) -> None:
         raise AcaoInvalida("Somente jobs aguardando aprovação/rascunho podem ser aprovados")
     if job.ambiente == "producao" and role != "admin":
         raise AcaoInvalida("Aprovação em produção exige perfil administrador")
-    erros = validar_snapshot(job.snapshot, leiaute_dps=leiaute(job.ambiente))
+    erros = validar_snapshot(job.snapshot, leiaute_dps=leiaute(job.ambiente)) if job.modelo == "NFSE" else []
     if erros:
         raise AcaoInvalida("Cadastro incompleto: " + "; ".join(erros))
     job.status, job.status_motivo = "pendente", None
@@ -659,8 +676,16 @@ def aprovar(db: Session, job: EmissionJob, user_id, role: str) -> None:
         job.agendado_para = utcnow()
 
 
+def _so_nfse(job: EmissionJob) -> None:
+    if job.modelo != "NFSE":
+        raise AcaoInvalida("Ação disponível só para NFS-e; o documento DF-e desta emissão é tratado em Documentos")
+
+
 def descartar(db: Session, job: EmissionJob) -> None:
-    if job.document_id and job.status != "rejeitado":  # rejeição definitiva da SEFIN: nenhuma NFS-e foi gerada
+    if job.modelo != "NFSE":
+        if job.document_id:
+            raise AcaoInvalida("O documento DF-e já foi criado: trate-o em Documentos (descartar/cancelar lá)")
+    elif job.document_id and job.status != "rejeitado":  # rejeição definitiva da SEFIN: nenhuma NFS-e foi gerada
         doc = db.get(FiscalDocument, job.document_id)
         if doc and doc.transmitido_em is not None:
             raise AcaoInvalida("Documento já transmitido: use consulta/cancelamento fiscal, não descarte local")
@@ -684,6 +709,8 @@ def reprogramar(db: Session, job: EmissionJob) -> None:
         raise AcaoInvalida("Só é possível reprogramar uma emissão descartada")
     if job.liberado:
         raise AcaoInvalida("Esta competência já foi reprogramada")
+    if job.document_id and job.modelo != "NFSE":
+        raise AcaoInvalida("Já existe documento DF-e para esta emissão: não é possível reprogramar")
     if job.document_id:
         doc = db.get(FiscalDocument, job.document_id)
         if doc and doc.status in ("autorizado", "cancelado", "resultado_incerto", "transmitindo"):
@@ -827,6 +854,8 @@ def reprocessar(db: Session, job: EmissionJob) -> dict:
     Bloqueado com documento → volta para consulta (resultado_incerto), sem novo número.
     Rejeitado pela SEFIN (rejeição definitiva, nenhuma NFS-e gerada) → a DPS rejeitada fica guardada como
     histórico e o job segue como o bloqueado sem documento; a nova DPS recebe o próximo número."""
+    if job.modelo != "NFSE":
+        return _reprocessar_dfe(db, job)
     if job.status not in ("bloqueado", "rejeitado"):
         raise AcaoInvalida("Somente notas bloqueadas ou rejeitadas podem ser reprocessadas")
     correcao_emissor: list[str] = []
@@ -861,8 +890,36 @@ def reprocessar(db: Session, job: EmissionJob) -> dict:
     return {"correcoes": correcoes, "pendencias": pend}
 
 
+def _reprocessar_dfe(db: Session, job: EmissionJob) -> dict:
+    """DF-e bloqueado antes de criar o documento: refaz o snapshot com a programação atual e pede aprovação."""
+    from . import programacao_dfe
+    from ..fiscal.adapters.base import BloqueioFiscal
+    if job.status != "bloqueado" or job.document_id:
+        raise AcaoInvalida("Documento DF-e já criado: trate-o em Documentos")
+    issuer = db.get(Issuer, job.issuer_id)
+    rule = db.get(RecurrenceRule, job.rule_id) if job.rule_id else None
+    if rule is None:
+        raise AcaoInvalida("Emissão sem programação")
+    oc = ocorrencias_regra(db, rule, issuer, job.agendado_para.astimezone(tz()).year,
+                           job.agendado_para.astimezone(tz()).month)
+    if oc is None:
+        raise AcaoInvalida("A programação não tem mais ocorrência nesse mês")
+    job.snapshot = programacao_dfe.snapshot(rule, issuer, rule.customer, oc)
+    job.valor, job.ambiente, job.tentativas = Decimal(oc.valor), issuer.ambiente, 0
+    try:
+        programacao_dfe.checar_modelo(db, issuer, job.modelo)
+    except BloqueioFiscal as e:
+        job.status_motivo = str(e)[:600]
+        return {"correcoes": [], "pendencias": [{"mensagem": str(e), "onde": "emissor",
+                                                 "onde_rotulo": ONDE["emissor"]}]}
+    job.status, job.status_motivo = "aguardando_aprovacao", "Reprocessado — confira e aprove"
+    return {"correcoes": [], "pendencias": []}
+
+
 def conferir(db: Session, job: EmissionJob) -> list[dict]:
     """Pendências que o cadastro atual ainda tem para esta nota (sem alterar nada)."""
+    if job.modelo != "NFSE":
+        return []
     issuer, cust, serv, valor, desc, data_em = _dados_atuais(db, job)
     return diagnosticar(montar_snapshot(issuer, cust, serv, valor, job.competencia, data_em, desc), job, issuer.ambiente)
 
@@ -871,6 +928,7 @@ def reenviar_mesma_dps(db: Session, job: EmissionJob, role: str) -> None:
     """Admin, após conferir no portal que a DPS NÃO foi registrada."""
     if role != "admin":
         raise AcaoInvalida("Somente administrador")
+    _so_nfse(job)
     if job.status != "bloqueado" or not job.document_id:
         raise AcaoInvalida("Disponível apenas para jobs bloqueados que já possuem DPS assinada")
     job.status, job.status_motivo = "pendente", "Reenvio manual da MESMA DPS autorizado"

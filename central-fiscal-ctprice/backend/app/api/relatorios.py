@@ -52,7 +52,7 @@ def dashboard(ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
         for ano, m in ((local.year, local.month), ((local.year + (local.month == 12)), local.month % 12 + 1)):
             oc = ocorrencias_regra(db, r, issuer, ano, m)
             if oc and not oc.pulada and oc.quando_utc > agora:
-                proximas.append({"quando": oc.quando_local.isoformat(), "tomador": r.customer.razao_social,
+                proximas.append({"quando": oc.quando_local.isoformat(), "tomador": r.customer.razao_social if r.customer else "(sem destinatário)",
                                  "valor": str(oc.valor), "emissor": issuer.razao_social})
                 break
     proximas.sort(key=lambda x: x["quando"])

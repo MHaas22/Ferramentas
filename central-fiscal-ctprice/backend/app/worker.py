@@ -104,6 +104,8 @@ def _ciclo_dfe(db, dfe_factory, out: dict) -> None:
             break
         out["dfe_inutilizacoes"] += 1
     out["distribuidos"] = dfe.distribuir(db, dfe_factory)
+    from .services import programacao_dfe
+    out["programacoes_dfe"] = programacao_dfe.sincronizar(db)
 
 
 def main():

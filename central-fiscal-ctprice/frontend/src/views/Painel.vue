@@ -65,7 +65,7 @@ const n = (k: string) => d.value?.por_status?.[k] || 0
           </tbody>
         </table>
       </div>
-      <div class="ct-actions mt-4"><router-link class="ct-btn sm" to="/recorrencias/previa">Ver prévia do mês</router-link></div>
+      <div class="ct-actions mt-4"><router-link class="ct-btn sm" :to="{ path: '/cadastros/programacoes', query: { ver: 'previa' } }">Ver prévia do mês</router-link></div>
     </CtCard>
 
     <CtCard titulo="Certificados digitais" sub="Vencimento dos certificados A1 dos emissores." icone="certificado">
