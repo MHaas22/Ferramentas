@@ -106,8 +106,8 @@ def consultar(db: Session, tenant_id, cnpj: str, uf: str, emissor: Issuer | None
             break
     if fonte is None:
         raise ConsultaIEIndisponivel(
-            "Sem certificado para consultar a SEFAZ: envie o certificado A1 deste emissor ou escolha, em "
-            "Administração, um emissor de NF-e da empresa como consulente")
+            "Sem certificado para consultar a SEFAZ: envie o certificado A1 deste emissor (a IE é buscada logo "
+            "após o envio) ou escolha, no fim de Cadastros › Emissores, um emissor de NF-e como consulente")
     cand, cert = fonte
     mat = carregar_pfx(decrypt(cert.pfx_enc), decrypt(cert.senha_enc).decode())
     try:

@@ -83,3 +83,20 @@ def test_consulta_ie_sem_certificado_explica_o_que_fazer(db):
         ie.consultar(db, fx["tenant"].id, "11222333000181", "MS", fx["issuer"])
     with pytest.raises(ie.ConsultaIEIndisponivel, match="só para MS"):
         ie.consultar(db, fx["tenant"].id, "11222333000181", "SP", fx["issuer"])
+
+
+def test_envio_do_certificado_preenche_ie_vazia(db, monkeypatch):
+    import types
+    from app.api.cadastros import _buscar_ie
+    from .fiscal_fixtures import cenario_fiscal
+    fx = cenario_fiscal(db)
+    em = fx["issuer"]
+    em.inscricao_estadual = None
+    db.commit()
+    ctx = types.SimpleNamespace(tenant_id=fx["tenant"].id, user=types.SimpleNamespace(id=None))
+    monkeypatch.setattr(ie, "consultar", lambda *a, **k: {"ie": "283456789", "cstat": "111", "motivo": "ok"})
+    assert _buscar_ie(db, ctx, em) == {"ie": "283456789"}
+    db.refresh(em)
+    assert em.inscricao_estadual == "283456789"
+    monkeypatch.setattr(ie, "consultar", lambda *a, **k: {"ie": None, "cstat": "259", "motivo": "CNPJ nao cadastrado"})
+    assert "259" in _buscar_ie(db, ctx, em)["ie_erro"]
