@@ -7,7 +7,7 @@ import CtCard from '../components/CtCard.vue'
 import Modal from '../components/Modal.vue'
 import Aviso from '../components/Aviso.vue'
 import Icon from '../components/Icon.vue'
-import NfseSubnav from '../components/NfseSubnav.vue'
+import NotasSubnav from '../components/NotasSubnav.vue'
 import ProgressoEmissao from '../components/ProgressoEmissao.vue'
 import StatusChip from '../components/StatusChip.vue'
 import { useEmissores } from '../comum'
@@ -170,7 +170,7 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
 </script>
 
 <template>
-  <NfseSubnav />
+  <NotasSubnav />
 
   <section v-if="sub === 'fila'" class="ct-grid" style="grid-template-columns:minmax(0,1fr)">
     <CtCard titulo="Fila de emissão" :sub="`${total} registro(s). Aprove, acompanhe e trate rejeições.`" icone="fila">

@@ -149,6 +149,10 @@ def listar(issuer_id: uuid.UUID | None = None, customer_id: uuid.UUID | None = N
 def criar(body: RuleIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
     _validar_refs(db, ctx, body)
     r = RecurrenceRule(tenant_id=ctx.tenant_id, **body.model_dump())
+    issuer = db.get(Issuer, body.issuer_id)
+    if ctx.role == "admin" and issuer.ambiente == "producao" and issuer.producao_autorizada:
+        # programação criada por administrador para emissor já em produção: já sai autorizada
+        r.producao_autorizada, r.producao_autorizada_por, r.producao_autorizada_em = True, ctx.user.id, utcnow()
     db.add(r)
     try:
         db.commit()

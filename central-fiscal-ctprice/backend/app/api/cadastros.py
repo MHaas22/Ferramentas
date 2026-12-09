@@ -93,16 +93,76 @@ def listar_emissores(ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get
     return out
 
 
+def producao_liberada_no_servidor() -> bool:
+    s = get_settings()
+    return s.app_env == "producao" and s.nfse_producao_habilitada
+
+
 @router.post("/emissores")
 def criar_emissor(body: IssuerIn, ctx: Ctx = Depends(tenant_ctx("admin")), db: Session = Depends(get_db)):
-    if body.ambiente == "producao":
-        raise HTTPException(409, "Produção só pode ser habilitada pela autorização administrativa do emissor")
-    i = Issuer(tenant_id=ctx.tenant_id, **body.model_dump())
+    """Cadastro feito por administrador já nasce em produção (autorizado por quem cadastrou), quando o
+    servidor libera produção e o administrador confirmou a emissão via API no município."""
+    dados = body.model_dump()
+    prod = body.ambiente == "producao"
+    if prod:
+        if not producao_liberada_no_servidor():
+            raise HTTPException(409, "Produção está bloqueada neste servidor (APP_ENV/NFSE_PRODUCAO_HABILITADA)")
+        if not body.emissao_api_confirmada:
+            raise HTTPException(409, "Para cadastrar em produção, confirme a emissão via API do Emissor Nacional no município")
+    i = Issuer(tenant_id=ctx.tenant_id, **dados)
+    if prod:
+        i.producao_autorizada, i.producao_autorizada_por, i.producao_autorizada_em = True, ctx.user.id, utcnow()
     db.add(i)
     _commit(db, "Já existe emissor com este CNPJ nesta empresa")
-    audit.registrar(db, "emissor.criado", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="issuer", entidade_id=i.id)
+    audit.registrar(db, "emissor.criado", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="issuer", entidade_id=i.id,
+                    detalhes={"ambiente": i.ambiente, "producao_autorizada": i.producao_autorizada})
     db.commit()
     return to_dict(i)
+
+
+@router.get("/emissores-producao-liberada")
+def producao_liberada(ctx: Ctx = Depends(tenant_ctx())):
+    s = get_settings()
+    return {"nfse": producao_liberada_no_servidor(), "dfe": s.app_env == "producao" and s.dfe_producao_habilitada}
+
+
+class AutoHabIn(BaseModel):
+    modelos: list[str] = Field(default_factory=list)
+
+
+@router.post("/emissores/{iid}/habilitacoes/automaticas")
+def habilitar_automatico(iid: uuid.UUID, body: AutoHabIn, ctx: Ctx = Depends(tenant_ctx("admin")),
+                         db: Session = Depends(get_db)):
+    """Habilita os modelos DF-e marcados no cadastro, no ambiente do emissor (e na homologação).
+
+    Em produção a habilitação já sai autorizada por quem cadastrou, se a matriz e o servidor permitirem; o
+    credenciamento na SEFAZ é confirmado pela Consulta Cadastro quando o certificado é enviado."""
+    from ..fiscal import catalogo
+    from ..models_fiscal import IssuerEnablement
+    i = owned(db, Issuer, iid, ctx.tenant_id)
+    s = get_settings()
+    feitos, pendentes = [], []
+    for m in dict.fromkeys(body.modelos):
+        if m not in ("55", "65", "57", "67", "58"):
+            continue
+        ambientes = ["homologacao", "producao"] if i.ambiente == "producao" else [i.ambiente, "homologacao"]
+        for amb in dict.fromkeys(ambientes):
+            h = db.scalar(select(IssuerEnablement).where(IssuerEnablement.issuer_id == i.id, IssuerEnablement.modelo == m,
+                                                         IssuerEnablement.ambiente == amb))
+            if h is None:
+                h = IssuerEnablement(tenant_id=ctx.tenant_id, issuer_id=i.id, modelo=m, ambiente=amb, serie="1")
+                db.add(h)
+            if amb == "producao":
+                cap = catalogo.capacidade(db, m, i.uf)
+                if not (cap and cap.producao_habilitada and s.dfe_producao_habilitada and s.app_env == "producao"):
+                    pendentes.append(f"{m}: produção do modelo não liberada na matriz/servidor")
+                    continue
+                h.autorizado, h.autorizado_por, h.autorizado_em = True, ctx.user.id, utcnow()
+            feitos.append(f"{m}/{amb}")
+    audit.registrar(db, "habilitacao.automatica", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="issuer",
+                    entidade_id=i.id, detalhes={"feitos": feitos, "pendentes": pendentes})
+    db.commit()
+    return {"feitos": feitos, "pendentes": pendentes}
 
 
 @router.put("/emissores/{iid}")
@@ -133,7 +193,7 @@ def autorizar_producao(iid: uuid.UUID, body: ProducaoIn, ctx: Ctx = Depends(tena
     i = owned(db, Issuer, iid, ctx.tenant_id)
     s = get_settings()
     if body.autorizar:
-        if body.confirmacao != i.cnpj:
+        if limpar_documento(body.confirmacao or "") != i.cnpj:
             raise HTTPException(400, "Digite o CNPJ do emissor para confirmar")
         if not s.nfse_producao_habilitada or s.app_env != "producao":
             raise HTTPException(409, "Produção está bloqueada neste servidor (APP_ENV/NFSE_PRODUCAO_HABILITADA)")
@@ -176,7 +236,7 @@ async def enviar_certificado(iid: uuid.UUID, arquivo: UploadFile = File(...), se
                     entidade_id=i.id, detalhes={"fingerprint": info.fingerprint, "validade": info.not_after.isoformat()})
     db.commit()
     out = {"subject": info.subject, "cnpj_titular": info.cnpj, "validade": info.not_after.isoformat()}
-    if not i.inscricao_estadual and i.uf == "MS":
+    if i.uf == "MS" and (not i.inscricao_estadual or _habilitacoes_sem_credenciamento(db, i)):
         out.update(_buscar_ie(db, ctx, i))
     # nunca devolve o certificado nem a senha
     return out
@@ -191,11 +251,32 @@ def _buscar_ie(db: Session, ctx: Ctx, i: Issuer) -> dict:
         return {"ie_erro": str(e)}
     if not r["ie"]:
         return {"ie_erro": f"SEFAZ: {r['cstat']} — {r['motivo'] or 'sem inscrição habilitada'}"}
-    i.inscricao_estadual = r["ie"]
-    audit.registrar(db, "emissor.ie_preenchida", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="issuer",
-                    entidade_id=i.id, detalhes={"ie": r["ie"], "cstat": r["cstat"]})
+    out = {"ie": r["ie"]}
+    if not i.inscricao_estadual:
+        i.inscricao_estadual = r["ie"]
+        audit.registrar(db, "emissor.ie_preenchida", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="issuer",
+                        entidade_id=i.id, detalhes={"ie": r["ie"], "cstat": r["cstat"]})
+    cad = r["cadastros"][0]
+    cred = {"55": cad.get("credenciado_nfe"), "65": cad.get("credenciado_nfe"), "57": cad.get("credenciado_cte"),
+            "67": cad.get("credenciado_cte")}
+    confirmados = []
+    for h in _habilitacoes_sem_credenciamento(db, i):
+        if cred.get(h.modelo):
+            h.credenciamento_confirmado = True
+            confirmados.append(f"{h.modelo}/{h.ambiente}")
+    if confirmados:
+        audit.registrar(db, "habilitacao.credenciamento_sefaz", tenant_id=ctx.tenant_id, user_id=ctx.user.id,
+                        entidade="issuer", entidade_id=i.id, detalhes={"confirmados": confirmados, "ie": r["ie"]})
+        out["credenciamento_confirmado"] = confirmados
     db.commit()
-    return {"ie": r["ie"]}
+    return out
+
+
+def _habilitacoes_sem_credenciamento(db: Session, i: Issuer) -> list:
+    from ..models_fiscal import IssuerEnablement
+    return list(db.scalars(select(IssuerEnablement).where(
+        IssuerEnablement.issuer_id == i.id, IssuerEnablement.ambiente.in_(("homologacao", "producao")),
+        IssuerEnablement.credenciamento_confirmado.is_(False))))
 
 
 # ================================================================== tomadores

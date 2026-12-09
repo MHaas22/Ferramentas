@@ -71,6 +71,8 @@ def ler_retorno(ret: etree._Element) -> dict:
             "ie": c.findtext(f"{N}IE"), "uf": c.findtext(f"{N}UF"),
             "situacao": c.findtext(f"{N}cSit"), "situacao_texto": SITUACAO.get(c.findtext(f"{N}cSit") or "", "?"),
             "cred_nfe": CRED.get(c.findtext(f"{N}indCredNFe") or ""), "cred_cte": CRED.get(c.findtext(f"{N}indCredCTe") or ""),
+            "credenciado_nfe": (c.findtext(f"{N}indCredNFe") or "0") != "0",
+            "credenciado_cte": (c.findtext(f"{N}indCredCTe") or "0") != "0",
             "razao_social": c.findtext(f"{N}xNome"), "nome_fantasia": c.findtext(f"{N}xFant"),
             "regime_apuracao": c.findtext(f"{N}xRegApur"), "cnae": c.findtext(f"{N}CNAE"),
             "inicio_atividade": c.findtext(f"{N}dIniAtiv"), "ultima_situacao": c.findtext(f"{N}dUltSit"),

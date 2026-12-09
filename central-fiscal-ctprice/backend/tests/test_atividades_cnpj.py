@@ -94,9 +94,15 @@ def test_envio_do_certificado_preenche_ie_vazia(db, monkeypatch):
     em.inscricao_estadual = None
     db.commit()
     ctx = types.SimpleNamespace(tenant_id=fx["tenant"].id, user=types.SimpleNamespace(id=None))
-    monkeypatch.setattr(ie, "consultar", lambda *a, **k: {"ie": "283456789", "cstat": "111", "motivo": "ok"})
-    assert _buscar_ie(db, ctx, em) == {"ie": "283456789"}
+    from app.models_fiscal import IssuerEnablement
+    h = IssuerEnablement(tenant_id=em.tenant_id, issuer_id=em.id, modelo="55", ambiente="producao", autorizado=True)
+    db.add(h)
+    db.commit()
+    monkeypatch.setattr(ie, "consultar", lambda *a, **k: {"ie": "283456789", "cstat": "111", "motivo": "ok",
+                                                          "cadastros": [{"credenciado_nfe": True, "credenciado_cte": False}]})
+    assert _buscar_ie(db, ctx, em) == {"ie": "283456789", "credenciamento_confirmado": ["55/producao"]}
     db.refresh(em)
-    assert em.inscricao_estadual == "283456789"
+    db.refresh(h)
+    assert em.inscricao_estadual == "283456789" and h.credenciamento_confirmado
     monkeypatch.setattr(ie, "consultar", lambda *a, **k: {"ie": None, "cstat": "259", "motivo": "CNPJ nao cadastrado"})
     assert "259" in _buscar_ie(db, ctx, em)["ie_erro"]

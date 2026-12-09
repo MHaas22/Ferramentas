@@ -569,3 +569,36 @@ class MunicipalTaxQuery(Base):
     ambiente: Mapped[str] = mapped_column(String(20), nullable=False)
     competencia: Mapped[dt.date] = mapped_column(Date, nullable=False)
     consultado_em: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+# --------------------------------------------------------------------------------------
+# Automação (outro sistema/agente envia cadastros e programações por chave de acesso)
+# --------------------------------------------------------------------------------------
+class AutomationKey(TimestampMixin, Base):
+    __tablename__ = "automation_keys"
+    __table_args__ = (CheckConstraint(_in("perfil", ("admin", "fiscal")), name="ck_automation_perfil"),)
+    id: Mapped[uuid.UUID] = PK()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    nome: Mapped[str] = mapped_column(String(80), nullable=False)
+    prefixo: Mapped[str] = mapped_column(String(20), nullable=False)        # mostrado na tela (o segredo não fica guardado)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    perfil: Mapped[str] = mapped_column(String(10), nullable=False)          # admin: programações saem autorizadas
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)   # usuário técnico (auditoria)
+    criado_por: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    ativa: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    ultimo_uso_em: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AutomationLog(Base):
+    __tablename__ = "automation_logs"
+    __table_args__ = (Index("ix_automation_logs_tenant_data", "tenant_id", "created_at"),)
+    id: Mapped[uuid.UUID] = PK()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    key_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("automation_keys.id", ondelete="CASCADE"), nullable=False)
+    lote: Mapped[str] = mapped_column(String(36), nullable=False)
+    acao: Mapped[str] = mapped_column(String(40), nullable=False)
+    referencia: Mapped[str | None] = mapped_column(String(160))
+    simulado: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    ok: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    resultado: Mapped[dict] = mapped_column(JSONType, default=dict, nullable=False)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

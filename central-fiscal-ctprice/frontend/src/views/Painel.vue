@@ -1,17 +1,38 @@
 <script setup lang="ts">
-import { onMounted, onBeforeUnmount, ref } from 'vue'
-import { api } from '../api'
+import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
+import { api, qs } from '../api'
 import CtCard from '../components/CtCard.vue'
-import CalendarioEmissoes from '../components/CalendarioEmissoes.vue'
 import Icon from '../components/Icon.vue'
-import { brl, competenciaBR, dataBR, dataHoraBR } from '../format'
-import { falha, moduloDfe } from '../store'
+import { brl, competenciaBR, dataBR } from '../format'
+import { falha, liberado, moduloDfe } from '../store'
 
 const d = ref<any>(null)
 let timer: number | undefined
 async function carregar() {
   try { d.value = await api.get('/api/dashboard') } catch (e) { falha(e) }
+  carregarDatas()
 }
+
+// Datas em que há notas a emitir (deste mês e do próximo), sem calendário
+const previas = ref<any[]>([])
+async function carregarDatas() {
+  if (!liberado('recorrencias')) return
+  const h = new Date(), meses = [[h.getFullYear(), h.getMonth() + 1], h.getMonth() === 11 ? [h.getFullYear() + 1, 1] : [h.getFullYear(), h.getMonth() + 2]]
+  try { previas.value = await Promise.all(meses.map(([ano, mes]) => api.get('/api/recorrencias/previa/mensal' + qs({ ano, mes })))) } catch { /* sem acesso */ }
+}
+const hojeIso = new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Campo_Grande' })
+const datas = computed(() => {
+  const por: Record<string, { data: string; qtd: number; total: number; pendentes: number }> = {}
+  for (const pv of previas.value) for (const it of pv.itens) {
+    if (it.pulada || it.descartada || it.data < hojeIso || ['autorizado', 'cancelado'].includes(it.job_status)) continue
+    const x = (por[it.data] ||= { data: it.data, qtd: 0, total: 0, pendentes: 0 })
+    x.qtd++; x.total += Number(it.valor)
+    if (it.modo !== 'automatico') x.pendentes++
+  }
+  return Object.values(por).sort((a, b) => a.data.localeCompare(b.data))
+})
+const SEMANA = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb']
+const diaSemana = (iso: string) => SEMANA[new Date(iso + 'T12:00:00').getDay()]
 onMounted(() => { carregar(); timer = window.setInterval(carregar, 60000) })
 onBeforeUnmount(() => clearInterval(timer))
 const n = (k: string) => d.value?.por_status?.[k] || 0
@@ -35,7 +56,15 @@ const n = (k: string) => d.value?.por_status?.[k] || 0
   </section>
 
   <section v-if="d" class="ct-grid">
-    <CalendarioEmissoes />
+    <CtCard titulo="Datas de emissão" sub="Dias em que há notas programadas a emitir (este mês e o próximo)." icone="calendario">
+      <ul v-if="datas.length" class="datas">
+        <li v-for="x in datas" :key="x.data" :class="{ hoje: x.data === hojeIso }">
+          <b>{{ dataBR(x.data) }}</b><small>{{ diaSemana(x.data) }}</small>
+          <span>{{ x.qtd }} nota(s)<template v-if="x.pendentes"> · {{ x.pendentes }} com aprovação</template></span>
+          <b class="n">{{ brl(x.total) }}</b></li>
+      </ul>
+      <div v-else class="ct-info"><Icon nome="check" /><span>Nenhuma nota programada a emitir.</span></div>
+    </CtCard>
 
     <CtCard titulo="Faturamento NFS-e do mês" :sub="`Competência ${competenciaBR(d.competencia)} · valores dos documentos`" icone="dinheiro">
       <div class="ct-total"><span>Total autorizado</span><b>{{ brl(d.faturamento_mes.autorizado) }}</b></div>
@@ -55,19 +84,6 @@ const n = (k: string) => d.value?.por_status?.[k] || 0
       </p>
     </CtCard>
 
-    <CtCard titulo="Próximas emissões" sub="Programações ativas, no horário de Campo Grande." icone="relogio">
-      <div class="ct-table-wrap">
-        <table class="ct-table">
-          <thead><tr><th>Quando</th><th>Tomador</th><th class="n">Valor</th></tr></thead>
-          <tbody>
-            <tr v-for="(p, i) in d.proximas" :key="i"><td>{{ dataHoraBR(p.quando) }}</td><td>{{ p.tomador }}<br><small style="color:var(--ct-muted)">{{ p.emissor }}</small></td><td class="n">{{ brl(p.valor) }}</td></tr>
-            <tr v-if="!d.proximas.length"><td colspan="3" class="vazio">Nenhuma emissão programada.</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <div class="ct-actions mt-4"><router-link class="ct-btn sm" :to="{ path: '/cadastros/programacoes', query: { ver: 'previa' } }">Ver prévia do mês</router-link></div>
-    </CtCard>
-
     <CtCard titulo="Certificados digitais" sub="Vencimento dos certificados A1 dos emissores." icone="certificado">
       <div class="ct-table-wrap">
         <table class="ct-table">
@@ -82,3 +98,11 @@ const n = (k: string) => d.value?.por_status?.[k] || 0
     </CtCard>
   </section>
 </template>
+
+<style scoped>
+.datas { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px }
+.datas li { display: grid; grid-template-columns: 92px 34px 1fr auto; gap: 8px; align-items: center; padding: 8px 10px;
+  border: 1px solid var(--ct-line, #e2e8e4); border-radius: 10px; font-size: 14px }
+.datas li small { color: var(--ct-muted) }
+.datas li.hoje { border-color: var(--ct-green-700, #2f7d4f); background: color-mix(in srgb, var(--ct-ok, #2f7d4f) 8%, transparent) }
+</style>
