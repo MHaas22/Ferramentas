@@ -18,13 +18,17 @@ const vazio = () => ({ id: '', cnpj: '', razao_social: '', nome_fantasia: '', in
   cep: '', logradouro: '', numero: '', complemento: '', bairro: '', telefone: '', email: '', op_simples_nacional: '',
   reg_ap_trib_sn: '', reg_especial_trib: '0', enquadramento: '', serie_dps: '1', ambiente: 'simulado', p_tot_trib_sn: '',
   emissao_api_confirmada: false, enviar_im_prestador: false, ativo: true })
+// Servidor liberado para produção: emissor novo já nasce em produção, pronto para emitir
+const liberada = reactive({ nfse: false, dfe: false })
+api.get('/api/emissores-producao-liberada').then(r => Object.assign(liberada, r)).catch(() => null)
 const form = reactive<any>(vazio())
 const aberto = ref(false)
 const cert = reactive({ emissor: null as any, arquivo: null as File | null, senha: '', aposCadastro: false })
 const prod = reactive({ emissor: null as any, confirmacao: '' })
 
 function editar(e?: any) {
-  Object.assign(form, vazio(), e ? Object.fromEntries(Object.entries(e).map(([k, v]) => [k, v ?? ''])) : {})
+  Object.assign(form, vazio(), e ? Object.fromEntries(Object.entries(e).map(([k, v]) => [k, v ?? '']))
+    : liberada.nfse ? { ambiente: 'producao', emissao_api_confirmada: true } : {})
   cartao.dados = null; cartao.erro = ''; cartao.ultimo = ''; servPendentes.value = []
   modelos.value = e ? [] : ['NFSE']; ieRes.dados = null; ieRes.erro = ''
   aberto.value = true
@@ -69,12 +73,10 @@ async function atribuirSugeridos() {
   } catch (e) { falha(e) }
 }
 const servKey = ref(0)
-async function habilitarModelos(iid: string, ambiente: string) {
+async function habilitarModelos(iid: string) {
   const dfe = modelos.value.filter(m => m !== 'NFSE')
-  const ambientes = ambiente === 'simulado' ? ['simulado', 'homologacao'] : [ambiente]
-  for (const m of dfe) for (const amb of ambientes)
-    await api.put(`/api/emissores/${iid}/habilitacoes`, { modelo: m, ambiente: amb, serie: '1', credenciamento_confirmado: false })
-  return dfe.length
+  if (!dfe.length) return { feitos: [], pendentes: [] }
+  return api.post(`/api/emissores/${iid}/habilitacoes/automaticas`, { modelos: dfe })
 }
 
 // Consulente: certificado que consulta a IE de empresas que ainda não enviaram o próprio
@@ -120,9 +122,10 @@ async function salvar() {
       const novo = await api.post('/api/emissores', body)
       if (servPendentes.value.length && modelos.value.includes('NFSE'))
         await api.post('/api/lista-nacional/servicos/carregar', { issuer_id: novo.id, codigos: servPendentes.value.map(p => p.codigo) })
-      const n = moduloDfe() ? await habilitarModelos(novo.id, novo.ambiente) : 0
-      if (n) avisar(`Emissor salvo e habilitado para ${n} modelo(s) DF-e no simulador e na homologação (credenciamento pendente de confirmação).`)
-      else avisar('Emissor salvo.')
+      const h = moduloDfe() ? await habilitarModelos(novo.id) : { feitos: [], pendentes: [] }
+      avisar((novo.ambiente === 'producao' ? 'Emissor salvo em PRODUÇÃO.' : 'Emissor salvo.')
+        + (h.feitos.length ? ` Modelos DF-e habilitados: ${[...new Set(h.feitos.map((x: string) => x.split('/')[0]))].join(', ')}.` : '')
+        + (h.pendentes.length ? ` Pendente: ${h.pendentes.join('; ')}.` : ''))
       aberto.value = false; carregarEmissores()
       // Próximo passo do cadastro: o certificado A1 (assina as notas e, sem IE, permite buscá-la na SEFAZ)
       Object.assign(cert, { emissor: novo, arquivo: null, senha: '', aposCadastro: true })
@@ -138,7 +141,8 @@ async function enviarCert() {
   try {
     const r = await api.upload(`/api/emissores/${cert.emissor.id}/certificado`, f)
     avisar(`Certificado aceito. Validade até ${dataBR(r.validade)}.`
-      + (r.ie ? ` Inscrição estadual ${r.ie} preenchida pela SEFAZ.` : r.ie_erro ? ` IE não preenchida: ${r.ie_erro}` : ''))
+      + (r.ie ? ` Inscrição estadual ${r.ie} conferida na SEFAZ.` : r.ie_erro ? ` IE não preenchida: ${r.ie_erro}` : '')
+      + (r.credenciamento_confirmado?.length ? ` Credenciamento SEFAZ confirmado: ${r.credenciamento_confirmado.join(', ')}.` : ''))
     cert.emissor = null; cert.senha = ''; cert.arquivo = null; cert.aposCadastro = false; carregarEmissores()
   } catch (e) { falha(e) } finally { cert.senha = '' }
 }
@@ -286,7 +290,7 @@ watch([emissores, () => rota.query.editar], () => {
             <option value="">Selecione…</option><option value="1">1 — Não optante</option>
             <option value="2">2 — Optante MEI</option><option value="3">3 — Optante ME/EPP</option></select></div>
         <div v-if="form.op_simples_nacional === '3'" class="ct-field"><label>Regime de apuração SN (regApTribSN)</label>
-          <select v-model="form.reg_ap_trib_sn" class="ct-select"><option value="">Não se aplica</option>
+          <select v-model="form.reg_ap_trib_sn" class="ct-select" required><option value="">Selecione…</option>
             <option value="1">1 — Federais e ISSQN pelo Simples</option><option value="2">2 — Federais pelo Simples, ISSQN por fora</option>
             <option value="3">3 — Federais e ISSQN por fora do Simples</option></select>
           <span class="ajuda">Obrigatório para ME/EPP (opSimpNac 3). Não vai na DPS de MEI nem de não optante.</span></div>
@@ -300,7 +304,8 @@ watch([emissores, () => rota.query.editar], () => {
         <div class="ct-field"><label>Ambiente</label>
           <select v-model="form.ambiente" class="ct-select">
             <option value="simulado">Simulado (sem rede)</option><option value="homologacao">Homologação (produção restrita)</option>
-            <option v-if="form.ambiente === 'producao'" value="producao">Produção</option></select></div>
+            <option v-if="form.ambiente === 'producao' || (!form.id && liberada.nfse)" value="producao">Produção</option></select>
+          <span v-if="!form.id && form.ambiente === 'producao'" class="ajuda">O emissor já nasce autorizado em produção, por você. Depois de salvar, envie o certificado A1 e as notas já podem ser emitidas.</span></div>
         <label class="ct-check span-2"><input v-model="form.emissao_api_confirmada" type="checkbox">
           Confirmei que o município, o contribuinte, o regime e a competência permitem emissão via API do Emissor Nacional</label>
         <label class="ct-check"><input v-model="form.ativo" type="checkbox"> Ativo</label>
@@ -330,10 +335,11 @@ watch([emissores, () => rota.query.editar], () => {
     <p class="my-4">Emissor <b>{{ prod.emissor.razao_social }}</b> — situação atual: <span class="selo-amb" :class="prod.emissor.ambiente">{{ AMBIENTE[prod.emissor.ambiente] }}</span></p>
     <div class="ct-field mb-4"><label>Para confirmar, digite o CNPJ (somente números)</label><input v-model="prod.confirmacao" class="ct-input" autocomplete="off"></div>
     <div class="ct-actions">
-      <button class="ct-btn ct-btn--primary" :disabled="prod.confirmacao !== prod.emissor.cnpj" @click="producao(true)">Autorizar produção</button>
+      <button class="ct-btn ct-btn--primary" :disabled="somenteCnpj(prod.confirmacao) !== prod.emissor.cnpj" @click="producao(true)">Autorizar produção</button>
       <button class="ct-btn perigo" @click="producao(false)">Desativar produção</button>
     </div>
-    <p class="text-sm mt-3" style="color:var(--ct-muted)">Cada programação também precisa de autorização própria em Recorrências. O servidor precisa estar com APP_ENV=producao e NFSE_PRODUCAO_HABILITADA=true.</p>
+    <p v-if="!prod.emissor.emissao_api_confirmada" class="text-sm mt-3" style="color:var(--ct-warn)">Antes, marque no cadastro do emissor a confirmação de emissão via API do Emissor Nacional no município.</p>
+    <p class="text-sm mt-3" style="color:var(--ct-muted)">Programações criadas por administrador para emissor em produção já saem autorizadas; as antigas se autorizam em Cadastros › Programações.</p>
   </Modal>
 
   <Modal v-if="hab.emissor" :titulo="`Habilitações NF-e/NFC-e — ${hab.emissor.razao_social}`" largo @fechar="hab.emissor = null">
@@ -359,7 +365,7 @@ watch([emissores, () => rota.query.editar], () => {
     <Aviso tipo="warn">Exige: homologação comprovada na matriz de capacidades, homologação do emissor confirmada, APP_ENV=producao e DFE_PRODUCAO_HABILITADA=true.</Aviso>
     <div class="ct-fields mt-3"><div class="ct-field"><label>Série de produção</label><input v-model="hab.prodSerie" class="ct-input"></div>
       <div class="ct-field"><label>Digite o CNPJ para confirmar</label><input v-model="hab.confirmacao" class="ct-input" autocomplete="off"></div></div>
-    <div class="ct-actions"><button class="ct-btn ct-btn--primary" :disabled="hab.confirmacao !== hab.emissor.cnpj" @click="prodDfe(true)">Autorizar produção</button>
+    <div class="ct-actions"><button class="ct-btn ct-btn--primary" :disabled="somenteCnpj(hab.confirmacao) !== hab.emissor.cnpj" @click="prodDfe(true)">Autorizar produção</button>
       <button class="ct-btn perigo" @click="prodDfe(false)">Desautorizar</button></div>
   </Modal>
 </template>

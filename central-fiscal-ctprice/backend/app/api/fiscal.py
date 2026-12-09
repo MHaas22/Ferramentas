@@ -185,7 +185,7 @@ def autorizar_prod(iid: uuid.UUID, body: AutProdIn, ctx: Ctx = Depends(tenant_ct
     h = db.scalar(select(IssuerEnablement).where(IssuerEnablement.issuer_id == i.id, IssuerEnablement.modelo == body.modelo,
                                                  IssuerEnablement.ambiente == "producao"))
     if body.autorizar:
-        if body.confirmacao != i.cnpj:
+        if "".join(ch for ch in (body.confirmacao or "") if ch.isalnum()).upper() != i.cnpj:
             raise HTTPException(400, "Digite o CNPJ do emissor para confirmar")
         if not (cap and cap.producao_habilitada):
             raise HTTPException(409, "Produção do modelo não está habilitada na matriz de capacidades")

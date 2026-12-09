@@ -1,0 +1,517 @@
+"""Automação: outro sistema (ou outro agente Claude) envia comandos sem ação humana.
+
+Autenticação por chave de acesso da empresa (cabeçalho ``Authorization: Bearer <chave>`` ou
+``X-Chave-Automacao``). Cada comando reaproveita as mesmas regras e análises das telas: consulta da
+Receita e do CEP no cliente, validação fiscal da NFS-e de teste na programação, cálculo do DF-e etc.
+
+Perfil da chave:
+- ``fiscal``: grava cadastros e programações; programações de emissor em produção ficam aguardando a
+  autorização de produção por um administrador (Administração › Revisão para produção).
+- ``admin``: além disso, programações de emissor já em produção saem autorizadas (emissão sem ação humana).
+
+``simular: true`` faz só as análises (nada é gravado). O registro de tudo fica em Automação › Registro.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import uuid
+from decimal import Decimal, InvalidOperation
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..config import get_settings
+from ..db import get_db
+from ..deps import Ctx, rate_limit, tenant_ctx
+from ..fiscal.adapters.base import BloqueioFiscal
+from ..models import (
+    AutomationKey, AutomationLog, Customer, Issuer, RecurrenceAdjustment, RecurrenceRule, ServiceProfile, User, utcnow,
+)
+from ..models_fiscal import Product
+from ..security import hash_password, limpar_documento, new_token, token_hash
+from ..services import audit
+from .common import to_dict
+
+log = logging.getLogger(__name__)
+router = APIRouter(prefix="/api/automacao", tags=["automacao"])
+MAX_COMANDOS = 200
+
+# ------------------------------------------------------------------------------- catálogo (guia)
+COMANDOS = [
+    {"acao": "empresa.analisar", "descricao": "Consulta o CNPJ na Receita e analisa as atividades (CNAE): serviços e "
+     "modelos sugeridos, se precisa de inscrição estadual e regime sugerido. Não grava nada.",
+     "exemplo": {"cnpj": "34627266000180"}},
+    {"acao": "cliente.salvar", "descricao": "Cria ou atualiza cliente/destinatário (chave: cpf_cnpj no emissor). "
+     "CNPJ: razão social e endereço vêm da Receita quando faltarem; CEP completa o município.",
+     "campos": ["cnpj_emissor*", "cpf_cnpj* (ou nif para exterior)", "razao_social", "id_externo", "email",
+                "emails_copia", "telefone", "cep", "logradouro", "numero", "complemento", "bairro", "municipio_ibge",
+                "uf", "inscricao_estadual", "ativo"],
+     "exemplo": {"cnpj_emissor": "34627266000180", "cpf_cnpj": "11222333000181", "email": "financeiro@cliente.com.br",
+                 "id_externo": "CLI-001"}},
+    {"acao": "produto.salvar", "descricao": "Cria ou atualiza produto do emissor (chave: codigo). Usado na NF-e/NFC-e.",
+     "campos": ["cnpj_emissor*", "codigo*", "descricao*", "ncm* (8 dígitos)", "unidade*", "cest", "gtin", "origem",
+                "valor_unitario", "ativo"],
+     "exemplo": {"cnpj_emissor": "34627266000180", "codigo": "P001", "descricao": "PRODUTO EXEMPLO", "ncm": "21069090",
+                 "unidade": "UN", "valor_unitario": "10.00"}},
+    {"acao": "programacao.salvar", "descricao": "Cria ou atualiza a programação de emissão (chave: id_externo no "
+     "emissor). NFS-e: cliente, servico (código 17.06 / 170601 ou nome) e valor. NF-e/NFC-e: itens por código de "
+     "produto e pagamento. Valor diferente numa NFS-e vira reajuste a partir de valor_desde (padrão: mês atual). "
+     "Devolve a análise da nota de teste e as próximas datas.",
+     "campos": ["cnpj_emissor*", "id_externo*", "modelo (NFSE, 55, 65)", "cliente (CPF/CNPJ ou id_externo)",
+                "servico", "valor", "valor_desde", "dia*", "hora", "data_inicio", "data_fim", "competencia_ref",
+                "modo (automatico|aprovacao)", "status", "politica_dia_nao_util", "politica_atraso",
+                "descricao_complementar", "enviar_email", "itens [{produto, quantidade, valor_unitario}]",
+                "pagamento {meio}", "info_adicional"],
+     "exemplo": {"cnpj_emissor": "34627266000180", "id_externo": "CONTRATO-001", "cliente": "11222333000181",
+                 "servico": "17.06", "valor": "1500.00", "dia": 5, "modo": "automatico"}},
+    {"acao": "programacao.status", "descricao": "Ativa, pausa ou encerra uma programação.",
+     "exemplo": {"cnpj_emissor": "34627266000180", "id_externo": "CONTRATO-001", "status": "pausada"}},
+    {"acao": "consultar.emissores", "descricao": "Situação de cada emissor para produção (certificado, serviços, "
+     "pendências), a mesma análise da Revisão para produção.", "exemplo": {}},
+    {"acao": "consultar.programacoes", "descricao": "Programações do emissor.", "exemplo": {"cnpj_emissor": "34627266000180"}},
+    {"acao": "consultar.previa", "descricao": "Prévia das notas do mês (datas, valores e situação de cada uma).",
+     "exemplo": {"ano": 2026, "mes": 12, "cnpj_emissor": "34627266000180"}},
+]
+ACOES = {c["acao"] for c in COMANDOS}
+
+
+class Falha(Exception):
+    pass
+
+
+# ------------------------------------------------------------------------------- autenticação por chave
+def chave_ctx(request: Request, authorization: str | None = Header(None), x_chave_automacao: str | None = Header(None),
+              db: Session = Depends(get_db)) -> tuple[Ctx, AutomationKey]:
+    tok = (x_chave_automacao or "").strip()
+    if not tok and authorization and authorization.lower().startswith("bearer "):
+        tok = authorization[7:].strip()
+    ip = request.client.host if request.client else None
+    k = db.scalar(select(AutomationKey).where(AutomationKey.token_hash == token_hash(tok))) if tok else None
+    if not k or not k.ativa:
+        rate_limit(f"automacao-falha:{ip}", 20, 300)
+        raise HTTPException(401, "Chave de automação inválida ou revogada")
+    rate_limit(f"automacao:{k.id}", 120, 60)
+    user = db.get(User, k.user_id)
+    k.ultimo_uso_em = utcnow()
+    db.commit()
+    return Ctx(user=user, session=None, tenant_id=k.tenant_id, role=k.perfil, ip=ip), k  # type: ignore[arg-type]
+
+
+# ------------------------------------------------------------------------------- tela (administrador)
+class ChaveIn(BaseModel):
+    nome: str = Field(min_length=2, max_length=80)
+    perfil: str = Field("fiscal", pattern="^(admin|fiscal)$")
+
+
+def _chave_out(k: AutomationKey) -> dict:
+    return {"id": str(k.id), "nome": k.nome, "prefixo": k.prefixo, "perfil": k.perfil, "ativa": k.ativa,
+            "criada_em": k.created_at.isoformat() if k.created_at else None,
+            "ultimo_uso_em": k.ultimo_uso_em.isoformat() if k.ultimo_uso_em else None}
+
+
+@router.get("/chaves")
+def listar_chaves(ctx: Ctx = Depends(tenant_ctx("admin")), db: Session = Depends(get_db)):
+    return [_chave_out(k) for k in db.scalars(select(AutomationKey).where(AutomationKey.tenant_id == ctx.tenant_id)
+                                              .order_by(AutomationKey.created_at.desc()))]
+
+
+@router.post("/chaves")
+def criar_chave(body: ChaveIn, ctx: Ctx = Depends(tenant_ctx("admin")), db: Session = Depends(get_db)):
+    tok = "ctpa_" + new_token()
+    prefixo = tok[:13]
+    tecnico = User(email=f"automacao.{uuid.uuid4().hex[:12]}@central.local", nome=f"Automação: {body.nome}"[:160],
+                   password_hash=hash_password(new_token()), ativo=False)  # inativo: não faz login na tela
+    db.add(tecnico)
+    db.flush()
+    k = AutomationKey(tenant_id=ctx.tenant_id, nome=body.nome, prefixo=prefixo, token_hash=token_hash(tok),
+                      perfil=body.perfil, user_id=tecnico.id, criado_por=ctx.user.id)
+    db.add(k)
+    db.flush()
+    audit.registrar(db, "automacao.chave_criada", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="automation_key",
+                    entidade_id=k.id, detalhes={"nome": body.nome, "perfil": body.perfil}, ip=ctx.ip)
+    db.commit()
+    return {**_chave_out(k), "chave": tok}  # a chave completa só aparece agora
+
+
+@router.post("/chaves/{kid}/revogar")
+def revogar_chave(kid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx("admin")), db: Session = Depends(get_db)):
+    k = db.get(AutomationKey, kid)
+    if not k or k.tenant_id != ctx.tenant_id:
+        raise HTTPException(404, "Chave não encontrada")
+    k.ativa = False
+    audit.registrar(db, "automacao.chave_revogada", tenant_id=ctx.tenant_id, user_id=ctx.user.id,
+                    entidade="automation_key", entidade_id=k.id, ip=ctx.ip)
+    db.commit()
+    return _chave_out(k)
+
+
+@router.get("/registro")
+def registro(limit: int = Query(100, le=500), so_erros: bool = False, ctx: Ctx = Depends(tenant_ctx("admin")),
+             db: Session = Depends(get_db)):
+    st = select(AutomationLog).where(AutomationLog.tenant_id == ctx.tenant_id)
+    if so_erros:
+        st = st.where(AutomationLog.ok.is_(False))
+    nomes = {k.id: k.nome for k in db.scalars(select(AutomationKey).where(AutomationKey.tenant_id == ctx.tenant_id))}
+    return [{**to_dict(x), "chave": nomes.get(x.key_id)}
+            for x in db.scalars(st.order_by(AutomationLog.created_at.desc()).limit(limit))]
+
+
+@router.get("/guia")
+def guia(ctx: Ctx = Depends(tenant_ctx("admin"))):
+    return {"comandos": COMANDOS, "max_comandos": MAX_COMANDOS}
+
+
+# ------------------------------------------------------------------------------- uso pela automação
+@router.get("/v1/ping")
+def ping(par: tuple = Depends(chave_ctx), db: Session = Depends(get_db)):
+    ctx, k = par
+    ems = db.scalars(select(Issuer).where(Issuer.tenant_id == ctx.tenant_id).order_by(Issuer.razao_social))
+    return {"ok": True, "chave": k.nome, "perfil": k.perfil,
+            "emissores": [{"cnpj": i.cnpj, "razao_social": i.razao_social, "ambiente": i.ambiente,
+                           "em_producao": i.ambiente == "producao" and i.producao_autorizada, "ativo": i.ativo}
+                          for i in ems]}
+
+
+@router.get("/v1/comandos")
+def comandos(par: tuple = Depends(chave_ctx)):
+    return {"comandos": COMANDOS, "max_comandos": MAX_COMANDOS,
+            "uso": "POST /api/automacao/v1/executar {comandos: [{acao, dados, ref?}], simular?: bool}"}
+
+
+class ComandoIn(BaseModel):
+    acao: str
+    dados: dict = Field(default_factory=dict)
+    ref: str | None = Field(None, max_length=120)  # devolvida no resultado, para o outro lado casar as respostas
+
+
+class ExecutarIn(BaseModel):
+    comandos: list[ComandoIn] = Field(min_length=1, max_length=MAX_COMANDOS)
+    simular: bool = False
+
+
+@router.post("/v1/executar")
+def executar(body: ExecutarIn, par: tuple = Depends(chave_ctx), db: Session = Depends(get_db)):
+    """Executa os comandos na ordem enviada; cada um é independente (um erro não desfaz os anteriores)."""
+    ctx, k = par
+    lote = str(uuid.uuid4())
+    resultados = []
+    for c in body.comandos:
+        r = executar_um(db, ctx, c.acao, c.dados, aplicar=not body.simular)
+        r["ref"] = c.ref
+        resultados.append(r)
+        db.add(AutomationLog(tenant_id=ctx.tenant_id, key_id=k.id, lote=lote, acao=c.acao[:40],
+                             referencia=(c.ref or _referencia(c.dados))[:160] or None, simulado=body.simular,
+                             ok=r["ok"], resultado={x: r.get(x) for x in ("erro", "avisos", "acao_feita", "id")}))
+        db.commit()
+    ok = sum(1 for r in resultados if r["ok"])
+    return {"lote": lote, "simulado": body.simular, "total": len(resultados), "ok": ok, "com_erro": len(resultados) - ok,
+            "resultados": resultados}
+
+
+def _referencia(d: dict) -> str:
+    return " ".join(str(d[x]) for x in ("cnpj_emissor", "id_externo", "cpf_cnpj", "codigo", "cnpj") if d.get(x))
+
+
+def executar_um(db: Session, ctx: Ctx, acao: str, dados: dict, *, aplicar: bool) -> dict:
+    from ..services.importer_cadastros import _erros_pydantic
+    if acao not in ACOES:
+        return {"acao": acao, "ok": False, "erro": f"Ação desconhecida. Use: {', '.join(sorted(ACOES))}", "avisos": []}
+    avisos: list[str] = []
+    try:
+        fn = {"empresa.analisar": _empresa_analisar, "cliente.salvar": _cliente_salvar, "produto.salvar": _produto_salvar,
+              "programacao.salvar": _programacao_salvar, "programacao.status": _programacao_status,
+              "consultar.emissores": _consultar_emissores, "consultar.programacoes": _consultar_programacoes,
+              "consultar.previa": _consultar_previa}[acao]
+        out = fn(db, ctx, dados or {}, aplicar, avisos)
+        return {"acao": acao, "ok": True, **out, "avisos": avisos}
+    except Falha as e:
+        db.rollback()
+        return {"acao": acao, "ok": False, "erro": str(e), "avisos": avisos}
+    except HTTPException as e:
+        db.rollback()
+        return {"acao": acao, "ok": False, "erro": e.detail if isinstance(e.detail, str) else str(e.detail), "avisos": avisos}
+    except ValidationError as e:
+        db.rollback()
+        return {"acao": acao, "ok": False, "erro": "; ".join(_erros_pydantic(e)), "avisos": avisos}
+    except BloqueioFiscal as e:
+        db.rollback()
+        return {"acao": acao, "ok": False, "erro": str(e), "avisos": avisos}
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        log.exception("automacao: falha em %s", acao)
+        return {"acao": acao, "ok": False, "erro": "Erro interno ao processar o comando (registrado no log do servidor)",
+                "avisos": avisos}
+
+
+# ------------------------------------------------------------------------------- comandos
+def _emissor(db: Session, ctx: Ctx, d: dict) -> Issuer:
+    cnpj = limpar_documento(str(d.get("cnpj_emissor") or ""))
+    if not cnpj:
+        raise Falha("cnpj_emissor: obrigatório")
+    i = db.scalar(select(Issuer).where(Issuer.tenant_id == ctx.tenant_id, Issuer.cnpj == cnpj))
+    if not i:
+        raise Falha(f"cnpj_emissor: emissor {cnpj} não cadastrado na Central")
+    return i
+
+
+def _texto(v) -> str:
+    if isinstance(v, bool):
+        return "SIM" if v else "NAO"
+    return "" if v is None else str(v)
+
+
+def _empresa_analisar(db, ctx, d, aplicar, avisos):
+    from .cnpj import consultar_cnpj
+    cnpj = limpar_documento(str(d.get("cnpj") or ""))
+    if len(cnpj) != 14:
+        raise Falha("cnpj: informe os 14 dígitos")
+    return {"resultado": consultar_cnpj(cnpj, ctx)}
+
+
+def _cliente_salvar(db, ctx, d, aplicar, avisos):
+    from ..services.importer_cadastros import COLUNAS, confirmar_tomadores, validar_tomadores
+    permitidos = {c[0] for c in COLUNAS["tomadores"]}
+    estranhos = sorted(set(d) - permitidos)
+    if estranhos:
+        avisos.append(f"Campos ignorados: {', '.join(estranhos)}")
+    em = _emissor(db, ctx, d)
+    reg = {k: _texto(v) for k, v in d.items() if k in permitidos}
+    reg.update(_linha=1, cnpj_emissor=em.cnpj)
+    res = validar_tomadores(db, ctx.tenant_id, [reg])
+    linha = res["linhas"][0]
+    avisos += linha["avisos"]
+    if linha["erros"]:
+        raise Falha("; ".join(linha["erros"]))
+    out = {"acao_feita": linha["acao"], "completado_pela_receita": linha["receita"], "dados": linha["dados"]}
+    if not aplicar:
+        db.rollback()
+        return out
+    confirmar_tomadores(db, ctx.tenant_id, [linha], False)
+    dados = linha["dados"]
+    cond = Customer.documento == dados["documento"] if dados.get("documento") else Customer.nif == dados.get("nif")
+    c = db.scalar(select(Customer).where(Customer.tenant_id == ctx.tenant_id, Customer.issuer_id == em.id, cond))
+    audit.registrar(db, "tomador.criado" if linha["acao"] == "criar" else "tomador.alterado", tenant_id=ctx.tenant_id,
+                    user_id=ctx.user.id, entidade="customer", entidade_id=c.id, detalhes={"origem": "automacao"}, ip=ctx.ip)
+    db.commit()
+    return {**out, "id": str(c.id)}
+
+
+def _produto_salvar(db, ctx, d, aplicar, avisos):
+    from .fiscal import ProdutoIn, criar_produto, editar_produto, gtin_valido
+    if not get_settings().modulos_dfe_habilitados:
+        raise Falha("Módulo de NF-e desligado no servidor: produtos não podem ser cadastrados")
+    em = _emissor(db, ctx, d)
+    campos = {k: v for k, v in d.items() if k in ProdutoIn.model_fields and k != "issuer_id" and v not in (None, "")}
+    if "ncm" in campos:
+        campos["ncm"] = limpar_documento(str(campos["ncm"]))
+    p = db.scalar(select(Product).where(Product.tenant_id == ctx.tenant_id, Product.issuer_id == em.id,
+                                        Product.codigo == str(d.get("codigo") or "")))
+    if p:
+        base = {k: getattr(p, k) for k in ProdutoIn.model_fields if k != "issuer_id"}
+        campos = {**{k: v for k, v in base.items() if v is not None}, **campos}
+    body = ProdutoIn(issuer_id=em.id, **campos)
+    if body.gtin and not gtin_valido(body.gtin):
+        raise Falha("gtin: dígito verificador inválido")
+    out = {"acao_feita": "atualizar" if p else "criar"}
+    if not aplicar:
+        return out
+    r = editar_produto(p.id, body, ctx, db) if p else criar_produto(body, ctx, db)
+    audit.registrar(db, "produto.salvo", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="product",
+                    entidade_id=r["id"], detalhes={"origem": "automacao"}, ip=ctx.ip)
+    db.commit()
+    return {**out, "id": str(r["id"])}
+
+
+def _cliente_da_regra(db, em: Issuer, ref) -> Customer:
+    ref = str(ref).strip()
+    doc = limpar_documento(ref)
+    conds = [Customer.external_id == ref]
+    if doc:
+        conds.append(Customer.documento == doc)
+    from sqlalchemy import or_
+    achados = list(db.scalars(select(Customer).where(Customer.issuer_id == em.id, or_(*conds))))
+    if not achados:
+        raise Falha(f"cliente: {ref} não cadastrado neste emissor (envie cliente.salvar antes)")
+    return achados[0]
+
+
+def _servico(db, em: Issuer, ref) -> ServiceProfile:
+    ref = str(ref).strip()
+    dig = limpar_documento(ref)
+    ativos = list(db.scalars(select(ServiceProfile).where(ServiceProfile.issuer_id == em.id, ServiceProfile.ativo.is_(True))))
+    if dig and len(dig) in (4, 6):
+        achados = [s for s in ativos if (s.codigo_trib_nacional or "").startswith(dig)]
+    else:
+        achados = [s for s in ativos if s.nome.strip().upper() == ref.upper()]
+    if not achados:
+        disp = ", ".join(sorted({f"{s.codigo_trib_nacional[:2]}.{s.codigo_trib_nacional[2:4]}"
+                                 for s in ativos if s.codigo_trib_nacional})) or "nenhum"
+        raise Falha(f"servico: {ref} não está entre os serviços ativos do emissor (ativos: {disp})")
+    if len(achados) > 1:
+        raise Falha(f"servico: {ref} é ambíguo ({', '.join(s.nome for s in achados)}); use o código de 6 dígitos ou o nome")
+    return achados[0]
+
+
+def _hoje() -> dt.date:
+    return dt.datetime.now(ZoneInfo(get_settings().timezone)).date()
+
+
+def _programacao_salvar(db, ctx, d, aplicar, avisos):
+    from .recorrencias import CAMPOS, RuleIn, _out, _validar_refs, criar, editar
+    em = _emissor(db, ctx, d)
+    ext = str(d.get("id_externo") or "").strip()
+    if not ext:
+        raise Falha("id_externo: obrigatório (código da programação/contrato no seu sistema)")
+    r = db.scalar(select(RecurrenceRule).where(RecurrenceRule.tenant_id == ctx.tenant_id, RecurrenceRule.issuer_id == em.id,
+                                               RecurrenceRule.external_id == ext, RecurrenceRule.excluida_em.is_(None)))
+    modelo = str(d.get("modelo") or (r.modelo if r else "NFSE")).upper()
+    if r and modelo != r.modelo:
+        raise Falha(f"modelo: a programação {ext} é {r.modelo}; não dá para trocar o modelo")
+    base = {f: getattr(r, f) for f in CAMPOS if f not in ("modelo", "external_id")} if r else {}
+    novos = {f: d[f] for f in CAMPOS if f in d and f not in ("modelo", "external_id", "customer_id", "service_profile_id",
+                                                             "dados_dfe")}
+    dados = {**base, **novos, "modelo": modelo, "external_id": ext}
+    dados.setdefault("data_inicio", _hoje())
+    if d.get("cliente"):
+        dados["customer_id"] = _cliente_da_regra(db, em, d["cliente"]).id
+    if modelo == "NFSE" and d.get("servico"):
+        dados["service_profile_id"] = _servico(db, em, d["servico"]).id
+    if modelo != "NFSE" and any(x in d for x in ("itens", "pagamento", "info_adicional", "transporte")):
+        dfe = dict(r.dados_dfe or {}) if r else {}
+        dfe.update({x: d[x] for x in ("pagamento", "info_adicional", "transporte") if x in d})
+        if "itens" in d:
+            dfe["itens"] = [_item(db, em, it) for it in d["itens"] or []]
+        dados["dados_dfe"] = dfe
+    novo_valor = None
+    if r and modelo == "NFSE" and "valor" in d:
+        try:
+            novo_valor = Decimal(str(d["valor"])).quantize(Decimal("0.01"))
+        except InvalidOperation:
+            raise Falha("valor: número inválido") from None
+        dados["valor"] = r.valor  # valor diferente vira reajuste (o valor base fica versionado)
+    body = RuleIn(issuer_id=em.id, **dados)
+    _validar_refs(db, ctx, body)
+    out = {"acao_feita": "atualizar" if r else "criar", "analise": _analise(db, em, body, novo_valor, avisos)}
+    if not aplicar:
+        db.rollback()
+        return out
+    salvo = editar(r.id, body, ctx, db) if r else criar(body, ctx, db)
+    regra = db.get(RecurrenceRule, uuid.UUID(str(salvo["id"])))
+    if novo_valor is not None and novo_valor != regra.valor:
+        _reajustar(db, ctx, regra, novo_valor, d.get("valor_desde"), avisos)
+    out.update(id=str(regra.id), producao_autorizada=regra.producao_autorizada, proximas=_proximas(db, regra, em))
+    if em.ambiente == "producao" and not regra.producao_autorizada:
+        avisos.append("Emissor em produção: a programação aguarda a autorização de produção de um administrador "
+                      "(Administração › Revisão para produção). Chaves com perfil admin já gravam autorizada.")
+    out["programacao"] = _out(db, regra)
+    return out
+
+
+def _item(db, em: Issuer, it: dict) -> dict:
+    if not isinstance(it, dict):
+        raise Falha("itens: cada item deve ser um objeto {produto, quantidade}")
+    x = {k: v for k, v in it.items() if k in ("product_id", "quantidade", "valor_unitario", "desconto")}
+    if it.get("produto"):
+        p = db.scalar(select(Product).where(Product.issuer_id == em.id, Product.codigo == str(it["produto"])))
+        if not p:
+            raise Falha(f"itens: produto {it['produto']} não cadastrado neste emissor (envie produto.salvar antes)")
+        x["product_id"] = str(p.id)
+    if not x.get("product_id") or not x.get("quantidade"):
+        raise Falha("itens: informe produto (código) e quantidade")
+    return x
+
+
+def _reajustar(db, ctx, regra: RecurrenceRule, valor: Decimal, desde, avisos):
+    try:
+        vig = (dt.date.fromisoformat(str(desde)) if desde else _hoje()).replace(day=1)
+    except ValueError:
+        raise Falha("valor_desde: use AAAA-MM-DD") from None
+    a = db.scalar(select(RecurrenceAdjustment).where(RecurrenceAdjustment.rule_id == regra.id,
+                                                     RecurrenceAdjustment.vigente_desde == vig))
+    if a:
+        a.valor = valor
+    else:
+        db.add(RecurrenceAdjustment(tenant_id=ctx.tenant_id, rule_id=regra.id, vigente_desde=vig, valor=valor,
+                                    motivo="Automação", created_by=ctx.user.id))
+    audit.registrar(db, "recorrencia.reajuste", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="rule",
+                    entidade_id=regra.id, detalhes={"desde": vig.isoformat(), "valor": str(valor), "origem": "automacao"})
+    db.commit()
+    avisos.append(f"Valor alterado para {valor} a partir da competência {vig:%m/%Y} (reajuste)")
+
+
+def _analise(db, em: Issuer, body, valor: Decimal | None, avisos) -> dict:
+    """NFS-e: monta e valida a nota de teste como seria emitida (sem gravar). DF-e: valor calculado pelos itens."""
+    if body.modelo != "NFSE":
+        return {"valor_calculado": str(body.valor) if body.valor is not None else None}
+    from ..services.dps import leiaute, validar_snapshot
+    from ..services.emission import montar_snapshot
+    c = db.get(Customer, body.customer_id)
+    s = db.get(ServiceProfile, body.service_profile_id)
+    hoje = _hoje()
+    valor = valor or body.valor
+    sn = montar_snapshot(em, c, s, valor, hoje.replace(day=1), hoje, body.descricao_complementar)
+    erros = validar_snapshot(sn, leiaute_dps=leiaute("producao"))
+    if erros:
+        avisos += [f"Nota de teste: {e}" for e in erros]
+    if c.tipo_documento == "CNPJ" and not all((c.cep, c.municipio_ibge, c.logradouro)):
+        avisos.append("Cliente sem endereço completo: a SEFIN recusa NFS-e para CNPJ assim (E0235)")
+    return {"nota_teste_ok": not erros, "erros_nota_teste": erros, "valor_testado": str(valor)}
+
+
+def _proximas(db, regra: RecurrenceRule, em: Issuer) -> list[dict]:
+    from ..services.emission import ocorrencias_regra
+    h = _hoje()
+    out = []
+    for ano, mes in ((h.year, h.month), (h.year + (h.month == 12), h.month % 12 + 1)):
+        oc = ocorrencias_regra(db, regra, em, ano, mes)
+        if oc is not None and oc.data >= h:
+            out.append({"data": oc.data.isoformat(), "hora": oc.quando_local.strftime("%H:%M"),
+                        "competencia": oc.competencia.isoformat(), "valor": str(oc.valor), "pulada": oc.pulada})
+    return out
+
+
+def _programacao_status(db, ctx, d, aplicar, avisos):
+    from .recorrencias import StatusIn, mudar_status
+    em = _emissor(db, ctx, d)
+    r = db.scalar(select(RecurrenceRule).where(RecurrenceRule.issuer_id == em.id,
+                                               RecurrenceRule.external_id == str(d.get("id_externo") or ""),
+                                               RecurrenceRule.excluida_em.is_(None)))
+    if not r:
+        raise Falha(f"id_externo: programação {d.get('id_externo')} não encontrada neste emissor")
+    body = StatusIn(status=str(d.get("status") or ""))
+    if not aplicar:
+        return {"acao_feita": "status", "id": str(r.id)}
+    mudar_status(r.id, body, ctx, db)
+    return {"acao_feita": "status", "id": str(r.id), "status": body.status}
+
+
+def _consultar_emissores(db, ctx, d, aplicar, avisos):
+    from .revisao import revisar
+    ems = list(db.scalars(select(Issuer).where(Issuer.tenant_id == ctx.tenant_id, Issuer.ativo.is_(True))
+                          .order_by(Issuer.razao_social)))
+    out = [revisar(db, i) for i in ems]
+    db.rollback()
+    return {"resultado": out}
+
+
+def _consultar_programacoes(db, ctx, d, aplicar, avisos):
+    from .recorrencias import listar
+    em = _emissor(db, ctx, d)
+    return {"resultado": listar(issuer_id=em.id, customer_id=None, status=d.get("status"), ctx=ctx, db=db)}
+
+
+def _consultar_previa(db, ctx, d, aplicar, avisos):
+    from .recorrencias import previa
+    h = _hoje()
+    em = _emissor(db, ctx, d) if d.get("cnpj_emissor") else None
+    try:
+        ano, mes = int(d.get("ano") or h.year), int(d.get("mes") or h.month)
+    except ValueError:
+        raise Falha("ano/mes: números") from None
+    if not (2020 <= ano <= 2100 and 1 <= mes <= 12):
+        raise Falha("ano/mes fora do intervalo")
+    return {"resultado": previa(ano=ano, mes=mes, issuer_id=em.id if em else None, ctx=ctx, db=db)}

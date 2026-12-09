@@ -8,12 +8,13 @@ import Icon from '../components/Icon.vue'
 import Modal from '../components/Modal.vue'
 import { dataHoraBR } from '../format'
 import Capacidades from './admin/Capacidades.vue'
-import { avisar, falha, moduloDfe, sessao } from '../store'
+import RevisaoProducao from './admin/RevisaoProducao.vue'
+import { avisar, falha, moduloDfe, pode, sessao } from '../store'
 
 const route = useRoute(), router = useRouter()
-const TODAS = [{ id: 'capacidades', rotulo: 'Matriz de capacidades', icone: 'fila', dfe: true }, { id: 'usuarios', rotulo: 'Usuários', icone: 'usuario' }, { id: 'auditoria', rotulo: 'Auditoria', icone: 'fila' },
+const TODAS = [{ id: 'revisao', rotulo: 'Revisão para produção', icone: 'cadeado', admin: true }, { id: 'capacidades', rotulo: 'Matriz de capacidades', icone: 'fila', dfe: true }, { id: 'usuarios', rotulo: 'Usuários', icone: 'usuario' }, { id: 'auditoria', rotulo: 'Auditoria', icone: 'fila' },
   { id: 'sistema', rotulo: 'Sistema', icone: 'info' }, { id: 'conta', rotulo: 'Minha conta', icone: 'cadeado' }]
-const SUBS = computed(() => TODAS.filter(s => !('dfe' in s) || moduloDfe()))
+const SUBS = computed(() => TODAS.filter(s => (!('dfe' in s) || moduloDfe()) && (!('admin' in s) || pode.admin())))
 const sub = computed(() => SUBS.value.find(s => s.id === route.params.sub)?.id || SUBS.value[0].id)
 
 const usuarios = ref<any[]>([]), auditoria = ref<any[]>([]), sistema = ref<any>(null)
@@ -88,6 +89,7 @@ async function ativarMfa() {
     <button v-for="s in SUBS" :key="s.id" class="sub-aba" role="tab" :aria-selected="sub === s.id" @click="router.push('/administracao/' + s.id)"><Icon :nome="s.icone" />{{ s.rotulo }}</button>
   </div>
 
+  <RevisaoProducao v-if="sub === 'revisao'" />
   <Capacidades v-if="sub === 'capacidades'" />
 
   <section v-else-if="sub === 'usuarios'" class="ct-grid ct-grid--wide">
@@ -163,7 +165,7 @@ async function ativarMfa() {
     </CtCard>
   </section>
 
-  <section v-else class="ct-grid">
+  <section v-else-if="sub === 'conta'" class="ct-grid">
     <CtCard titulo="Trocar senha" sub="Mínimo de 10 caracteres." icone="cadeado">
       <form @submit.prevent="trocarSenha">
         <div class="ct-fields" style="grid-template-columns:1fr">

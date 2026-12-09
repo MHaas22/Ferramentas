@@ -10,7 +10,7 @@ import { avisos, empresaAtual, pode, sessao, trocarEmpresa, moduloDfe } from './
 const route = useRoute()
 const router = useRouter()
 const logado = computed(() => !!sessao.usuario && route.path !== '/login')
-const abas = computed(() => ABAS.filter(a => (a.path !== '/administracao' || pode.admin()) && (a.path !== '/dfe' || moduloDfe()) && abaLiberada(a.path)))
+const abas = computed(() => ABAS.filter(a => (!['/administracao', '/automacao'].includes(a.path) || pode.admin()) && abaLiberada(a.path)))
 const ativa = (p: string) => route.path.startsWith(p) || !!ABAS.find(a => a.path === p)?.alias?.some(x => route.path.startsWith(x))
 const chave = ref(0)
 const sistema = ref<any>(null)
