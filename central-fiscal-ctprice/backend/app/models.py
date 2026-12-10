@@ -602,3 +602,6 @@ class AutomationLog(Base):
     ok: Mapped[bool] = mapped_column(Boolean, nullable=False)
     resultado: Mapped[dict] = mapped_column(JSONType, default=dict, nullable=False)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    # pendência dada como resolvida na tela (Automação › Saúde da integração)
+    resolvido_em: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    resolvido_por: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))

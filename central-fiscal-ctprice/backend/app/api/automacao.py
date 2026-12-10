@@ -165,6 +165,111 @@ def guia(ctx: Ctx = Depends(tenant_ctx("admin"))):
     return {"comandos": COMANDOS, "max_comandos": MAX_COMANDOS}
 
 
+# ------------------------------------------------------------------------------- painel: saúde da integração
+def _atencao(x: AutomationLog) -> list[str]:
+    """Comando aceito, mas com algo que precisa de olho humano antes da emissão."""
+    res = x.resultado or {}
+    itens = []
+    if res.get("nota_teste_ok") is False:
+        itens.append("A nota de teste desta programação tem erro de validação: ela seria recusada na emissão.")
+    for a in res.get("avisos") or []:
+        if a.startswith("Nota de teste:") and res.get("nota_teste_ok") is not False:
+            itens.append(a)
+        elif "aguarda a autorização de produção" in a:
+            itens.append("Programação aguardando autorização de produção (Administração › Revisão para produção).")
+        elif "sem endereço completo" in a or "sem e-mail" in a:
+            itens.append(a)
+    return list(dict.fromkeys(itens))
+
+
+def _item_painel(x: AutomationLog, nomes: dict) -> dict:
+    res = x.resultado or {}
+    return {"id": str(x.id), "quando": x.created_at.isoformat(), "acao": x.acao, "referencia": x.referencia,
+            "chave": nomes.get(x.key_id), "erro": res.get("erro"), "orientacao": orientacao(res.get("erro") or "")
+            if not x.ok else None, "correcoes": res.get("correcoes") or [], "avisos": res.get("avisos") or [],
+            "pode_reprocessar": bool(res.get("dados")) and x.acao in ACOES}
+
+
+@router.get("/painel")
+def painel(dias: int = Query(7, ge=1, le=90), ctx: Ctx = Depends(tenant_ctx("admin")), db: Session = Depends(get_db)):
+    desde = utcnow() - dt.timedelta(days=dias)
+    nomes = {k.id: k.nome for k in db.scalars(select(AutomationKey).where(AutomationKey.tenant_id == ctx.tenant_id))}
+    logs = list(db.scalars(select(AutomationLog).where(AutomationLog.tenant_id == ctx.tenant_id,
+                                                       AutomationLog.created_at >= desde)
+                           .order_by(AutomationLog.created_at.desc())))
+    reais = [x for x in logs if not x.simulado]
+    # situação de cada cadastro/programação = o último comando gravado dele (um acerto depois resolve o erro)
+    ultimo: dict = {}
+    for x in reais:
+        ultimo.setdefault((x.acao, x.referencia or str(x.id)), x)
+    pendencias = [_item_painel(x, nomes) for x in ultimo.values() if not x.ok and not x.resolvido_em]
+    atencao = []
+    for x in ultimo.values():
+        if x.ok and not x.resolvido_em and x.acao == "programacao.salvar":
+            itens = _atencao(x)
+            if itens:
+                atencao.append({**_item_painel(x, nomes), "itens": itens})
+    corrigidos = [x for x in logs if (x.resultado or {}).get("correcoes")]
+    if pendencias:
+        situacao = "erro"
+    elif atencao:
+        situacao = "atencao"
+    else:
+        situacao = "ok"
+    return {
+        "situacao": situacao, "dias": dias,
+        "ultimo_comando_em": logs[0].created_at.isoformat() if logs else None,
+        "totais": {"recebidos": len(logs), "gravados_ok": sum(1 for x in reais if x.ok),
+                   "com_erro": sum(1 for x in reais if not x.ok), "simulados": len(logs) - len(reais),
+                   "simulados_com_erro": sum(1 for x in logs if x.simulado and not x.ok),
+                   "corrigidos_automaticamente": len(corrigidos), "pendencias": len(pendencias),
+                   "atencao": len(atencao)},
+        "pendencias": pendencias, "atencao": atencao,
+        "correcoes_recentes": [_item_painel(x, nomes) for x in corrigidos[:20]],
+    }
+
+
+def _log_da_tela(db: Session, ctx: Ctx, lid: uuid.UUID) -> AutomationLog:
+    x = db.get(AutomationLog, lid)
+    if not x or x.tenant_id != ctx.tenant_id:
+        raise HTTPException(404, "Registro não encontrado")
+    return x
+
+
+@router.post("/registro/{lid}/resolver")
+def resolver(lid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx("admin")), db: Session = Depends(get_db)):
+    x = _log_da_tela(db, ctx, lid)
+    x.resolvido_em, x.resolvido_por = utcnow(), ctx.user.id
+    audit.registrar(db, "automacao.pendencia_resolvida", tenant_id=ctx.tenant_id, user_id=ctx.user.id,
+                    entidade="automation_log", entidade_id=x.id, detalhes={"acao": x.acao, "referencia": x.referencia},
+                    ip=ctx.ip)
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/registro/{lid}/reprocessar")
+def reprocessar(lid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx("admin")), db: Session = Depends(get_db)):
+    """Executa de novo o mesmo comando (dados guardados) depois que a causa foi resolvida aqui na Central."""
+    x = _log_da_tela(db, ctx, lid)
+    dados = (x.resultado or {}).get("dados")
+    if not dados:
+        raise HTTPException(409, "Este registro não guardou os dados do comando; peça ao sistema de origem para reenviar")
+    # roda com o perfil da chave que enviou (reprocessar não dá mais poder do que a chave tinha)
+    k = db.get(AutomationKey, x.key_id)
+    ctx_chave = Ctx(user=ctx.user, session=ctx.session, tenant_id=ctx.tenant_id, role=k.perfil if k else "fiscal",
+                    ip=ctx.ip)
+    r = executar_um(db, ctx_chave, x.acao, dict(dados), aplicar=True)
+    novo = _registrar(db, ctx.tenant_id, x.key_id, str(uuid.uuid4()), x.acao, x.referencia, False, r)
+    if r["ok"]:
+        x = db.get(AutomationLog, lid)
+        x.resolvido_em, x.resolvido_por = utcnow(), ctx.user.id
+    audit.registrar(db, "automacao.reprocessado", tenant_id=ctx.tenant_id, user_id=ctx.user.id,
+                    entidade="automation_log", entidade_id=novo.id, detalhes={"ok": r["ok"], "origem": str(lid)}, ip=ctx.ip)
+    db.commit()
+    r.pop("_dados", None)
+    return r
+
+
 # ------------------------------------------------------------------------------- uso pela automação
 @router.get("/v1/ping")
 def ping(par: tuple = Depends(chave_ctx), db: Session = Depends(get_db)):
@@ -203,13 +308,27 @@ def executar(body: ExecutarIn, par: tuple = Depends(chave_ctx), db: Session = De
         r = executar_um(db, ctx, c.acao, c.dados, aplicar=not body.simular)
         r["ref"] = c.ref
         resultados.append(r)
-        db.add(AutomationLog(tenant_id=ctx.tenant_id, key_id=k.id, lote=lote, acao=c.acao[:40],
-                             referencia=(c.ref or _referencia(c.dados))[:160] or None, simulado=body.simular,
-                             ok=r["ok"], resultado={x: r.get(x) for x in ("erro", "avisos", "acao_feita", "id")}))
-        db.commit()
+        _registrar(db, ctx.tenant_id, k.id, lote, c.acao, c.ref or _referencia(c.dados), body.simular, r)
     ok = sum(1 for r in resultados if r["ok"])
+    for r in resultados:
+        r.pop("_dados", None)
     return {"lote": lote, "simulado": body.simular, "total": len(resultados), "ok": ok, "com_erro": len(resultados) - ok,
             "resultados": resultados}
+
+
+def _registrar(db: Session, tenant_id, key_id, lote: str, acao: str, referencia: str | None, simulado: bool, r: dict):
+    # guarda os dados (já corrigidos) para poder reprocessar pela tela depois de resolver a causa
+    res = {x: r.get(x) for x in ("erro", "avisos", "acao_feita", "id", "correcoes")}
+    res["dados"] = r.get("_dados")
+    if isinstance(r.get("analise"), dict):
+        res["nota_teste_ok"] = r["analise"].get("nota_teste_ok")
+    if "producao_autorizada" in r:
+        res["producao_autorizada"] = r["producao_autorizada"]
+    lg = AutomationLog(tenant_id=tenant_id, key_id=key_id, lote=lote, acao=acao[:40],
+                       referencia=(referencia or "")[:160] or None, simulado=simulado, ok=r["ok"], resultado=res)
+    db.add(lg)
+    db.commit()
+    return lg
 
 
 def _referencia(d: dict) -> str:
@@ -218,33 +337,176 @@ def _referencia(d: dict) -> str:
 
 def executar_um(db: Session, ctx: Ctx, acao: str, dados: dict, *, aplicar: bool) -> dict:
     from ..services.importer_cadastros import _erros_pydantic
+    acao = ALIAS_ACAO.get(str(acao).strip().lower(), str(acao).strip().lower())
     if acao not in ACOES:
-        return {"acao": acao, "ok": False, "erro": f"Ação desconhecida. Use: {', '.join(sorted(ACOES))}", "avisos": []}
+        return {"acao": acao, "ok": False, "erro": f"Ação desconhecida. Use: {', '.join(sorted(ACOES))}", "avisos": [],
+                "correcoes": []}
     avisos: list[str] = []
+    correcoes: list[str] = []
+    dados = normalizar(acao, dados or {}, correcoes)
+    base = {"acao": acao, "_dados": dados}
     try:
         fn = {"empresa.analisar": _empresa_analisar, "cliente.salvar": _cliente_salvar, "produto.salvar": _produto_salvar,
               "programacao.salvar": _programacao_salvar, "programacao.status": _programacao_status,
               "consultar.emissores": _consultar_emissores, "consultar.programacoes": _consultar_programacoes,
               "consultar.previa": _consultar_previa}[acao]
-        out = fn(db, ctx, dados or {}, aplicar, avisos)
-        return {"acao": acao, "ok": True, **out, "avisos": avisos}
+        out = fn(db, ctx, dados, aplicar, avisos)
+        correcoes += out.pop("_correcoes", [])
+        return {**base, "ok": True, **out, "avisos": avisos, "correcoes": correcoes}
     except Falha as e:
-        db.rollback()
-        return {"acao": acao, "ok": False, "erro": str(e), "avisos": avisos}
+        erro = str(e)
     except HTTPException as e:
-        db.rollback()
-        return {"acao": acao, "ok": False, "erro": e.detail if isinstance(e.detail, str) else str(e.detail), "avisos": avisos}
+        erro = e.detail if isinstance(e.detail, str) else str(e.detail)
     except ValidationError as e:
-        db.rollback()
-        return {"acao": acao, "ok": False, "erro": "; ".join(_erros_pydantic(e)), "avisos": avisos}
+        erro = "; ".join(_erros_pydantic(e))
     except BloqueioFiscal as e:
-        db.rollback()
-        return {"acao": acao, "ok": False, "erro": str(e), "avisos": avisos}
+        erro = str(e)
     except Exception:  # noqa: BLE001
-        db.rollback()
         log.exception("automacao: falha em %s", acao)
-        return {"acao": acao, "ok": False, "erro": "Erro interno ao processar o comando (registrado no log do servidor)",
-                "avisos": avisos}
+        erro = "Erro interno ao processar o comando (registrado no log do servidor)"
+    db.rollback()
+    return {**base, "ok": False, "erro": erro, "avisos": avisos, "correcoes": correcoes, "orientacao": orientacao(erro)}
+
+
+# ------------------------------------------------------------------------------- correções automáticas seguras
+# Só ajustes de FORMA (nome de campo, formato de número, maiúsculas, acentos): nunca inventam dado fiscal.
+# Tudo o que é corrigido volta em "correcoes" e fica no registro.
+ALIAS_ACAO = {"cliente.criar": "cliente.salvar", "destinatario.salvar": "cliente.salvar", "tomador.salvar": "cliente.salvar",
+              "produto.criar": "produto.salvar", "programacao.criar": "programacao.salvar",
+              "recorrencia.salvar": "programacao.salvar", "programacao.atualizar": "programacao.salvar"}
+ALIAS_CAMPO = {
+    "*": {"emissor": "cnpj_emissor", "cnpj_empresa": "cnpj_emissor", "empresa_cnpj": "cnpj_emissor",
+          "cnpj_prestador": "cnpj_emissor", "cnpjemissor": "cnpj_emissor"},
+    "cliente.salvar": {"cnpj": "cpf_cnpj", "cpf": "cpf_cnpj", "documento": "cpf_cnpj", "cnpj_cpf": "cpf_cnpj",
+                       "cpfcnpj": "cpf_cnpj", "nome": "razao_social", "razao": "razao_social", "e-mail": "email",
+                       "ibge": "municipio_ibge", "codigo_ibge": "municipio_ibge", "cod_municipio": "municipio_ibge",
+                       "ie": "inscricao_estadual", "endereco": "logradouro", "rua": "logradouro",
+                       "codigo": "id_externo", "id": "id_externo"},
+    "produto.salvar": {"cod": "codigo", "codigo_produto": "codigo", "nome": "descricao", "descricao_produto": "descricao",
+                       "un": "unidade", "unid": "unidade", "preco": "valor_unitario", "valor": "valor_unitario",
+                       "ean": "gtin"},
+    "programacao.salvar": {"tomador": "cliente", "destinatario": "cliente", "cliente_cnpj": "cliente",
+                           "cpf_cnpj": "cliente", "cliente_id": "cliente", "codigo_servico": "servico",
+                           "servico_codigo": "servico", "item_lista": "servico", "dia_emissao": "dia",
+                           "valor_mensal": "valor", "valor_servico": "valor", "contrato": "id_externo",
+                           "descricao": "descricao_complementar", "discriminacao": "descricao_complementar"},
+    "programacao.status": {"contrato": "id_externo"},
+}
+MODELO = {"NFSE": "NFSE", "NFS-E": "NFSE", "NFS": "NFSE", "55": "55", "NFE": "55", "NF-E": "55", "65": "65", "NFCE": "65",
+          "NFC-E": "65"}
+MODO = {"automatico": "automatico", "automatica": "automatico", "auto": "automatico", "aprovacao": "aprovacao",
+        "manual": "aprovacao", "aprovar": "aprovacao"}
+STATUS = {"ativa": "ativa", "ativo": "ativa", "ativar": "ativa", "pausada": "pausada", "pausado": "pausada",
+          "pausar": "pausada", "suspensa": "pausada", "encerrada": "encerrada", "encerrado": "encerrada",
+          "encerrar": "encerrada", "cancelada": "encerrada"}
+
+
+def _sem_acento(s: str) -> str:
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFD", s) if unicodedata.category(c) != "Mn")
+
+
+def _numero_br(v, campo: str, correcoes: list[str]):
+    """'R$ 1.500,00' -> '1500.00'. Só mexe quando o formato é inequívoco."""
+    if not isinstance(v, str):
+        return v
+    s = v.strip().replace("R$", "").replace(" ", "")
+    if "," in s:
+        s = s.replace(".", "").replace(",", ".")
+    try:
+        Decimal(s)
+    except InvalidOperation:
+        return v
+    if s != v:
+        correcoes.append(f"{campo}: '{v}' convertido para {s}")
+    return s
+
+
+def normalizar(acao: str, dados: dict, correcoes: list[str]) -> dict:
+    if not isinstance(dados, dict):
+        return {}
+    d: dict = {}
+    mapa = {**ALIAS_CAMPO["*"], **ALIAS_CAMPO.get(acao, {})}
+    for k, v in dados.items():
+        chave = str(k).strip()
+        nome = chave.lower().replace(" ", "_")
+        destino = mapa.get(nome, nome)
+        if destino != chave and destino in dados and chave != destino:
+            continue  # o campo certo também veio: vale o certo
+        if destino != chave:
+            correcoes.append(f"campo '{chave}' entendido como '{destino}'")
+        d[destino] = v.strip() if isinstance(v, str) else v
+    for campo in ("valor", "valor_unitario"):
+        if campo in d:
+            d[campo] = _numero_br(d[campo], campo, correcoes)
+    if isinstance(d.get("itens"), list):
+        for i, it in enumerate(d["itens"], 1):
+            if isinstance(it, dict):
+                for campo in ("quantidade", "valor_unitario", "desconto"):
+                    if campo in it:
+                        it[campo] = _numero_br(it[campo], f"itens[{i}].{campo}", correcoes)
+                if "codigo" in it and "produto" not in it:
+                    it["produto"] = it.pop("codigo")
+                    correcoes.append(f"itens[{i}]: campo 'codigo' entendido como 'produto'")
+    if isinstance(d.get("dia"), str) and d["dia"].isdigit():
+        d["dia"] = int(d["dia"])
+    if "modelo" in d and d["modelo"] is not None:
+        m = MODELO.get(str(d["modelo"]).strip().upper().replace(" ", ""))
+        if m and m != d["modelo"]:
+            correcoes.append(f"modelo: '{d['modelo']}' entendido como {m}")
+            d["modelo"] = m
+    for campo, tabela in (("modo", MODO), ("status", STATUS)):
+        if isinstance(d.get(campo), str):
+            v = tabela.get(_sem_acento(d[campo]).lower())
+            if v and v != d[campo]:
+                correcoes.append(f"{campo}: '{d[campo]}' entendido como {v}")
+                d[campo] = v
+    for campo in ("email", "emails_copia"):
+        if isinstance(d.get(campo), str) and d[campo] != d[campo].lower().replace(";", ","):
+            d[campo] = d[campo].lower().replace(";", ",")
+            correcoes.append(f"{campo}: ajustado para minúsculas")
+    for campo in ("uf", "unidade"):
+        if isinstance(d.get(campo), str) and d[campo] != d[campo].upper():
+            d[campo] = d[campo].upper()
+            correcoes.append(f"{campo}: ajustado para maiúsculas")
+    return d
+
+
+# ------------------------------------------------------------------------------- orientação dos erros
+def orientacao(erro: str) -> dict:
+    """Diz o que fazer e quem resolve: 'origem' (o sistema/Claude que envia), 'central' (alguém aqui na tela,
+    porque precisa de autorização) ou 'suporte'."""
+    e = (erro or "").lower()
+    regras = [
+        ("emissor" in e and "não cadastrado na central" in e, "central", "/cadastros/emissores",
+         "O emissor não existe na Central. Cadastre a empresa em Cadastros › Emissores (com certificado) e depois "
+         "clique em Reprocessar."),
+        ("serviços ativos" in e, "central", "/cadastros/servicos",
+         "O serviço não está ativo para este emissor. Ativar um serviço muda a tributação, por isso precisa de "
+         "autorização: cadastre-o em Cadastros › Serviços e depois clique em Reprocessar."),
+        ("ambíguo" in e, "origem", None,
+         "O sistema de origem deve enviar o código do serviço com 6 dígitos (ex.: 170601)."),
+        ("cliente:" in e and "não cadastrado" in e, "origem", None,
+         "O cliente não existe neste emissor. Clientes com CNPJ são cadastrados automaticamente pela Receita; para "
+         "CPF ou exterior, o sistema de origem deve enviar cliente.salvar antes."),
+        ("produto" in e and "não cadastrado" in e, "origem", None,
+         "O sistema de origem deve enviar o produto (produto.salvar, com NCM) antes da programação."),
+        ("módulo de nf-e desligado" in e, "central", "/administracao/sistema",
+         "O módulo de NF-e está desligado no servidor. Ligar é decisão do administrador."),
+        ("trocar o modelo" in e, "origem", None,
+         "Uma programação não muda de modelo. O sistema de origem deve usar outro id_externo para o novo modelo."),
+        ("erro interno" in e, "suporte", None,
+         "Falha inesperada do servidor (detalhe no log). Clique em Reprocessar; se repetir, avise o suporte."),
+        ("receita" in e and ("indispon" in e or "tempo" in e or "falh" in e), "central", None,
+         "Consulta à Receita indisponível no momento. Clique em Reprocessar mais tarde."),
+        ("ação desconhecida" in e, "origem", None,
+         "O sistema de origem usou um comando que não existe. A lista certa está em GET /v1/comandos."),
+    ]
+    for cond, quem, link, texto in regras:
+        if cond:
+            return {"quem": quem, "texto": texto, "link": link}
+    return {"quem": "origem", "link": None,
+            "texto": "Dado faltando ou inválido no sistema de origem: o outro Claude deve corrigir e reenviar o comando."}
 
 
 # ------------------------------------------------------------------------------- comandos
@@ -339,6 +601,35 @@ def _cliente_da_regra(db, em: Issuer, ref) -> Customer:
     return achados[0]
 
 
+def _cliente_ou_cadastra(db, ctx, em: Issuer, ref, avisos: list, correcoes: list) -> Customer:
+    """Cliente da programação. Se for um CNPJ ainda não cadastrado, cadastra com os dados da Receita (correção
+    automática: é o mesmo que o cliente.salvar faria). CPF/exterior não dá para completar: volta o erro."""
+    try:
+        return _cliente_da_regra(db, em, ref)
+    except Falha:
+        doc = limpar_documento(str(ref))
+        if len(doc) != 14:
+            raise
+    from ..services.importer_cadastros import confirmar_tomadores, validar_tomadores
+    linha = validar_tomadores(db, ctx.tenant_id, [{"_linha": 1, "cnpj_emissor": em.cnpj, "cpf_cnpj": doc}])["linhas"][0]
+    if linha["erros"]:
+        raise Falha(f"cliente: {doc} não cadastrado neste emissor e não deu para cadastrar pela Receita: "
+                    + "; ".join(linha["erros"]))
+    confirmar_tomadores(db, ctx.tenant_id, [linha], False)
+    db.flush()
+    c = db.scalar(select(Customer).where(Customer.issuer_id == em.id, Customer.documento == doc))
+    if not c:
+        raise Falha(f"cliente: {doc} não cadastrado neste emissor (envie cliente.salvar antes)")
+    audit.registrar(db, "tomador.criado", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="customer",
+                    entidade_id=c.id, detalhes={"origem": "automacao", "correcao_automatica": True}, ip=ctx.ip)
+    avisos += [f"Cliente {doc}: {a}" for a in linha["avisos"]]
+    if not c.email:
+        avisos.append(f"Cliente {doc} cadastrado sem e-mail: a nota não será enviada por e-mail até informar um")
+    correcoes.append(f"cliente {doc} não existia: cadastrado automaticamente com os dados da Receita "
+                     f"({c.razao_social})")
+    return c
+
+
 def _servico(db, em: Issuer, ref) -> ServiceProfile:
     ref = str(ref).strip()
     dig = limpar_documento(ref)
@@ -376,8 +667,9 @@ def _programacao_salvar(db, ctx, d, aplicar, avisos):
                                                              "dados_dfe")}
     dados = {**base, **novos, "modelo": modelo, "external_id": ext}
     dados.setdefault("data_inicio", _hoje())
+    correcoes: list[str] = []
     if d.get("cliente"):
-        dados["customer_id"] = _cliente_da_regra(db, em, d["cliente"]).id
+        dados["customer_id"] = _cliente_ou_cadastra(db, ctx, em, d["cliente"], avisos, correcoes).id
     if modelo == "NFSE" and d.get("servico"):
         dados["service_profile_id"] = _servico(db, em, d["servico"]).id
     if modelo != "NFSE" and any(x in d for x in ("itens", "pagamento", "info_adicional", "transporte")):
@@ -395,7 +687,8 @@ def _programacao_salvar(db, ctx, d, aplicar, avisos):
         dados["valor"] = r.valor  # valor diferente vira reajuste (o valor base fica versionado)
     body = RuleIn(issuer_id=em.id, **dados)
     _validar_refs(db, ctx, body)
-    out = {"acao_feita": "atualizar" if r else "criar", "analise": _analise(db, em, body, novo_valor, avisos)}
+    out = {"acao_feita": "atualizar" if r else "criar", "analise": _analise(db, em, body, novo_valor, avisos),
+           "_correcoes": correcoes}
     if not aplicar:
         db.rollback()
         return out

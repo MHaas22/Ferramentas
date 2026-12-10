@@ -9,16 +9,36 @@ import Icon from '../components/Icon.vue'
 import { dataHoraBR } from '../format'
 import { avisar, falha } from '../store'
 
-const chaves = ref<any[]>([]), registro = ref<any[]>([]), guia = ref<any>(null)
-const soErros = ref(false)
+const chaves = ref<any[]>([]), registro = ref<any[]>([]), guia = ref<any>(null), painel = ref<any>(null)
+const soErros = ref(false), dias = ref(7), ocupado = ref('')
 async function carregar() {
   try {
-    ;[chaves.value, registro.value] = await Promise.all([
+    ;[chaves.value, registro.value, painel.value] = await Promise.all([
       api.get('/api/automacao/chaves'),
       api.get('/api/automacao/registro' + qs({ limit: 200, so_erros: soErros.value || '' })),
+      api.get('/api/automacao/painel' + qs({ dias: dias.value })),
     ])
   } catch (e) { falha(e) }
 }
+async function reprocessar(p: any) {
+  ocupado.value = p.id
+  try {
+    const r = await api.post(`/api/automacao/registro/${p.id}/reprocessar`, {})
+    if (r.ok) avisar('Reprocessado com sucesso: pendência resolvida.')
+    else avisar('Ainda com erro: ' + r.erro, 'info')
+    carregar()
+  } catch (e) { falha(e) } finally { ocupado.value = '' }
+}
+async function resolver(p: any) {
+  if (!confirm('Marcar como resolvido? Ele sai do painel (o registro continua guardado).')) return
+  try { await api.post(`/api/automacao/registro/${p.id}/resolver`, {}); carregar() } catch (e) { falha(e) }
+}
+const SITUACAO: Record<string, { titulo: string, texto: string, cls: string }> = {
+  ok: { titulo: 'Tudo certo', texto: 'Tudo o que foi integrado foi gravado sem erro.', cls: 'ok' },
+  atencao: { titulo: 'Integrado, mas precisa de conferência', texto: 'Os comandos foram gravados, mas há itens que podem impedir a emissão.', cls: 'warn' },
+  erro: { titulo: 'Há erros na integração', texto: 'Alguns comandos não foram gravados. Veja abaixo o que fazer em cada um.', cls: 'bad' },
+}
+const QUEM: Record<string, string> = { origem: 'Sistema de origem corrige e reenvia', central: 'Precisa de autorização aqui na Central', suporte: 'Suporte' }
 let t: number | undefined
 onMounted(async () => {
   carregar(); t = window.setInterval(carregar, 30000)
@@ -60,6 +80,67 @@ const PERFIL: Record<string, string> = { fiscal: 'Fiscal (produção aguarda aut
 
 <template>
   <section class="ct-grid" style="grid-template-columns:minmax(0,1fr)">
+    <CtCard titulo="Saúde da integração" icone="info"
+            sub="Confere tudo o que chegou pela automação. Erros de forma (nome de campo, formato de valor, cliente com CNPJ ainda não cadastrado) são corrigidos sozinhos; o que precisa de autorização aparece aqui.">
+      <template #acoes>
+        <select v-model.number="dias" class="ct-input sm mr-2" style="width:auto" @change="carregar">
+          <option :value="1">Últimas 24 h</option><option :value="7">Últimos 7 dias</option><option :value="30">Últimos 30 dias</option>
+        </select>
+        <button class="ct-btn sm" @click="carregar"><Icon nome="busca" />Atualizar</button>
+      </template>
+      <template v-if="painel">
+        <div class="banner" :class="SITUACAO[painel.situacao].cls">
+          <b>{{ painel.totais.recebidos ? SITUACAO[painel.situacao].titulo : 'Nenhum comando recebido no período' }}</b>
+          <span v-if="painel.totais.recebidos">{{ SITUACAO[painel.situacao].texto }}</span>
+          <small>Último comando: {{ painel.ultimo_comando_em ? dataHoraBR(painel.ultimo_comando_em) : 'nenhum' }}</small>
+        </div>
+        <div class="kpis">
+          <div><b>{{ painel.totais.recebidos }}</b><span>recebidos</span></div>
+          <div class="ok"><b>{{ painel.totais.gravados_ok }}</b><span>gravados sem erro</span></div>
+          <div class="info"><b>{{ painel.totais.corrigidos_automaticamente }}</b><span>corrigidos automaticamente</span></div>
+          <div :class="painel.totais.pendencias ? 'bad' : ''"><b>{{ painel.totais.pendencias }}</b><span>erros pendentes</span></div>
+          <div :class="painel.totais.atencao ? 'warn' : ''"><b>{{ painel.totais.atencao }}</b><span>para conferir</span></div>
+          <div><b>{{ painel.totais.simulados }}</b><span>simulações ({{ painel.totais.simulados_com_erro }} com erro)</span></div>
+        </div>
+
+        <h4 v-if="painel.pendencias.length" class="sec bad">Erros pendentes</h4>
+        <div v-for="p in painel.pendencias" :key="p.id" class="item bad">
+          <div class="cab"><span class="mono">{{ p.acao }}</span> · <b class="mono">{{ p.referencia }}</b>
+            <small> · {{ dataHoraBR(p.quando) }} · {{ p.chave }}</small></div>
+          <div class="erro">{{ p.erro }}</div>
+          <div class="oq"><span class="ct-chip st" :class="p.orientacao.quem === 'central' ? 'st-aviso' : 'st-neutro'">{{ QUEM[p.orientacao.quem] }}</span>
+            {{ p.orientacao.texto }}
+            <router-link v-if="p.orientacao.link" :to="p.orientacao.link">Abrir</router-link></div>
+          <div class="ct-actions mt-2">
+            <button v-if="p.pode_reprocessar" class="ct-btn sm ct-btn--primary" :disabled="ocupado === p.id" @click="reprocessar(p)">
+              {{ ocupado === p.id ? 'Reprocessando…' : 'Reprocessar' }}</button>
+            <button class="ct-btn sm" @click="resolver(p)">Marcar como resolvido</button>
+          </div>
+        </div>
+
+        <h4 v-if="painel.atencao.length" class="sec warn">Gravados, mas precisam de conferência</h4>
+        <div v-for="p in painel.atencao" :key="p.id" class="item warn">
+          <div class="cab"><span class="mono">{{ p.acao }}</span> · <b class="mono">{{ p.referencia }}</b>
+            <small> · {{ dataHoraBR(p.quando) }}</small></div>
+          <ul><li v-for="(a, i) in p.itens" :key="i">{{ a }}</li></ul>
+          <div class="ct-actions mt-2">
+            <router-link class="ct-btn sm" to="/administracao/revisao">Revisão para produção</router-link>
+            <router-link class="ct-btn sm" to="/cadastros/programacoes">Programações</router-link>
+            <button class="ct-btn sm" @click="resolver(p)">Conferido</button>
+          </div>
+        </div>
+
+        <details v-if="painel.correcoes_recentes.length" class="mt-3">
+          <summary>Correções automáticas feitas ({{ painel.correcoes_recentes.length }})</summary>
+          <div v-for="p in painel.correcoes_recentes" :key="p.id" class="item info">
+            <div class="cab"><span class="mono">{{ p.acao }}</span> · <b class="mono">{{ p.referencia }}</b>
+              <small> · {{ dataHoraBR(p.quando) }}</small></div>
+            <ul><li v-for="(c, i) in p.correcoes" :key="i">{{ c }}</li></ul>
+          </div>
+        </details>
+      </template>
+    </CtCard>
+
     <CtCard titulo="Chaves de acesso" icone="cadeado"
             sub="Cada chave permite que outro sistema ou outro Claude envie cadastros e programações por comandos, sem ação humana. A Central faz as mesmas análises das telas.">
       <template #acoes>
@@ -112,6 +193,8 @@ const PERFIL: Record<string, string> = { fiscal: 'Fiscal (produção aguarda aut
               <td>
                 <span class="ct-chip st" :class="x.ok ? 'st-ok' : 'st-erro'">{{ x.ok ? (x.resultado?.acao_feita || 'ok') : 'erro' }}</span>
                 <div v-if="x.resultado?.erro" style="color:var(--ct-bad)">{{ x.resultado.erro }}</div>
+                <div v-for="(c, i) in x.resultado?.correcoes || []" :key="'c' + i" style="color:var(--ct-info, #2563eb)"><small>corrigido: {{ c }}</small></div>
+                <div v-if="x.resolvido_em"><small style="color:var(--ct-muted)">resolvido em {{ dataHoraBR(x.resolvido_em) }}</small></div>
                 <div v-for="(a, i) in x.resultado?.avisos || []" :key="i" style="color:var(--ct-warn)"><small>{{ a }}</small></div>
               </td>
             </tr>
@@ -156,4 +239,23 @@ const PERFIL: Record<string, string> = { fiscal: 'Fiscal (produção aguarda aut
 .cmds { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 8px; font-size: 14px }
 .campos { color: var(--ct-muted); font-size: 13px }
 summary { cursor: pointer; font-weight: 600 }
+.banner { display: grid; gap: 2px; padding: 12px 14px; border-radius: 10px; border: 1px solid; margin-bottom: 12px }
+.banner b { font-size: 16px }
+.banner small { color: var(--ct-muted) }
+.banner.ok { background: #ecfdf3; border-color: #a7e3bf; color: #11663a }
+.banner.warn { background: #fff8e6; border-color: #f3d58a; color: #8a5a00 }
+.banner.bad { background: #fdecec; border-color: #f1b0b0; color: #9b1c1c }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin-bottom: 8px }
+.kpis div { border: 1px solid var(--ct-line, #e2e8e4); border-radius: 10px; padding: 10px; display: grid }
+.kpis b { font-size: 22px }
+.kpis span { color: var(--ct-muted); font-size: 13px }
+.kpis .ok b { color: #11663a } .kpis .bad b { color: #9b1c1c } .kpis .warn b { color: #8a5a00 } .kpis .info b { color: #2563eb }
+.sec { margin: 16px 0 8px; font-size: 14px }
+.sec.bad { color: #9b1c1c } .sec.warn { color: #8a5a00 }
+.item { border: 1px solid var(--ct-line, #e2e8e4); border-left-width: 4px; border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; font-size: 14px }
+.item.bad { border-left-color: #d14343 } .item.warn { border-left-color: #e0a800 } .item.info { border-left-color: #2563eb }
+.item ul { margin: 6px 0 0; padding-left: 18px }
+.item .erro { color: #9b1c1c; margin-top: 4px }
+.item .oq { margin-top: 6px }
+.cab small { color: var(--ct-muted) }
 </style>
