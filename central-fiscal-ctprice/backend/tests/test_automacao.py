@@ -90,3 +90,56 @@ def test_revogar_chave_e_consultas(client, db, cenario):
     assert client.post(f"/api/automacao/chaves/{kid}/revogar", headers=h).json()["ativa"] is False
     assert client.get("/api/automacao/v1/ping", headers=k).status_code == 401
     assert len(client.get("/api/automacao/registro", headers=h).json()) == 3
+
+def test_correcoes_automaticas_e_cliente_pela_receita(client, db, cenario):
+    h, k = _chave(client, db, cenario)
+    em = cenario["issuer"].cnpj
+    # campos com outros nomes, valor no formato brasileiro, modelo/modo escritos de outro jeito e cliente CNPJ
+    # que ainda não existe: tudo corrigido sem ação humana
+    r = _exec(client, k, [{"ref": "p", "acao": "Programacao.Criar", "dados": {
+        "emissor": em, "contrato": "CT-9", "tomador": "33.000.167/0001-01", "codigo_servico": "17.19",
+        "valor_mensal": "R$ 1.234,50", "dia": "10", "modelo": "NFS-e", "modo": "Automático"}}])
+    p = r["resultados"][0]
+    assert p["ok"], p
+    txt = " | ".join(p["correcoes"])
+    assert "cadastrado automaticamente" in txt and "1234.50" in txt and "'tomador'" in txt, txt
+    assert db.query(Customer).filter_by(documento="33000167000101").count() == 1
+    regra = db.query(RecurrenceRule).filter_by(external_id="CT-9").one()
+    assert regra.valor == Decimal("1234.50") and regra.dia == 10 and regra.modo == "automatico"
+    pn = client.get("/api/automacao/painel", headers=h).json()
+    assert pn["totais"]["corrigidos_automaticamente"] == 1 and pn["pendencias"] == []
+    assert pn["correcoes_recentes"][0]["referencia"] == "p"
+
+
+def test_painel_pendencias_resolver_e_reprocessar(client, db, cenario):
+    h, k = _chave(client, db, cenario)
+    em = cenario["issuer"].cnpj
+    _exec(client, k, [
+        {"ref": "a", "acao": "programacao.salvar", "dados": {"cnpj_emissor": em, "id_externo": "CT-A",
+                                                              "cliente": "33000167000101", "servico": "01.01",
+                                                              "valor": "10", "dia": 3}},
+        {"ref": "b", "acao": "programacao.salvar", "dados": {"cnpj_emissor": "99999999000191", "id_externo": "X"}},
+    ])
+    pn = client.get("/api/automacao/painel", headers=h).json()
+    assert pn["situacao"] == "erro" and pn["totais"]["pendencias"] == 2
+    por_ref = {p["referencia"]: p for p in pn["pendencias"]}
+    assert por_ref["a"]["orientacao"]["quem"] == "central" and por_ref["a"]["pode_reprocessar"]
+    assert por_ref["b"]["orientacao"]["link"] == "/cadastros/emissores"
+    # simulação com erro não vira pendência
+    _exec(client, k, [{"ref": "s", "acao": "programacao.salvar", "dados": {"cnpj_emissor": em}}], simular=True)
+    assert client.get("/api/automacao/painel", headers=h).json()["totais"]["pendencias"] == 2
+    # a origem corrige e reenvia "a": o acerto resolve a pendência sozinho
+    _exec(client, k, [{"ref": "a", "acao": "programacao.salvar", "dados": {
+        "cnpj_emissor": em, "id_externo": "CT-A", "cliente": "33000167000101", "servico": "17.19", "valor": "10",
+        "dia": 3}}])
+    pn = client.get("/api/automacao/painel", headers=h).json()
+    assert [p["referencia"] for p in pn["pendencias"]] == ["b"]
+    # reprocessar "b" ainda falha (emissor não existe) e continua pendente; "resolvido" tira da lista
+    b = pn["pendencias"][0]["id"]
+    rr = client.post(f"/api/automacao/registro/{b}/reprocessar", headers=h).json()
+    assert rr["ok"] is False and "não cadastrado" in rr["erro"]
+    assert client.get("/api/automacao/painel", headers=h).json()["totais"]["pendencias"] == 1
+    novo = client.get("/api/automacao/painel", headers=h).json()["pendencias"][0]["id"]
+    assert client.post(f"/api/automacao/registro/{novo}/resolver", headers=h).json()["ok"]
+    pn = client.get("/api/automacao/painel", headers=h).json()
+    assert pn["pendencias"] == [] and pn["situacao"] in ("ok", "atencao")
