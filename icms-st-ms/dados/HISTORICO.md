@@ -2,6 +2,10 @@
 
 Registro automático de cada atualização da base da calculadora (mais recente no topo).
 
+## 2026-12-11
+- PMPF: passa a referir o Ato COTEPE/PMPF nº 32, de 09/12/2026 (DOU 10/12/2026), com vigência a partir de 16/12/2026. Valores de MS mantidos: QAV 7,7790; AEHC 4,1361; GNV 4,4399.
+- Subanexo I, alíquota interna (17%) e FECOMP (2%): sem alteração. PL 174/2026 (alíquota modal 19%) aprovado na Assembleia em 09/12/2026 e aguardando sanção; vigência prevista 90 dias após a publicação.
+
 ## 2026-11-26
 - PMPF de MS pelo Ato COTEPE/PMPF nº 31, de 24/11/2026 (DOU 25/11/2026), vigência a partir de 01/12/2026: QAV 7,6119 → 7,7790; AEHC 4,0564 → 4,1361; GNV 4,4986 → 4,4399.
 - Subanexo I, alíquota interna (17%) e FECOMP (2%): sem alteração. Projeto de alíquota modal 19% (a partir de 2027) segue em tramitação na Assembleia.
