@@ -1,5 +1,5 @@
 {
-  "atualizado_em": "2026-12-11",
+  "atualizado_em": "2026-12-12",
   "aliquota_interna": 17,
   "fecomp": 2,
   "aliquotas_interestaduais": [
@@ -12,5 +12,5 @@
     "fecomp": "Lei Estadual nº 1.810/1997, art. 41-A (adicional de 2 p.p. ao FECOMP sobre mercadorias específicas)"
   },
   "observacao": "Valores padrão da calculadora. Itens do Subanexo I com alíquota implícita diferente continuam sendo detectados automaticamente.",
-  "acompanhar": "Alíquota modal: PL 174/2026 eleva de 17% para 19%; aprovado em 2ª votação na Assembleia em 09/12/2026 (16 votos a 4) e enviado à sanção. Pelo projeto, vigora 90 dias após a publicação da lei (previsão: março/2027). Cesta básica, carnes com benefício, medicamentos, combustíveis, bebidas alcoólicas e cosméticos ficam fora. Só alterar com a lei publicada e a data de vigência; a partir dela, recalcular as MVAs ajustadas."
+  "acompanhar": "Alíquota modal: a Lei nº 6.666, de 10/12/2026 (DOE-MS 11/12/2026), eleva o art. 41, III, da Lei nº 1.810/1997 para 19%, com efeitos a partir de 11/03/2027 (90 dias da publicação, art. 4º, I). Até 10/03/2027 vale 17%. A mesma lei cria a cobrança antecipada nas entradas interestaduais (art. 84-A), que depende de regulamento e não se aplica a mercadorias sujeitas à ST."
 }

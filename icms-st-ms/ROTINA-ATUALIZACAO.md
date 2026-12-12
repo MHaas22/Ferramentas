@@ -55,6 +55,16 @@ Ele também serve para uma atualização manual.
 
 1. Procure mudança na alíquota interna padrão de MS (Lei nº 1.810/1997) e no adicional do FECOMP.
 2. Só altere com lei ou decreto publicado e em vigor. Atualize `atualizado_em` e `fontes`.
+3. **Mudança agendada: alíquota modal de 19% a partir de 11/03/2027.** A Lei nº 6.666, de 10/12/2026 (DOE-MS 11/12/2026),
+   dá nova redação ao art. 41, III, da Lei nº 1.810/1997 (19%), com efeitos 90 dias após a publicação (art. 4º, I).
+   - Até 10/03/2027, mantenha `aliquota_interna` em 17.
+   - Na primeira rotina em ou depois de 11/03/2027: confira se a data não foi alterada (prorrogação, decreto ou nova lei);
+     então mude `aliquota_interna` para 19, `fontes.aliquota_interna` para "Lei Estadual nº 1.810/1997, art. 41, III (redação da Lei nº 6.666/2026, efeitos a partir de 11/03/2027)",
+     e registre no HISTORICO.md.
+   - As MVAs ajustadas (4%, 7%, 12%) do Subanexo I foram calculadas com alíquota interna de 17%. Procure o decreto que
+     republica o Subanexo I com a nova alíquota e aplique os valores dele. Se não houver decreto até 11/03/2027,
+     recalcule pelo art. 9º-A com 19% e anote no resumo que os valores são calculados, não publicados.
+   - Republique o Artifact.
 
 ## 4. Planilha do usuário
 
