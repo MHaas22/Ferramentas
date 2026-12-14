@@ -59,8 +59,9 @@ COMANDOS = [
                  "pagamento": {"meio": "15"}, "tributacao_informada": "ICMS IMUNE / PIS/COFINS IMUNE",
                  "programacao": {"dia": 5, "modo": "automatico"}}},
     {"acao": "nota.preparar", "descricao": "Mesmo pacote do nota.verificar: grava destinatário, produtos e "
-     "programação de uma vez. Se faltar dado da origem, nada é gravado e volta a lista do que mandar. O que "
-     "depender da Central (emissor, certificado, regra tributária, produção) vira pendência no painel e é "
+     "programação de uma vez. Emissor que ainda não existe é cadastrado automaticamente pela Receita, como a tela "
+     "faz (chave de perfil admin; NF-e/NFC-e só de empresa de MS). Se faltar dado da origem, nada é gravado e volta "
+     "a lista do que mandar. O que depender da Central (certificado, regra tributária) vira pendência no painel e é "
      "reprocessado pela equipe. A nota sai pela programação, na data.", "exemplo": {"modelo": "55", "...": "igual ao nota.verificar"}},
     {"acao": "empresa.analisar", "descricao": "Consulta o CNPJ na Receita e analisa as atividades (CNAE): serviços e "
      "modelos sugeridos, se precisa de inscrição estadual e regime sugerido. Não grava nada.",
@@ -592,7 +593,8 @@ def _emissor(db: Session, ctx: Ctx, d: dict) -> Issuer:
         raise Falha("cnpj_emissor: obrigatório")
     i = db.scalar(select(Issuer).where(Issuer.tenant_id == ctx.tenant_id, Issuer.cnpj == cnpj))
     if not i:
-        raise Falha(f"cnpj_emissor: emissor {cnpj} não cadastrado na Central")
+        raise Falha(f"cnpj_emissor: emissor {cnpj} não cadastrado na Central (o nota.preparar, com o pacote da nota, "
+                    "cadastra o emissor automaticamente pela Receita)")
     return i
 
 

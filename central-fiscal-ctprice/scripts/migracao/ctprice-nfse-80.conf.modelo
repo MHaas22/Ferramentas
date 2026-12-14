@@ -1,0 +1,16 @@
+# Central Fiscal CT Price - __DOMINIO__ (porta 80)
+# So responde a validacao do certificado (Let's Encrypt / win-acme) e manda o resto para HTTPS.
+<VirtualHost *:80>
+    ServerName __DOMINIO__
+    DocumentRoot "C:/CTPrice/acme"
+    <Directory "C:/CTPrice/acme">
+        Options None
+        AllowOverride None
+        Require all granted
+    </Directory>
+    RewriteEngine On
+    RewriteCond %{REQUEST_URI} !^/\.well-known/acme-challenge/
+    RewriteRule ^ https://__DOMINIO__%{REQUEST_URI} [R=301,L]
+    ErrorLog "C:/CTPrice/logs/apache-nfse-erro.log"
+    CustomLog "C:/CTPrice/logs/apache-nfse-acesso.log" combined
+</VirtualHost>

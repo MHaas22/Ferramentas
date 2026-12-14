@@ -81,6 +81,27 @@ def test_nfe_programada_vira_documento_autorizado(db, fx):
     assert emission.agendar(db, AGORA + dt.timedelta(days=1)) == []
 
 
+def test_cancelamento_da_nota_autorizada_espelha_na_emissao(db, fx):
+    _regra(db, fx, "55", _nfe(fx))
+    emission.agendar(db, AGORA)
+    job = emission.processar_um(db, agora=AGORA)
+    doc = dfe.processar_um(db, fab())
+    assert doc.status == "autorizado"
+    programacao_dfe.sincronizar(db)
+    db.refresh(job)
+    assert job.status == "autorizado"
+    # cancelada depois, na tela da nota: a emissão da programação acompanha (antes ficava "Autorizada")
+    dfe.solicitar_evento(db, doc, "110111", {"justificativa": "Nota de teste emitida por engano"}, None)
+    db.commit()
+    assert dfe.processar_evento_um(db, fab()).status == "registrado"
+    assert programacao_dfe.sincronizar(db) == 1
+    db.refresh(job)
+    assert job.status == "cancelado" and job.status_motivo.startswith("NF-e cancelada em "), job.status_motivo
+    assert programacao_dfe.sincronizar(db) == 0
+    # a competência cancelada não volta a ser gerada sozinha
+    assert emission.agendar(db, AGORA + dt.timedelta(hours=1)) == []
+
+
 def test_nfce_sem_destinatario_e_sem_pagamento(db, fx):
     dados = _nfe(fx) | {"pagamento": {"meio": "90"}}
     _regra(db, fx, "65", dados, customer=False)

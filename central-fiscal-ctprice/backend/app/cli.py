@@ -8,6 +8,8 @@ python -m app.cli verificar-hashes       → confere integridade dos XML assinad
 python -m app.cli registrar-xsd M V "F"  → registra hash/versão/fonte dos XSD oficiais
 python -m app.cli catalogo               → sincroniza a matriz de capacidades
 python -m app.cli saude                  → healthcheck do worker (código de saída)
+python -m app.cli painel-notas ARQ.json  → revisão diária do painel de Notas Fiscais (retrato, alertas e cadastro
+                                           automático de emissor e tomador; --sem-cadastro só grava o retrato)
 """
 from __future__ import annotations
 
@@ -168,9 +170,29 @@ def ciclo():
     print(c())
 
 
+def painel_notas():
+    import json
+
+    from .services import painel_notas as pn
+    if len(sys.argv) < 3:
+        sys.exit("uso: python -m app.cli painel-notas <arquivo.json> [--sem-cadastro]")
+    with open(sys.argv[2], encoding="utf-8-sig") as f:  # aceita arquivo com ou sem BOM (Windows)
+        conteudo = json.load(f)
+    with session_scope() as db:
+        if "--verificar" in sys.argv:  # não grava: diz quais empresas novas ler no painel antes da revisão
+            faltam = pn.empresas_para_ler(db, pn.contexto_automacao(db).tenant_id, conteudo)
+            print(json.dumps({"empresas_para_ler": faltam}, ensure_ascii=False))
+            return
+        try:
+            r = pn.revisao_diaria(db, conteudo, cadastrar="--sem-cadastro" not in sys.argv)
+        except pn.RevisaoRecusada as e:
+            sys.exit(f"Revisão recusada: {e}")
+    print(json.dumps(r, ensure_ascii=False, indent=1, default=str))
+
+
 if __name__ == "__main__":
     cmds = {"gerar-chave": gerar_chave, "bootstrap": bootstrap, "demo": demo, "ciclo": ciclo, "saude": saude, "verificar-hashes": verificar_hashes,
-            "registrar-xsd": registrar_xsd, "catalogo": sincronizar_catalogo}
+            "registrar-xsd": registrar_xsd, "catalogo": sincronizar_catalogo, "painel-notas": painel_notas}
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:
         sys.exit(__doc__)
     cmds[sys.argv[1]]()

@@ -137,12 +137,21 @@ def habilitar_automatico(iid: uuid.UUID, body: AutoHabIn, ctx: Ctx = Depends(ten
 
     Em produção a habilitação já sai autorizada por quem cadastrou, se a matriz e o servidor permitirem; o
     credenciamento na SEFAZ é confirmado pela Consulta Cadastro quando o certificado é enviado."""
+    i = owned(db, Issuer, iid, ctx.tenant_id)
+    feitos, pendentes = habilitar_modelos(db, ctx, i, body.modelos)
+    audit.registrar(db, "habilitacao.automatica", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="issuer",
+                    entidade_id=i.id, detalhes={"feitos": feitos, "pendentes": pendentes})
+    db.commit()
+    return {"feitos": feitos, "pendentes": pendentes}
+
+
+def habilitar_modelos(db: Session, ctx: Ctx, i: Issuer, modelos: list[str]) -> tuple[list[str], list[str]]:
+    """Cria as habilitações (sem commit). Usado pela tela e pelo cadastro automático da Automação."""
     from ..fiscal import catalogo
     from ..models_fiscal import IssuerEnablement
-    i = owned(db, Issuer, iid, ctx.tenant_id)
     s = get_settings()
     feitos, pendentes = [], []
-    for m in dict.fromkeys(body.modelos):
+    for m in dict.fromkeys(modelos):
         if m not in ("55", "65", "57", "67", "58"):
             continue
         ambientes = ["homologacao", "producao"] if i.ambiente == "producao" else [i.ambiente, "homologacao"]
@@ -159,10 +168,7 @@ def habilitar_automatico(iid: uuid.UUID, body: AutoHabIn, ctx: Ctx = Depends(ten
                     continue
                 h.autorizado, h.autorizado_por, h.autorizado_em = True, ctx.user.id, utcnow()
             feitos.append(f"{m}/{amb}")
-    audit.registrar(db, "habilitacao.automatica", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="issuer",
-                    entidade_id=i.id, detalhes={"feitos": feitos, "pendentes": pendentes})
-    db.commit()
-    return {"feitos": feitos, "pendentes": pendentes}
+    return feitos, pendentes
 
 
 @router.put("/emissores/{iid}")

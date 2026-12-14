@@ -143,7 +143,8 @@ class Issuer(TimestampMixin, Base):
     reg_ap_trib_sn: Mapped[str | None] = mapped_column(String(1))
     reg_especial_trib: Mapped[str] = mapped_column(String(1), nullable=False, default="0")
     # % aproximado dos tributos do Simples Nacional (pTotTribSN). Exigido para ME/EPP (opSimpNac=3): a SEFIN
-    # rejeita indTotTrib para ME/EPP (E0712). Informado pelo responsável fiscal, nunca calculado.
+    # rejeita indTotTrib para ME/EPP (E0712). Vazio: preenchido pela atividade (services/tributos_aproximados.py);
+    # o responsável fiscal pode trocar na tela.
     p_tot_trib_sn: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
     enquadramento: Mapped[str | None] = mapped_column(String(120))  # descrição livre p/ conferência
     ambiente: Mapped[str] = mapped_column(String(12), nullable=False, default="simulado")
@@ -605,3 +606,44 @@ class AutomationLog(Base):
     # pendência dada como resolvida na tela (Automação › Saúde da integração)
     resolvido_em: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     resolvido_por: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+
+class PainelNota(TimestampMixin, Base):
+    """Uma nota do painel de Notas Fiscais (sistema "Lucros, Pro-labore e Notas Fiscais"), espelhada pela revisão
+    diária. Nota nova ou removida no painel gera alerta no Painel da Central até alguém marcar como revisada."""
+    __tablename__ = "painel_notas"
+    __table_args__ = (UniqueConstraint("tenant_id", "origem_id", name="uq_painel_notas_origem"),
+                      Index("ix_painel_notas_tenant_cnpj", "tenant_id", "cnpj_emissor"))
+    id: Mapped[uuid.UUID] = PK()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    origem_id: Mapped[str] = mapped_column(String(80), nullable=False)          # id da nota no painel
+    cnpj_emissor: Mapped[str] = mapped_column(String(14), nullable=False)
+    razao: Mapped[str | None] = mapped_column(String(200))
+    grupo: Mapped[str | None] = mapped_column(String(120))
+    uf: Mapped[str | None] = mapped_column(String(2))
+    tipo: Mapped[str] = mapped_column(String(20), nullable=False)               # servicos, vendas, rurais, maquinas, imoveis
+    tomador: Mapped[str | None] = mapped_column(String(300))
+    tomador_cnpj: Mapped[str | None] = mapped_column(String(14))
+    valor: Mapped[Decimal | None] = mapped_column(Numeric(15, 2))
+    frequencia: Mapped[str | None] = mapped_column(String(40))
+    encerrado: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    dados: Mapped[dict] = mapped_column(JSONType, default=dict, nullable=False)  # cidade, regime, descrição...
+    incluida_em: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    visto_em: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    alterada_em: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    removida_em: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    # novidade (inclusão ou remoção) conferida na tela; zera quando a nota muda de situação de novo
+    revisada_em: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    revisada_por: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+
+# % aproximado dos tributos do Simples (pTotTribSN): ME/EPP sem o percentual recebe o da atividade ao ser gravado
+from sqlalchemy import event as _event  # noqa: E402
+
+
+@_event.listens_for(Issuer, "before_insert")
+@_event.listens_for(Issuer, "before_update")
+def _p_tot_trib_sn_pela_atividade(mapper, connection, alvo):  # noqa: ARG001
+    if alvo.op_simples_nacional == "3" and alvo.p_tot_trib_sn is None:
+        from .services.tributos_aproximados import percentual_simples
+        alvo.p_tot_trib_sn = percentual_simples(alvo.cnae)

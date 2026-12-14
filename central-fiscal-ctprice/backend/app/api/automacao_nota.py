@@ -9,7 +9,9 @@ Comandos (no mesmo POST /api/automacao/v1/executar; também GET /api/automacao/v
   e é reprocessado depois que alguém resolve.
 
 A nota sai pela programação (dia e hora), com as mesmas travas e autorizações da tela: a automação não
-transmite nota na hora e nunca cria nem aprova regra tributária, emissor ou certificado.
+transmite nota na hora e nunca cria nem aprova regra tributária nem certificado. O emissor que ainda não
+existe é cadastrado pela Receita, como a tela Cadastros › Emissores faz (só chave de perfil admin; NF-e e
+NFC-e só de empresa de MS nesta fase).
 """
 from __future__ import annotations
 
@@ -117,15 +119,19 @@ _PROGRAMACAO = [
 ]
 _CENTRAL_COMUM = [
     {"item": "Emissor cadastrado", "onde": "Cadastros › Emissores",
-     "descricao": "A empresa emissora precisa estar cadastrada na Central (não dá para criar pela automação)."},
+     "descricao": "Se a empresa ainda não estiver na Central, o nota.preparar cadastra sozinho pela Receita (chave de "
+     "perfil admin), como a tela faz: razão social, endereço, regime e CRT pela opção no Simples, já em produção "
+     "quando o servidor libera. NF-e/NFC-e: só empresa de MS nesta fase."},
     {"item": "Certificado A1", "onde": "Cadastros › Emissores", "descricao": "Certificado digital válido, importado só "
-     "pela tela (nunca pela automação)."},
+     "pela tela (nunca pela automação). Em MS, a inscrição estadual do emissor é buscada na SEFAZ assim que o "
+     "certificado é enviado."},
     {"item": "Produção autorizada", "onde": "Administração › Revisão para produção",
      "descricao": "Emissor em produção. Com chave de perfil fiscal, cada programação também espera essa autorização."},
 ]
 _CENTRAL_NFE = [
     {"item": "Inscrição estadual, CRT e endereço do emissor", "onde": "Cadastros › Emissores",
-     "descricao": "Exigidos na NF-e (emissor em MS nesta fase)."},
+     "descricao": "Exigidos na NF-e. Vêm do cadastro (Receita) e, a IE, da SEFAZ-MS quando o certificado é enviado. "
+     "Emissor de MS nesta fase."},
     {"item": "Habilitação do modelo", "onde": "Administração", "descricao": "NF-e/NFC-e habilitada e credenciada na SEFAZ."},
     {"item": "Regra tributária aprovada", "onde": "Cadastros › Regras fiscais",
      "descricao": "CFOP, CST/CSOSN, PIS e COFINS da operação (UF de origem e destino, contribuinte, NCM). Decisão "
@@ -161,7 +167,8 @@ def requisitos(modelo: str | None = None) -> dict:
         if modelo and m != modelo:
             continue
         enviar = [{"campo": "cnpj_emissor", "obrigatorio": "sim", "descricao": "CNPJ da empresa que emite (o /v1/ping "
-                   "lista os emissores cadastrados)."},
+                   "lista os emissores cadastrados). Se ainda não estiver na Central, é cadastrada automaticamente "
+                   "pela Receita no nota.preparar (chave de perfil admin; NF-e/NFC-e só de MS)."},
                   {"campo": "modelo", "obrigatorio": "sim", "descricao": f"{m} ({nome})."}]
         enviar += _PROGRAMACAO
         if m == "65":
@@ -355,7 +362,133 @@ def _produto_valido(em_id, cod: str, it: dict, existente: Product | None, lista:
     return p.model_dump(exclude={"issuer_id"})
 
 
-def analisar(db, ctx, d: dict, avisos: list[str], correcoes: list[str]) -> dict:
+def _analisar(db, ctx, d: dict, avisos: list[str], correcoes: list[str]) -> tuple[dict, dict | None]:
+    """Confere o pacote e sempre termina desfazendo tudo. Emissor ainda não cadastrado: é cadastrado numa transação
+    desfeita, só para a conferência mostrar a nota inteira (o nota.preparar grava de verdade depois).
+    Devolve (resultado, info do cadastro automático ou None)."""
+    cnpj = limpar_documento(str(d.get("cnpj_emissor") or ""))
+    modelo = str(d.get("modelo") or "").upper()
+    auto, sp = None, None
+    try:
+        if len(cnpj) == 14 and modelo in MODELOS and not db.scalar(
+                select(Issuer.id).where(Issuer.tenant_id == ctx.tenant_id, Issuer.cnpj == cnpj)):
+            sp = db.begin_nested()
+            _, auto = emissor_automatico(db, ctx, cnpj, modelo, avisos, consultar_ie=False)
+        r = analisar(db, ctx, d, avisos, correcoes, emissor_auto=auto)
+    finally:
+        if sp is not None and sp.is_active:
+            sp.rollback()
+        db.rollback()
+    return r, auto
+
+
+def emissor_automatico(db, ctx, cnpj: str, modelo: str, avisos: list[str], *, consultar_ie: bool,
+                       regime_informado: str | None = None) -> tuple:
+    """Cadastra o emissor que ainda não existe, como a tela Cadastros › Emissores faz com o cartão CNPJ.
+
+    Só chave de perfil admin (na tela, só administrador cadastra emissor). Dados da Receita; regime e CRT pela
+    opção no Simples; nasce em produção quando o servidor libera (igual à tela), com a habilitação do modelo
+    DF-e do pacote e, na NFS-e, os serviços sugeridos pelas atividades. Certificado e regra tributária
+    continuam só pela tela. Sem commit: quem chama grava (nota.preparar) ou desfaz (conferência).
+    `regime_informado` (opSimpNac 1, 2 ou 3, do cadastro do escritório) só vale quando a Receita não informa a
+    opção pelo Simples — acontece com empresas do Lucro Presumido.
+    Devolve (emissor, info); emissor None com info["motivo"], info["como"] e info["link"] quando não cadastra.
+    """
+    from ..config import get_settings
+    from ..services import atividades, audit, cnpj_publico, inscricao_estadual
+    from ..services.importer_cadastros import _CAMPOS_RECEITA_EMISSOR
+    from .automacao import _erros_pydantic_lista
+    from .cadastros import IssuerIn, habilitar_modelos, producao_liberada_no_servidor
+    from .catalogo_nacional import atribuir_servicos
+
+    def nao(motivo: str, como: str | None = None, link: str | None = LINK_EMISSORES):
+        return None, {"motivo": motivo, "link": link, "como": como or "Cadastre a empresa em Cadastros › Emissores "
+                      "e importe o certificado A1 pela tela. Depois clique em Reprocessar no painel da Automação."}
+
+    if ctx.role != "admin":
+        return nao("chave de perfil fiscal não cadastra emissor (na tela, só administrador cadastra)")
+    s = get_settings()
+    if not s.cnpj_consulta_habilitada:
+        return nao("a consulta pública de CNPJ está desligada no servidor")
+    try:
+        rfb = cnpj_publico.consultar(cnpj, timeout=s.cnpj_consulta_timeout_s)
+    except cnpj_publico.CnpjNaoEncontrado:
+        return nao("CNPJ não encontrado na base pública da Receita",
+                   "Confira o cnpj_emissor; se estiver certo, cadastre a empresa em Cadastros › Emissores.")
+    except cnpj_publico.ConsultaIndisponivel:
+        return nao("a consulta à Receita está indisponível agora", "Tente de novo em alguns minutos (Reprocessar).")
+    uf = rfb.get("uf")
+    quem_e = f"{rfb.get('razao_social')} ({rfb.get('municipio_nome') or '?'}/{uf or '?'})"
+    sit = rfb.get("situacao_cadastral")
+    if sit and sit != "ATIVA":
+        return nao(f"{quem_e} está com situação {sit} na Receita", "Confira com o cliente antes de cadastrar.")
+    if modelo in ("55", "65") and uf != "MS":
+        return nao(f"{quem_e}: a {MODELOS[modelo]} da Central só atende empresa de MS nesta fase",
+                   f"A {MODELOS[modelo]} de empresa de {uf} depende de a Central ganhar a ligação com a SEFAZ-{uf}. "
+                   "Por enquanto, emita esta nota fora da Central.", link=None)
+
+    dados = {c: rfb[c] for c in _CAMPOS_RECEITA_EMISSOR if rfb.get(c)}
+    dados["cnpj"] = cnpj
+    regime_origem = "receita"
+    if rfb.get("op_simples_nacional_sugerido"):
+        dados["op_simples_nacional"] = rfb["op_simples_nacional_sugerido"]
+    elif regime_informado in ("1", "2", "3"):
+        dados["op_simples_nacional"], regime_origem = regime_informado, "cadastro do escritório"
+    crt = ("4" if rfb.get("optante_mei") else "1" if rfb.get("optante_simples")
+           else "3" if rfb.get("optante_simples") is False else None)
+    if crt is None and regime_origem != "receita":
+        crt = {"1": "3", "2": "4", "3": "1"}[regime_informado]
+    if crt:
+        dados["crt"] = crt
+    analise = atividades.analisar(rfb.get("cnae"), rfb.get("cnae_descricao"), rfb.get("cnaes_secundarios") or [])
+    info = {"criado": True, "razao_social": rfb.get("razao_social"), "municipio": rfb.get("municipio_nome"), "uf": uf,
+            "crt": crt, "op_simples_nacional": dados.get("op_simples_nacional"), "regime_origem": regime_origem,
+            "ie": None}
+    if uf == "MS" and (modelo in ("55", "65") or analise.get("precisa_ie")):
+        info["ie"] = "buscada na SEFAZ-MS quando o certificado A1 for enviado pela tela"
+        if consultar_ie:  # com o certificado consulente da empresa, se houver (o do emissor ainda não existe)
+            try:
+                r = inscricao_estadual.consultar(db, ctx.tenant_id, cnpj, "MS", None)
+                if r.get("ie"):
+                    dados["inscricao_estadual"] = r["ie"]
+                    info["ie"] = f"{r['ie']} (SEFAZ-MS, consulta com o certificado de {r['consultado_com']})"
+                else:
+                    info["ie"] = f"SEFAZ-MS: {r['cstat']} — {r['motivo'] or 'sem inscrição habilitada'}"
+            except inscricao_estadual.ConsultaIEIndisponivel:
+                pass
+    prod = producao_liberada_no_servidor()
+    if prod:
+        dados.update(ambiente="producao", emissao_api_confirmada=True)
+    try:
+        body = IssuerIn(**dados)
+    except ValidationError as e:
+        return nao(f"dados da Receita incompletos para o cadastro automático ({'; '.join(_erros_pydantic_lista(e))})")
+    em = Issuer(tenant_id=ctx.tenant_id, **body.model_dump())
+    if prod:
+        em.producao_autorizada, em.producao_autorizada_por, em.producao_autorizada_em = True, ctx.user.id, utcnow()
+    db.add(em)
+    db.flush()
+    feitos: list[str] = []
+    if modelo in ("55", "65"):
+        feitos, pend = habilitar_modelos(db, ctx, em, [modelo])
+        avisos += [f"Emissor: habilitação {p}" for p in pend if f"Emissor: habilitação {p}" not in avisos]
+    servicos = 0
+    if modelo == "NFSE" and analise.get("servicos_sugeridos"):
+        servicos = atribuir_servicos(db, ctx.tenant_id, em, [x["codigo"] for x in analise["servicos_sugeridos"]])["criados"]
+    audit.registrar(db, "emissor.criado", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="issuer",
+                    entidade_id=em.id, detalhes={"ambiente": em.ambiente, "producao_autorizada": em.producao_autorizada,
+                                                 "origem": "automacao", "habilitacoes": feitos, "servicos": servicos})
+    aviso = ("Emissor: regime e CRT sugeridos pela opção no Simples na Receita — confira com o contador"
+             if regime_origem == "receita" else
+             "Emissor: a Receita não informa a opção pelo Simples; regime e CRT vieram do cadastro do escritório")
+    if dados.get("op_simples_nacional") and aviso not in avisos:
+        avisos.append(aviso)
+    info.update(id=str(em.id), ambiente=em.ambiente, producao_autorizada=em.producao_autorizada, habilitacoes=feitos,
+                servicos_atribuidos=servicos)
+    return em, info
+
+
+def analisar(db, ctx, d: dict, avisos: list[str], correcoes: list[str], emissor_auto: dict | None = None) -> dict:
     """Confere o pacote e monta a nota de teste sem gravar. Devolve o resultado e o contexto para gravar."""
     from ..services import programacao_dfe
     from ..services.importer_cadastros import COLUNAS, _Receita, confirmar_tomadores, validar_tomadores
@@ -379,14 +512,22 @@ def analisar(db, ctx, d: dict, avisos: list[str], correcoes: list[str]) -> dict:
                     campo="cnpj_emissor", como="O /v1/ping lista os emissores cadastrados na Central.")
     else:
         em = db.scalar(select(Issuer).where(Issuer.tenant_id == ctx.tenant_id, Issuer.cnpj == cnpj))
+        auto = emissor_auto or {}
         if not em:
-            lista.falta("emissor", f"Emissor {cnpj} não cadastrado na Central", quem="central", link=LINK_EMISSORES,
-                        como="Cadastre a empresa em Cadastros › Emissores e importe o certificado A1 pela tela. "
-                        "Depois clique em Reprocessar no painel da Automação.")
+            lista.falta("emissor", f"Emissor {cnpj} não cadastrado na Central"
+                        + (f": {auto['motivo']}" if auto.get("motivo") else ""), quem="central",
+                        link=auto["link"] if "link" in auto else LINK_EMISSORES,
+                        como=auto.get("como") or "Cadastre a empresa em Cadastros › Emissores e importe o certificado "
+                        "A1 pela tela. Depois clique em Reprocessar no painel da Automação.")
         elif not em.ativo:
             lista.falta("emissor", f"Emissor {em.razao_social} está inativo", quem="central", link=LINK_EMISSORES,
                         como="Reative o emissor em Cadastros › Emissores.")
             em = None
+        elif auto.get("criado"):
+            ctxo["emissor"] = em
+            lista.ok("emissor", f"Emissor ainda não cadastrado: o nota.preparar cadastra pela Receita — {em.razao_social} "
+                     f"({em.municipio_nome}/{em.uf}), {em.ambiente}, CRT {em.crt or '?'}"
+                     + (f"; inscrição estadual {auto['ie']}" if auto.get("ie") else ""))
         else:
             ctxo["emissor"] = em
             lista.ok("emissor", f"Emissor: {em.razao_social} ({em.ambiente})")
@@ -536,7 +677,13 @@ def analisar(db, ctx, d: dict, avisos: list[str], correcoes: list[str]) -> dict:
         if modelo in ("55", "65"):
             from ..fiscal import dfe
             for e in dfe.validar_emitente(em, modelo):
-                lista.falta("emissor", e, quem="central", link=LINK_EMISSORES, como="Complete em Cadastros › Emissores.")
+                if "Inscrição estadual" in e and em.uf == "MS":
+                    como = "Envie o certificado A1 em Cadastros › Emissores: a Central busca a IE na SEFAZ-MS na hora."
+                elif "UF do emitente" in e:
+                    como = f"A {nome} da Central atende só empresa de MS nesta fase."
+                else:
+                    como = "Complete em Cadastros › Emissores."
+                lista.falta("emissor", e, quem="central", link=LINK_EMISSORES, como=como)
             try:
                 programacao_dfe.checar_modelo(db, em, modelo)
             except BloqueioFiscal as e:
@@ -733,19 +880,18 @@ def nota_requisitos(db, ctx, d, aplicar, avisos):
 def nota_verificar(db, ctx, d, aplicar, avisos):
     correcoes: list[str] = []
     d = normalizar_pacote(d, correcoes)
-    r = analisar(db, ctx, d, avisos, correcoes)
-    db.rollback()
+    r, _ = _analisar(db, ctx, d, avisos, correcoes)
     r.pop("_ctx", None)
     return {"acao_feita": "verificado", **r, "_correcoes": correcoes, "_dados_normalizados": d}
 
 
 def nota_preparar(db, ctx, d, aplicar, avisos):
-    """Confere e grava destinatário, produtos e programação. Sem gravar nada quando falta dado da origem."""
+    """Confere e grava emissor (se ainda não existe), destinatário, produtos e programação.
+    Sem gravar nada quando falta dado da origem."""
     from .automacao import Falha, _cliente_salvar, _produto_salvar, _programacao_salvar
     correcoes: list[str] = []
     d = normalizar_pacote(d, correcoes)
-    r = analisar(db, ctx, d, avisos, correcoes)
-    db.rollback()
+    r, auto = _analisar(db, ctx, d, avisos, correcoes)
     cx = r.pop("_ctx")
     em: Issuer | None = cx.get("emissor")
     extra = {**r, "correcoes": correcoes, "_dados_normalizados": d}
@@ -764,9 +910,32 @@ def nota_preparar(db, ctx, d, aplicar, avisos):
                                                    or "Cadastre o emissor na Central e clique em Reprocessar."}})
     if not aplicar:
         return {"acao_feita": "simulado", **r, "_correcoes": correcoes, "_dados_normalizados": d,
-                "gravado": None, "mensagem": "Simulação: nada foi gravado."}
+                "gravado": None, "mensagem": "Simulação: nada foi gravado."
+                + (" O emissor seria cadastrado automaticamente pela Receita." if auto and auto.get("criado") else "")}
 
-    gravado: dict = {"destinatario": None, "produtos": [], "programacao": None}
+    gravado: dict = {"emissor": None, "destinatario": None, "produtos": [], "programacao": None}
+    if auto and auto.get("criado"):
+        # cadastra o emissor de verdade (agora com a consulta da IE) e refaz a conferência com ele gravado
+        av: list[str] = []  # o emissor da conferência foi desfeito: usa o CNPJ do pacote
+        em, info = emissor_automatico(db, ctx, limpar_documento(str(d.get("cnpj_emissor") or "")), cx["modelo"], av,
+                                      consultar_ie=True)
+        if em is None:
+            db.rollback()
+            raise Falha(f"Cadastro automático do emissor não foi feito: {info['motivo']}",
+                        extra={**extra, "orientacao": {"quem": "central", "link": info.get("link"), "texto": info["como"]}})
+        db.commit()
+        gravado["emissor"] = {"id": info["id"], "acao_feita": "criar", "razao_social": info["razao_social"],
+                              "ambiente": info["ambiente"], "producao_autorizada": info["producao_autorizada"],
+                              "crt": info["crt"], "inscricao_estadual": info["ie"], "habilitacoes": info["habilitacoes"]}
+        co: list[str] = []
+        r, _ = _analisar(db, ctx, d, av, co)
+        avisos += [a for a in av if a not in avisos]
+        correcoes += [c for c in co if c not in correcoes]
+        cx = r.pop("_ctx")
+        em = cx.get("emissor")
+        extra = {**r, "correcoes": correcoes, "_dados_normalizados": d, "gravado": gravado}
+        if em is None:  # não deve acontecer: acabou de ser gravado
+            raise Falha("Emissor cadastrado, mas não foi encontrado na conferência", extra=extra)
     dest = d.get("destinatario") or {}
     try:
         if dest:

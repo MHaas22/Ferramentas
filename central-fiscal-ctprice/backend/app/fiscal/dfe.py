@@ -299,6 +299,10 @@ def aprovar(db: Session, doc: DfeDocument, user_id, role: str) -> None:
 
 
 def descartar(db: Session, doc: DfeDocument) -> None:
+    if doc.ambiente == "homologacao" and doc.status in ("rejeitado", "bloqueado"):
+        # homologação não tem validade jurídica: a rejeição vista e corrigida sai da lista e do alerta
+        doc.status, doc.status_motivo = "descartado", f"Descartado (homologação, sem validade jurídica) — {doc.status_motivo or ''}"[:600]
+        return
     if doc.transmitido_em:
         raise BloqueioFiscal("Documento já transmitido: use consulta, cancelamento ou inutilização — não descarte local")
     if doc.status in FINAIS or doc.status in ("transmitindo", "aguardando_retorno", "resultado_incerto", "contingencia_offline"):

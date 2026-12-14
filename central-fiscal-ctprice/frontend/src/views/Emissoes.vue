@@ -27,7 +27,12 @@ const GRUPOS = [
   { id: 'autorizado', rotulo: 'Autorizadas' },
   { id: 'cancelado', rotulo: 'Canceladas' },
 ]
-const filtro = reactive({ status: 'aguardando_aprovacao,rascunho', issuer_id: '', competencia: '', q: '' })
+const filtro = reactive({ status: 'aguardando_aprovacao,rascunho', issuer_id: '', competencia: '', q: '', email: '' })
+// botão dos alertas do Painel: /emissoes?status=...&email=falhou abre a fila já filtrada
+watch(() => [route.query.status, route.query.email], ([s, e]) => {
+  if (typeof s === 'string') filtro.status = s
+  filtro.email = e === 'falhou' ? 'falhou' : ''
+}, { immediate: true })
 const jobs = ref<any[]>([]), total = ref(0)
 const sel = ref<Set<string>>(new Set())
 async function carregar() {
@@ -181,6 +186,8 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
       <div class="sub-abas mb-4">
         <button v-for="g in GRUPOS" :key="g.id" class="sub-aba" :aria-selected="filtro.status === g.id" @click="filtro.status = g.id">{{ g.rotulo }}</button>
       </div>
+      <div v-if="filtro.email" class="ct-warn mb-3">Somente notas com e-mail que falhou no envio.
+        <button class="ct-btn sm ml-2" @click="filtro.email = ''; router.replace({ query: {} })">Mostrar todas</button></div>
       <div class="ct-fields">
         <div class="ct-field"><label>Emissor</label><select v-model="filtro.issuer_id" class="ct-select"><option value="">Todos</option>
           <option v-for="e in emissores" :key="e.id" :value="e.id">{{ e.razao_social }}</option></select></div>
@@ -290,6 +297,7 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
       <p class="mt-1 mono text-xs break-all"><b>Chave:</b> {{ det.dfe.chave || '—' }}</p>
       <p v-if="det.dfe.status_motivo" class="mt-1 text-xs">{{ det.dfe.status_motivo }}</p>
       <div class="ct-actions mt-2"><router-link class="ct-btn sm" to="/dfe">Abrir em NF-e · CT-e · MDF-e</router-link></div>
+      <p class="mt-1 text-xs" style="color:var(--ct-muted)">Cancelamento, carta de correção e DANFE desta nota ficam na tela NF-e · CT-e · MDF-e.</p>
     </template>
     <template v-if="det.documento">
       <h3 class="font-extrabold mt-5 mb-2" style="color:var(--ct-green-900)">Documento fiscal</h3>
@@ -325,12 +333,12 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
       <button v-if="['bloqueado', 'rejeitado'].includes(det.status) && pode.aprovar()" class="ct-btn sm"
               :title="det.status === 'rejeitado' ? 'Corrija o cadastro antes. A nota volta para aprovação com os dados atuais e a nova DPS recebe o próximo número; a DPS rejeitada fica no histórico.' : 'Refaz a nota com o cadastro atual e devolve para aprovação'"
               @click="acao('reprocessar', 'Reprocessada. Confira e aprove.')">Reprocessar</button>
-      <button v-if="det.status === 'bloqueado' && det.document_id && pode.admin()" class="ct-btn sm perigo"
+      <button v-if="det.status === 'bloqueado' && det.document_id && (det.modelo || 'NFSE') === 'NFSE' && pode.admin()" class="ct-btn sm perigo"
               title="Somente após confirmar no portal que a DPS NÃO foi registrada" @click="acao('reenviar-mesma-dps', 'Reenvio da mesma DPS autorizado.')">Reenviar a mesma DPS</button>
-      <button v-if="det.status === 'autorizado'" class="ct-btn sm" :disabled="det.emails?.some((e: any) => ['pendente', 'enviando'].includes(e.status))"
+      <button v-if="det.status === 'autorizado' && (det.modelo || 'NFSE') === 'NFSE'" class="ct-btn sm" :disabled="det.emails?.some((e: any) => ['pendente', 'enviando'].includes(e.status))"
               title="Envia ao tomador o XML e o DANFSe oficial da NFS-e"
               @click="acao('enviar-email', 'E-mail na fila de envio ao tomador.')"><Icon nome="exportar" />{{ det.emails?.some((e: any) => e.status === 'enviado') ? 'Enviar de novo por e-mail' : 'Enviar por e-mail' }}</button>
-      <button v-if="det.status === 'autorizado' && pode.cancelar()" class="ct-btn sm perigo" @click="canc.aberto = true">Cancelar NFS-e</button>
+      <button v-if="det.status === 'autorizado' && (det.modelo || 'NFSE') === 'NFSE' && pode.cancelar()" class="ct-btn sm perigo" @click="canc.aberto = true">Cancelar NFS-e</button>
       <button v-if="det.status === 'rejeitado' || (['rascunho', 'aguardando_aprovacao', 'bloqueado'].includes(det.status) && !det.documento?.transmitido_em)"
               class="ct-btn sm perigo" :title="det.rule_id ? 'A programação não gera esta competência de novo sozinha; para voltar a emitir, use Reprogramar (aba Canceladas ou Prévia do mês)' : ''"
               @click="acao('descartar', 'Descartada (sem efeito fiscal).')">Descartar</button>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // Automação: chaves para outro sistema (ou outro Claude) enviar clientes, produtos e programações sem ação humana.
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { api, qs } from '../api'
 import CtCard from '../components/CtCard.vue'
 import Modal from '../components/Modal.vue'
@@ -39,9 +40,42 @@ const SITUACAO: Record<string, { titulo: string, texto: string, cls: string }> =
   erro: { titulo: 'Há erros na integração', texto: 'Alguns comandos não foram gravados. Veja abaixo o que fazer em cada um.', cls: 'bad' },
 }
 const QUEM: Record<string, string> = { origem: 'Sistema de origem corrige e reenvia', central: 'Precisa de autorização aqui na Central', suporte: 'Suporte' }
+// Painel de Notas Fiscais (sistema Lucros, Pro-labore e Notas Fiscais) espelhado pela revisão diária
+// botão dos alertas do Painel: /automacao?ver=painel-notas[&filtro=novidades] rola até o quadro já filtrado
+const route = useRoute()
+const pn = ref<any>(null), pnFiltro = ref(route.query.filtro === 'novidades' ? 'novidades' : 'pendentes')
+async function carregarPainelNotas(rolar = false) {
+  try { pn.value = await api.get('/api/painel-notas') } catch { pn.value = null }
+  if (rolar) { await nextTick(); document.getElementById('painel-notas')?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }
+}
+async function revisarNota(n: any) {
+  try { await api.post(`/api/painel-notas/${n.id}/revisar`, {}); carregarPainelNotas() } catch (e) { falha(e) }
+}
+const pnLinhas = computed(() => {
+  const ls: any[] = pn.value?.notas || []
+  const vis = pnFiltro.value === 'todas' ? ls
+    : pnFiltro.value === 'novidades' ? ls.filter(x => x.novidade)
+      : ls.filter(x => x.novidade || (x.situacao === 'ativa' && x.pendencias.length))
+  return [...vis].sort((a, b) => (b.novidade ? 1 : 0) - (a.novidade ? 1 : 0))
+})
+const pnResumo = computed(() => {
+  const ls: any[] = pn.value?.notas || []
+  const empresas = (f: (x: any) => boolean) => new Set(ls.filter(f).map(x => x.cnpj_emissor)).size
+  return {
+    ativas: ls.filter(x => x.situacao === 'ativa').length,
+    novidades: ls.filter(x => x.novidade).length,
+    pendentes: empresas(x => x.situacao === 'ativa' && x.pendencias.length),
+    semCert: empresas(x => x.pendencias.some((p: string) => p.startsWith('falta o certificado'))),
+  }
+})
+const SIT: Record<string, string> = { ativa: 'Ativa', encerrada: 'Encerrada', sem_nota: 'Sem nota (aluguel)', removida: 'Removida' }
+const moeda = (v: any) => v == null ? '—' : Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
+const cnpjF = (c: string) => c?.length === 14 ? c.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5') : c
+
 let t: number | undefined
 onMounted(async () => {
   carregar(); t = window.setInterval(carregar, 30000)
+  carregarPainelNotas(route.query.ver === 'painel-notas')
   try { guia.value = await api.get('/api/automacao/guia') } catch { /* sem acesso */ }
 })
 onBeforeUnmount(() => clearInterval(t))
@@ -147,6 +181,42 @@ const PERFIL: Record<string, string> = { fiscal: 'Fiscal (produção aguarda aut
             <ul><li v-for="(c, i) in p.correcoes" :key="i">{{ c }}</li></ul>
           </div>
         </details>
+      </template>
+    </CtCard>
+
+    <CtCard id="painel-notas" titulo="Painel de Notas Fiscais" icone="fila"
+            sub="Notas de cada empresa no painel Lucros, Pro-labore e Notas Fiscais, comparadas com o cadastro da Central. A revisão é diária: empresa que entra ou sai do painel aparece aqui e no quadro de Alertas. Calendário do escritório: NFS-e no dia 19, NF-e no dia 20.">
+      <template #acoes>
+        <select v-model="pnFiltro" class="ct-input sm mr-2" style="width:auto">
+          <option value="pendentes">Novidades e pendências</option><option value="novidades">Só novidades</option><option value="todas">Todas as notas</option>
+        </select>
+        <button class="ct-btn sm" @click="carregarPainelNotas()"><Icon nome="busca" />Atualizar</button>
+      </template>
+      <p v-if="!pn?.notas?.length" class="text-sm" style="color:var(--ct-muted)">A revisão diária ainda não trouxe o painel.</p>
+      <template v-else>
+        <div class="kpis">
+          <div><b>{{ pnResumo.ativas }}</b><span>notas ativas no painel</span></div>
+          <div :class="pnResumo.novidades ? 'warn' : ''"><b>{{ pnResumo.novidades }}</b><span>entradas ou saídas a revisar</span></div>
+          <div :class="pnResumo.pendentes ? 'warn' : 'ok'"><b>{{ pnResumo.pendentes }}</b><span>empresas com cadastro a ajustar</span></div>
+          <div :class="pnResumo.semCert ? 'warn' : 'ok'"><b>{{ pnResumo.semCert }}</b><span>sem certificado A1</span></div>
+        </div>
+        <small style="color:var(--ct-muted)">Última revisão do painel: {{ pn.ultima_revisao ? dataHoraBR(pn.ultima_revisao) : '—' }}</small>
+        <div class="ct-table-wrap mt-2"><table class="ct-table">
+          <thead><tr><th>Empresa</th><th>Nota</th><th>Tomador</th><th class="n">Valor mensal</th><th>Situação</th><th>O que falta na Central</th><th></th></tr></thead>
+          <tbody>
+            <tr v-for="n in pnLinhas" :key="n.id">
+              <td><b>{{ n.razao || cnpjF(n.cnpj_emissor) }}</b><br><small class="mono">{{ cnpjF(n.cnpj_emissor) }}</small><small v-if="n.grupo"> · {{ n.grupo }}</small></td>
+              <td>{{ n.tipo_nome }}<br><small v-if="n.dia_programacao">dia {{ n.dia_programacao }}</small></td>
+              <td>{{ n.tomador || '—' }}<br><small v-if="n.tomador_cnpj" class="mono">{{ cnpjF(n.tomador_cnpj) }}</small></td>
+              <td class="n">{{ moeda(n.valor) }}</td>
+              <td><span v-if="n.novidade" class="ct-chip st st-aviso">{{ n.novidade === 'nova' ? 'Nova no painel' : 'Saiu do painel' }}</span>
+                <span v-else class="ct-chip st" :class="n.situacao !== 'ativa' ? 'st-neutro' : n.pendencias.length ? 'st-aviso' : 'st-ok'">{{ n.situacao === 'ativa' && !n.pendencias.length ? 'Pronta' : SIT[n.situacao] }}</span></td>
+              <td><ul v-if="n.pendencias.length" class="pend"><li v-for="(p, i) in n.pendencias" :key="i">{{ p }}</li></ul><span v-else>—</span></td>
+              <td><button v-if="n.novidade" class="ct-btn sm" title="Tira o aviso do quadro de Alertas" @click="revisarNota(n)">Revisado</button>
+                <router-link v-else-if="n.emissor_id" class="ct-btn sm" to="/cadastros/emissores">Emissor</router-link></td>
+            </tr>
+            <tr v-if="!pnLinhas.length"><td colspan="7" class="vazio">Nada pendente: todas as notas do painel estão prontas na Central.</td></tr>
+          </tbody></table></div>
       </template>
     </CtCard>
 
