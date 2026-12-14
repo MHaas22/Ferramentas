@@ -20,8 +20,11 @@ Por isso:
 
 | Item | Como chega ao servidor novo |
 |---|---|
-| Código (backend, frontend, XSD, scripts) | `git clone https://github.com/MHaas22/Ferramentas.git C:\CTPrice\Ferramentas` |
+| Código (backend, frontend, XSD da NFS-e, scripts) | `git clone https://github.com/MHaas22/Ferramentas.git C:\CTPrice\Ferramentas` |
 | Banco, XML/DANFE e `.env` (com MASTER_KEY e senhas) | pacote `central-migracao-*.zip`, gerado por `exportar-pacote.ps1` |
+| XSD oficiais da NF-e (`xsd\*.xsd`, fora do git) | mesmo pacote, pasta `xsd-oficiais` |
+| Configurações que estão no ambiente dos serviços NSSM e não no `.env` (ex.: `RESP_TEC_*`, `SEFAZ_CA_BUNDLE`) | mesmo pacote, `servicos-ambiente.env`; o instalador grava no `.env` |
+| Cadeia confiável da SEFAZ (arquivo de `SEFAZ_CA_BUNDLE`) | mesmo pacote, pasta `sefaz-ca`; se faltar, o instalador gera com `gerar-cadeia-sefaz.ps1` |
 | `C:\CTPrice\segredos` | cópia manual |
 | `nssm.exe` e a pasta `win-acme` | cópia de `C:\CTPrice\bin\nssm.exe` e `C:\CTPrice\win-acme`, ou download oficial |
 
@@ -61,11 +64,31 @@ O script pede a senha do superusuário `postgres` **do servidor novo** (a pessoa
 3. Cria o ambiente Python e o frontend.
 4. Cria o usuário e o banco `ctprice`.
 5. Restaura o banco (tudo ou nada) e os arquivos das notas.
-6. Roda as migrações.
-7. Instala os serviços: **API ligada, worker desativado e pausado**.
+6. Devolve os XSD oficiais da NF-e e a cadeia SEFAZ (ou gera uma nova).
+7. Roda as migrações.
+8. Instala os serviços: **API ligada, worker desativado e pausado**.
+9. Roda `verificar_transmissao.py`, que só lê e testa (ver abaixo).
+
+#### Os três itens que bloqueiam a NF-e
+Na migração de 14/12/2026 a NFS-e funcionou de primeira, mas a NF-e parou três vezes por itens que não estavam no
+`.env` nem no git. Agora o kit leva os três; se algum faltar, `verificar_transmissao.py` mostra um AVISO:
+
+| Sintoma na Central | Causa | Como resolver |
+|---|---|---|
+| NF-e bloqueada: "XSD oficial (nfe_v4.00.xsd) ausente em XSD_DIR" | XSD da NF-e não estão em `xsd\` | baixar o PL vigente no Portal NF-e (`xsd\LEIA-ME.txt`); os hashes precisam bater com os registrados no banco |
+| NF-e bloqueada: "Responsável técnico (RESP_TEC_…) não configurado" | `RESP_TEC_*` vazios | preencher no `.env` (ver `.env.example`) |
+| NF-e em "resultado incerto" com `CERTIFICATE_VERIFY_FAILED` | Python sem a raiz ICP-Brasil da SEFAZ-MS | `gerar-cadeia-sefaz.ps1` |
+
+Uma NF-e bloqueada antes de assinar pode ser descartada, sem efeito fiscal. Em "resultado incerto", a Central consulta
+pela chave; se a SEFAZ responder 217 (não consta), um admin usa "Reenviar o mesmo XML" (mesmo número e chave).
+Depois de mudar o `.env`, reinicie a API e o worker. Para rodar a conferência à mão:
+```powershell
+C:\CTPrice\Ferramentas\central-fiscal-ctprice\.venv\Scripts\python.exe C:\CTPrice\Ferramentas\central-fiscal-ctprice\scripts\migracao\verificar_transmissao.py
+```
 
 ### 4. Servidor novo: conferir (ainda com o DNS no servidor antigo)
 - `http://127.0.0.1:8000/api/health` responde `{"ok":true,...}`.
+- A conferência do passo 9 do instalador termina com "Tudo certo para transmitir" (sem AVISOS).
 - No navegador **do servidor novo**, em `http://127.0.0.1:8000`, entre e confira:
   - emissores e certificados (Cadastros › Emissores);
   - programações;
@@ -94,7 +117,7 @@ Antes disso, deixe pronto: Apache instalado como serviço, portas 80/443 liberad
    ```powershell
    powershell -ExecutionPolicy Bypass -File C:\CTPrice\Ferramentas\central-fiscal-ctprice\scripts\migracao\publicar-https.ps1 -Dominio ctprice-nfse.duckdns.org -IpPublico <IP do servidor novo>
    ```
-7. **Servidor novo**: ligar o worker, só agora.
+7. **Servidor novo**: ligar o worker, só agora. Antes, rode `verificar_transmissao.py` e resolva qualquer AVISO.
    ```powershell
    & C:\CTPrice\bin\nssm.exe set CTPriceNFSeWorker AppEnvironmentExtra STORAGE_DIR=C:\CTPrice\Ferramentas\central-fiscal-ctprice\storage XSD_DIR=C:\CTPrice\Ferramentas\central-fiscal-ctprice\xsd FRONTEND_DIST=C:\CTPrice\Ferramentas\central-fiscal-ctprice\frontend\dist PYTHONUTF8=1 PYTHONUNBUFFERED=1
    Set-Service CTPriceNFSeWorker -StartupType Automatic
