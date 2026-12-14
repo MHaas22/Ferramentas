@@ -57,6 +57,8 @@ Ele também serve para uma atualização manual.
 2. Só altere com lei ou decreto publicado e em vigor. Atualize `atualizado_em` e `fontes`.
 3. **Mudança agendada: alíquota modal de 19% a partir de 11/03/2027.** A Lei nº 6.666, de 10/12/2026 (DOE-MS 11/12/2026),
    dá nova redação ao art. 41, III, da Lei nº 1.810/1997 (19%), com efeitos 90 dias após a publicação (art. 4º, I).
+   - Decisão do usuário (14/12/2026): trocar para 19% somente quando a alíquota estiver valendo de fato; até lá,
+     sem alíquota por data na página.
    - Até 10/03/2027, mantenha `aliquota_interna` em 17.
    - Na primeira rotina em ou depois de 11/03/2027: confira se a data não foi alterada (prorrogação, decreto ou nova lei);
      então mude `aliquota_interna` para 19, `fontes.aliquota_interna` para "Lei Estadual nº 1.810/1997, art. 41, III (redação da Lei nº 6.666/2026, efeitos a partir de 11/03/2027)",
