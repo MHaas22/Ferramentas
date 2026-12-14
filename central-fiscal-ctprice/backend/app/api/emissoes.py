@@ -50,11 +50,14 @@ def _job_out(db: Session, j: EmissionJob, completo: bool = False) -> dict:
 
 @router.get("/emissoes")
 def listar(status: str | None = None, issuer_id: uuid.UUID | None = None, competencia: dt.date | None = None,
-           q: str | None = None, limit: int = Query(200, le=1000), offset: int = 0,
+           q: str | None = None, email: str | None = None, limit: int = Query(200, le=1000), offset: int = 0,
            ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
     st = select(EmissionJob).where(EmissionJob.tenant_id == ctx.tenant_id)
     if status:
         st = st.where(EmissionJob.status.in_(status.split(",")))
+    if email == "falhou":  # alerta "e-mail(s) com falha de envio" do Painel
+        st = st.where(EmissionJob.modelo == "NFSE", EmissionJob.document_id.in_(
+            select(EmailJob.document_id).where(EmailJob.tenant_id == ctx.tenant_id, EmailJob.status == "falhou")))
     if issuer_id:
         st = st.where(EmissionJob.issuer_id == issuer_id)
     if competencia:

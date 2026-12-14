@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { abrirHtml, api, baixar, qs } from '../../api'
 import CtCard from '../../components/CtCard.vue'
 import Modal from '../../components/Modal.vue'
@@ -18,6 +19,12 @@ const GRUPOS = [
   { id: 'autorizado', rotulo: 'Autorizados' }, { id: 'encerrado', rotulo: 'Encerrados (MDF-e)' }, { id: 'cancelado,descartado', rotulo: 'Cancelados' },
 ]
 const f = reactive({ modelo: '', status: '', issuer_id: '', q: '' })
+// botão dos alertas do Painel: /dfe/documentos?modelo=55&status=... abre já filtrado
+const route = useRoute()
+watch(() => [route.query.modelo, route.query.status], ([m, s]) => {
+  if (typeof m === 'string') f.modelo = m
+  if (typeof s === 'string') f.status = s
+}, { immediate: true })
 const lista = ref<any[]>([]), total = ref(0)
 async function carregar() {
   try { const r = await api.get('/api/dfe' + qs(f)); lista.value = r.itens; total.value = r.total } catch (e) { falha(e) }
@@ -151,6 +158,7 @@ const TIPOS_EV: Record<string, string> = { '110111': 'Cancelamento', '110110': '
       <button v-if="det.status === 'autorizado' && det.modelo === '58'" class="ct-btn sm" @click="ev.tipo = '110114'">Incluir condutor</button>
       <button v-if="['55','65'].includes(det.modelo) && ['pendente','aguardando_aprovacao'].includes(det.status) && !det.tem_xml" class="ct-btn sm" @click="cont = ' '">{{ det.modelo === '55' ? 'Emitir na SVC-RS (contingência)' : 'Emitir em contingência' }}</button>
       <button v-if="['rascunho','aguardando_aprovacao','pendente','bloqueado','rejeitado'].includes(det.status) && !det.transmitido_em" class="ct-btn sm perigo" @click="acao('descartar', 'Descartado (sem efeito fiscal).')">Descartar</button>
+      <button v-else-if="det.ambiente === 'homologacao' && ['bloqueado','rejeitado'].includes(det.status)" class="ct-btn sm perigo" title="Homologação não tem validade jurídica" @click="acao('descartar', 'Erro de homologação descartado: sai da lista e do alerta.')">Descartar (homologação)</button>
     </div>
     <div v-if="ev.tipo === '110112'" class="mt-4">
       <Aviso tipo="warn">Encerramento informa o fim do percurso. Depois dele o MDF-e não pode ser cancelado.</Aviso>

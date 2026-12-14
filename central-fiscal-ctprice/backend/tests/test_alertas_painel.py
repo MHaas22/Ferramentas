@@ -1,0 +1,44 @@
+"""Quadro de Alertas do Painel: cada alerta traz o caminho da tela onde se resolve — dados FICTÍCIOS."""
+from __future__ import annotations
+
+import datetime as dt
+import uuid
+
+from app.models import Certificate, EmailJob, utcnow
+
+from .conftest import criar_usuario, login
+
+
+def _alerta(client, h, comeco: str) -> dict:
+    return next(a for a in client.get("/api/dashboard", headers=h).json()["alertas"] if comeco in a["texto"])
+
+
+def test_alertas_levam_a_tela_do_problema(client, db, cenario):
+    t, i = cenario["tenant"].id, cenario["issuer"]
+    criar_usuario(db, t)
+    h = login(client, tenant_id=t)
+    # nota autorizada cujo e-mail falhou: o alerta abre a fila só com essas notas
+    corpo = {"issuer_id": str(i.id), "customer_id": str(cenario["customer"].id),
+             "service_profile_id": str(cenario["service"].id), "valor": "250.00", "competencia": "2026-11-01"}
+    j = client.post("/api/emissoes/avulsa", headers=h, json=corpo).json()
+    client.post(f"/api/emissoes/{j['id']}/enviar-para-aprovacao", headers=h)
+    client.post(f"/api/emissoes/{j['id']}/aprovar", headers=h)
+    from app.services import emission
+    assert emission.processar_um(db).status == "autorizado"
+    outra = client.post("/api/emissoes/avulsa", headers=h, json=corpo).json()  # sem e-mail: fica fora do filtro
+    did = client.get(f"/api/emissoes/{j['id']}", headers=h).json()["documento"]["id"]
+    db.add(EmailJob(tenant_id=t, document_id=uuid.UUID(did), destinatarios="contato@exemplo.com.br",
+                    idempotency_key=f"teste-falhou-{did}", status="falhou", ultimo_erro="SMTP recusou"))
+    db.add(Certificate(tenant_id=t, issuer_id=i.id, pfx_enc=b"x", senha_enc=b"x", subject="CN=TESTE",
+                       not_before=utcnow() - dt.timedelta(days=360), not_after=utcnow() + dt.timedelta(days=5),
+                       fingerprint_sha256="1" * 64))
+    db.commit()
+
+    email = _alerta(client, h, "e-mail(s) com falha")
+    assert email["link"] == "/emissoes?status=&email=falhou"
+    ids = [x["id"] for x in client.get("/api/emissoes?email=falhou", headers=h).json()["itens"]]
+    assert ids == [j["id"]] and outra["id"] not in ids
+    cert = _alerta(client, h, "Certificado de")
+    assert cert["link"] == f"/cadastros/emissores?certificado={i.id}" and cert["acao"] == "Trocar certificado"
+    assert _alerta(client, h, "Worker de emissão")["link"] == "/administracao/sistema"  # sem worker nos testes
+    assert all(a.get("link") and a.get("acao") for a in client.get("/api/dashboard", headers=h).json()["alertas"])

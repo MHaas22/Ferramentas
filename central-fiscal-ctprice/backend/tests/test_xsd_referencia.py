@@ -189,8 +189,13 @@ def test_dps_perfil_assinatura_exc_c14n_e_ptottribsn(db, cenario):
 
 
 def test_me_epp_sem_ptottribsn_bloqueia_antes_de_numerar(db, cenario):
-    cenario["issuer"].p_tot_trib_sn = None
+    # pelo ORM o % é preenchido pela atividade; aqui o campo é apagado direto no banco para testar a trava
+    from sqlalchemy import update
+
+    from app.models import Issuer
+    db.execute(update(Issuer).where(Issuer.id == cenario["issuer"].id).values(p_tot_trib_sn=None))
     db.commit()
+    db.expire_all()
     emission.agendar(db, AGORA)
     assert emission.processar_um(db, fabrica(), agora=AGORA) is None  # nada vai para a fila
     job = db.query(EmissionJob).one()

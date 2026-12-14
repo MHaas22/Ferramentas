@@ -9,3 +9,4 @@ backups/
 *.p12
 *.pem
 xsd/*.xsd
+.venv/

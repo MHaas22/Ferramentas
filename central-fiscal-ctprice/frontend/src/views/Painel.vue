@@ -5,6 +5,10 @@ import CtCard from '../components/CtCard.vue'
 import Icon from '../components/Icon.vue'
 import { brl, competenciaBR, dataBR } from '../format'
 import { falha, liberado, moduloDfe } from '../store'
+import { abaLiberada } from '../router'
+
+// Botão de cada alerta: leva à tela onde ele se resolve (só se o usuário tem acesso a ela)
+const linkDoAlerta = (a: any) => (a.link && abaLiberada(String(a.link).split('?')[0]) ? a.link : '')
 
 const d = ref<any>(null)
 let timer: number | undefined
@@ -36,6 +40,8 @@ const diaSemana = (iso: string) => SEMANA[new Date(iso + 'T12:00:00').getDay()]
 onMounted(() => { carregar(); timer = window.setInterval(carregar, 60000) })
 onBeforeUnmount(() => clearInterval(timer))
 const n = (k: string) => d.value?.por_status?.[k] || 0
+// Certificados: só os que vencem em até 30 dias (ou já vencidos)
+const certVencendo = computed(() => (d.value?.certificados || []).filter((c: any) => c.dias <= 30))
 </script>
 
 <template>
@@ -77,21 +83,25 @@ const n = (k: string) => d.value?.por_status?.[k] || 0
     <CtCard titulo="Alertas" sub="Situações que pedem atenção." icone="alerta">
       <div v-if="!d.alertas.length" class="ct-info"><Icon nome="check" /><span>Tudo em ordem. Worker ativo e fila sem pendências críticas.</span></div>
       <ul v-else class="grid gap-2">
-        <li v-for="(a, i) in d.alertas" :key="i" :class="a.nivel === 'erro' ? 'ct-alert' : 'ct-warn'" style="font-weight:600">{{ a.texto }}</li>
+        <li v-for="(a, i) in d.alertas" :key="i" class="alerta" :class="a.nivel === 'erro' ? 'ct-alert' : 'ct-warn'">
+          <span>{{ a.texto }}</span>
+          <router-link v-if="linkDoAlerta(a)" :to="linkDoAlerta(a)" class="ct-btn sm">{{ a.acao || 'Abrir' }} →</router-link>
+        </li>
       </ul>
       <p class="text-sm mt-3" style="color:var(--ct-muted)">
         Worker de emissão: <b :style="{ color: d.worker_ativo ? 'var(--ct-ok)' : 'var(--ct-bad)' }">{{ d.worker_ativo ? 'ativo' : 'sem sinal' }}</b>
       </p>
     </CtCard>
 
-    <CtCard titulo="Certificados digitais" sub="Vencimento dos certificados A1 dos emissores." icone="certificado">
+    <CtCard titulo="Certificados digitais" sub="Certificados A1 que vencem nos próximos 30 dias." icone="certificado">
       <div class="ct-table-wrap">
         <table class="ct-table">
-          <thead><tr><th>Emissor</th><th>Validade</th><th class="n">Dias</th></tr></thead>
+          <thead><tr><th>Emissor</th><th>Validade</th><th class="n">Dias</th><th></th></tr></thead>
           <tbody>
-            <tr v-for="(c, i) in d.certificados" :key="i"><td>{{ c.emissor }}</td><td>{{ dataBR(c.validade) }}</td>
-              <td class="n"><span class="ct-chip st" :class="c.dias < 0 ? 'st-erro' : c.alerta ? 'st-aviso' : 'st-ok'">{{ c.dias }}</span></td></tr>
-            <tr v-if="!d.certificados.length"><td colspan="3" class="vazio">Nenhum certificado enviado (no ambiente simulado não é necessário).</td></tr>
+            <tr v-for="(c, i) in certVencendo" :key="i"><td>{{ c.emissor }}</td><td>{{ dataBR(c.validade) }}</td>
+              <td class="n"><span class="ct-chip st" :class="c.dias < 0 ? 'st-erro' : 'st-aviso'">{{ c.dias }}</span></td>
+              <td><router-link class="ct-btn sm" :to="`/cadastros/emissores?certificado=${c.issuer_id}`">Trocar</router-link></td></tr>
+            <tr v-if="!certVencendo.length"><td colspan="4" class="vazio">Nenhum certificado vence nos próximos 30 dias ({{ d.certificados.length }} em dia).</td></tr>
           </tbody>
         </table>
       </div>
@@ -100,6 +110,8 @@ const n = (k: string) => d.value?.por_status?.[k] || 0
 </template>
 
 <style scoped>
+.alerta { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-weight: 600 }
+.alerta .ct-btn { flex-shrink: 0; white-space: nowrap }
 .datas { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px }
 .datas li { display: grid; grid-template-columns: 92px 34px 1fr auto; gap: 8px; align-items: center; padding: 8px 10px;
   border: 1px solid var(--ct-line, #e2e8e4); border-radius: 10px; font-size: 14px }

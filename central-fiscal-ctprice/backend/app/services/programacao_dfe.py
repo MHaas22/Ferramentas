@@ -15,7 +15,7 @@ from __future__ import annotations
 import copy
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from ..fiscal import dfe
@@ -160,16 +160,26 @@ ESPELHO = {"autorizado": "autorizado", "encerrado": "autorizado", "rejeitado": "
 
 
 def sincronizar(db: Session) -> int:
-    """Espelha no job o resultado do documento DF-e (a fila DF-e é quem transmite e consulta)."""
+    """Espelha no job o resultado do documento DF-e (a fila DF-e é quem transmite e consulta).
+
+    Depois de autorizado, espelha também o cancelamento feito na tela da nota: sem isso a emissão da
+    programação seguia "Autorizada" na fila de emissão com a nota já cancelada."""
     n = 0
     q = select(EmissionJob, DfeDocument).join(DfeDocument, DfeDocument.id == EmissionJob.document_id).where(
-        EmissionJob.modelo != "NFSE", EmissionJob.status == "transmitindo")
+        EmissionJob.modelo != "NFSE",
+        or_(EmissionJob.status == "transmitindo",
+            and_(EmissionJob.status == "autorizado", DfeDocument.status == "cancelado")))
     for job, doc in db.execute(q).all():
         novo = ESPELHO.get(doc.status)
-        if not novo:
+        if not novo or novo == job.status:
             continue
+        if job.status == "autorizado":  # cancelamento posterior à autorização
+            from .emission import tz
+            quando = f" em {doc.cancelado_em.astimezone(tz()):%d/%m/%Y %H:%M}" if doc.cancelado_em else ""
+            job.status_motivo = f"{nome(job.modelo)} cancelada{quando}"
+        else:
+            job.status_motivo = None if novo == "autorizado" else (doc.status_motivo or doc.status)[:600]
         job.status = novo
-        job.status_motivo = None if novo == "autorizado" else (doc.status_motivo or doc.status)[:600]
         n += 1
         audit.registrar(db, "job.dfe_resultado", tenant_id=job.tenant_id, entidade="emission_job", entidade_id=job.id,
                         detalhes={"status": novo, "chave": doc.chave})

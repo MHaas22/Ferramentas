@@ -1,6 +1,8 @@
 """Automação por chave: cria chave, envia cliente e programação, simula, reajusta e revoga."""
 from decimal import Decimal
 
+import pytest
+
 from app.models import AutomationLog, Customer, RecurrenceAdjustment, RecurrenceRule
 from tests.conftest import criar_usuario, login
 from tests.test_importacao_cadastros import receita  # noqa: F401  (Receita/CEP simulados)
@@ -279,3 +281,115 @@ def test_nota_preparar_nfse(client, db, cenario):
     # serviço que o emissor não presta: depende da Central (ativar serviço muda a tributação)
     r = _exec(client, k, [{"acao": "nota.verificar", "dados": {**pac, "codigo_servico": "01.01"}}])["resultados"][0]
     assert any(p["link"] == "/cadastros/servicos" for p in r["depende_da_central"]), r
+
+
+# ----------------------------------------------------------------------------- emissor cadastrado automaticamente
+LIVRARIA_MS, EMPRESA_DF = "11444777000161", "00000000000191"
+
+
+@pytest.fixture
+def receita_ms(monkeypatch, receita):  # noqa: F811
+    """Receita simulada: além da Petrobras (RJ), uma livraria de MS no Simples e uma empresa do DF fora do Simples."""
+    from app.services import cnpj_publico
+    from tests.test_consulta_cnpj import BRASILAPI, Resp
+    base = {**BRASILAPI, "cnaes_secundarios": [], "natureza_juridica": "Sociedade Empresária Limitada"}
+    dados = {
+        LIVRARIA_MS: {**base, "cnpj": LIVRARIA_MS, "uf": "MS", "municipio": "CAMPO GRANDE", "codigo_municipio_ibge": 5002704,
+                      "cep": "79002000", "logradouro": "14 DE JULHO", "bairro": "CENTRO", "numero": "100",
+                      "razao_social": "LIVRARIA EXEMPLO LTDA", "nome_fantasia": "LIVRARIA EXEMPLO",
+                      "opcao_pelo_simples": True, "opcao_pelo_mei": False, "cnae_fiscal": 4761001,
+                      "cnae_fiscal_descricao": "Comércio varejista de livros", "porte": "MICRO EMPRESA"},
+        EMPRESA_DF: {**base, "cnpj": EMPRESA_DF, "uf": "DF", "municipio": "BRASILIA", "codigo_municipio_ibge": 5300108,
+                     "cep": "70040912", "razao_social": "EMPRESA EXEMPLO DF SA", "nome_fantasia": "EXEMPLO DF",
+                     "opcao_pelo_simples": False, "opcao_pelo_mei": False, "cnae_fiscal": 6201501,
+                     "cnae_fiscal_descricao": "Desenvolvimento de programas de computador sob encomenda"},
+    }
+    anterior = cnpj_publico._http_get
+
+    def get(url, t):
+        for cnpj, d in dados.items():
+            if "brasilapi" in url and cnpj in url:
+                return Resp(200, d)
+        return anterior(url, t)
+    cnpj_publico.limpar_cache()
+    monkeypatch.setattr(cnpj_publico, "_http_get", get)
+
+
+def _producao_no_servidor(monkeypatch, liberada: bool):
+    from app.api import cadastros
+    monkeypatch.setattr(cadastros, "producao_liberada_no_servidor", lambda: liberada)
+
+
+def test_nota_preparar_cadastra_emissor_de_ms_pela_receita(client, db, receita_ms, monkeypatch):
+    from app.models import Issuer
+    from app.models_fiscal import IssuerEnablement
+    _producao_no_servidor(monkeypatch, False)
+    fx, h, k = _fx_nfe(client, db)
+    pac = _pacote(fx, cnpj_emissor=LIVRARIA_MS)
+    pac["tomador"]["ind_ie_dest"] = "9"
+    # verificar: mostra o cadastro que será feito, sem gravar nada
+    r = _exec(client, k, [{"acao": "nota.verificar", "dados": pac}])["resultados"][0]
+    assert r["ok"] and r["faltando_da_origem"] == [], r
+    item = next(i for i in r["checklist"] if i["item"] == "emissor" and i["ok"])
+    assert "LIVRARIA EXEMPLO" in item["mensagem"] and "CRT 1" in item["mensagem"], item
+    ie = [p for p in r["depende_da_central"] if "Inscrição estadual" in p["mensagem"]]
+    assert ie and "SEFAZ-MS" in ie[0]["como_resolver"], r["depende_da_central"]
+    assert db.query(Issuer).filter_by(cnpj=LIVRARIA_MS).count() == 0
+    # preparar: grava emissor, destinatário e produto; a programação espera a IE (vem com o certificado)
+    r = _exec(client, k, [{"ref": "502", "acao": "nota.preparar", "dados": pac}])["resultados"][0]
+    assert not r["ok"] and r["orientacao"]["quem"] == "central", r
+    g = r["gravado"]
+    assert g["emissor"]["acao_feita"] == "criar" and g["emissor"]["crt"] == "1" and g["destinatario"] and g["produtos"], g
+    em = db.query(Issuer).filter_by(cnpj=LIVRARIA_MS).one()
+    assert (em.uf, em.op_simples_nacional, em.ambiente, em.producao_autorizada) == ("MS", "3", "simulado", False)
+    assert {x.ambiente for x in db.query(IssuerEnablement).filter_by(issuer_id=em.id, modelo="55")} == {"simulado",
+                                                                                                       "homologacao"}
+    assert db.query(RecurrenceRule).filter_by(external_id="APOSTILAS-502").count() == 0
+    assert any("confira com o contador" in a for a in r["avisos"]), r["avisos"]
+    pn = client.get("/api/automacao/painel", headers=h).json()
+    assert any("Inscrição estadual" in p["mensagem"] for p in pn["pendencias"][0]["pendentes"]), pn["pendencias"]
+    # a IE chega (como no envio do certificado) e a equipe reprocessa: a programação é criada no emissor novo
+    em.inscricao_estadual = "283456789"
+    db.commit()
+    rr = client.post(f"/api/automacao/registro/{pn['pendencias'][0]['id']}/reprocessar", headers=h).json()
+    assert rr["ok"], rr
+    assert db.query(RecurrenceRule).filter_by(external_id="APOSTILAS-502").one().issuer_id == em.id
+    assert db.query(Issuer).filter_by(cnpj=LIVRARIA_MS).count() == 1
+
+
+def test_emissor_automatico_nasce_em_producao_como_na_tela(client, db, receita_ms, monkeypatch):
+    from app.models import AuditLog, Issuer
+    _producao_no_servidor(monkeypatch, True)
+    fx, h, k = _fx_nfe(client, db)
+    pac = _pacote(fx, cnpj_emissor=LIVRARIA_MS)
+    pac["tomador"]["ind_ie_dest"] = "9"
+    r = _exec(client, k, [{"acao": "nota.preparar", "dados": pac}])["resultados"][0]
+    assert r["gravado"]["emissor"]["producao_autorizada"] is True, r
+    em = db.query(Issuer).filter_by(cnpj=LIVRARIA_MS).one()
+    assert em.ambiente == "producao" and em.producao_autorizada and em.producao_autorizada_por is not None
+    log = db.query(AuditLog).filter_by(acao="emissor.criado", entidade_id=str(em.id)).one()
+    assert log.detalhes["origem"] == "automacao"
+
+
+def test_emissor_fora_de_ms_so_na_nfse_e_chave_fiscal_nao_cadastra(client, db, receita_ms, monkeypatch):
+    from app.models import Issuer
+    _producao_no_servidor(monkeypatch, False)
+    fx, h, k = _fx_nfe(client, db)
+    pac = _pacote(fx, cnpj_emissor=EMPRESA_DF, tomador={"cnpj": LIVRARIA_MS, "ind_ie_dest": "9"})
+    r = _exec(client, k, [{"acao": "nota.preparar", "dados": pac}])["resultados"][0]
+    assert not r["ok"] and r["orientacao"]["quem"] == "central" and "só atende empresa de MS" in r["erro"], r
+    assert "fora da Central" in r["orientacao"]["texto"]
+    assert db.query(Issuer).filter_by(cnpj=EMPRESA_DF).count() == 0
+    # NFS-e é nacional: a mesma empresa do DF é cadastrada
+    nfse = {"cnpj_emissor": EMPRESA_DF, "modelo": "NFSE", "id_externo": "SERV-DF", "destinatario": LIVRARIA_MS,
+            "servico": "01.01", "valor": "100.00", "programacao": {"dia": 5}}
+    r = _exec(client, k, [{"acao": "nota.preparar", "dados": nfse}])["resultados"][0]
+    assert r["gravado"]["emissor"]["acao_feita"] == "criar", r
+    em = db.query(Issuer).filter_by(cnpj=EMPRESA_DF).one()
+    assert em.uf == "DF" and em.op_simples_nacional == "1" and em.crt == "3"
+    # chave de perfil fiscal não cadastra emissor
+    kf = client.post("/api/automacao/chaves", json={"nome": "Fiscal", "perfil": "fiscal"}, headers=h).json()["chave"]
+    r = _exec(client, {"Authorization": "Bearer " + kf},
+              [{"acao": "nota.verificar", "dados": _pacote(fx, cnpj_emissor=LIVRARIA_MS)}])["resultados"][0]
+    assert any("perfil fiscal" in p["mensagem"] for p in r["depende_da_central"]), r["depende_da_central"]
+    assert db.query(Issuer).filter_by(cnpj=LIVRARIA_MS).count() == 0

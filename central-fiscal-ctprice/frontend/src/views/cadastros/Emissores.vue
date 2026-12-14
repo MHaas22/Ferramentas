@@ -176,11 +176,15 @@ async function producao(autorizar: boolean) {
 
 // Link "Corrigir em Cadastros" vindo da fila de emissão: abre o registro para edição
 const rota = useRoute(), roteador = useRouter()
-watch([emissores, () => rota.query.editar], () => {
+watch([emissores, () => rota.query.editar, () => rota.query.certificado], () => {
   const id = rota.query.editar
   const alvo = id && emissores.value.find((x: any) => x.id === id)
   if (alvo) { editar(alvo); roteador.replace({ query: {} }) }
-})
+  // alerta "Certificado de … vence" no Painel: abre o envio do certificado desse emissor
+  const idCert = rota.query.certificado
+  const alvoCert = idCert && emissores.value.find((x: any) => x.id === idCert)
+  if (alvoCert) { cert.emissor = alvoCert; roteador.replace({ query: {} }) }
+}, { immediate: true })
 </script>
 
 <template>

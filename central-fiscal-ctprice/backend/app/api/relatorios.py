@@ -43,7 +43,7 @@ def dashboard(ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
     for c, i in db.execute(select(Certificate, Issuer).join(Issuer, Issuer.id == Certificate.issuer_id)
                            .where(Certificate.tenant_id == t, Certificate.ativo.is_(True)).order_by(Certificate.not_after)):
         dias = (c.not_after - agora).days
-        certs.append({"emissor": i.razao_social, "validade": c.not_after.isoformat(), "dias": dias,
+        certs.append({"emissor": i.razao_social, "issuer_id": str(i.id), "validade": c.not_after.isoformat(), "dias": dias,
                       "alerta": dias <= s.alerta_certificado_dias})
     # próxima emissão programada
     proximas = []
@@ -60,22 +60,31 @@ def dashboard(ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
     worker_ok = any((agora - h.visto_em).total_seconds() < 3 * s.scheduler_interval_s for h in hb)
     fila_parada = db.scalar(select(func.count()).where(EmissionJob.tenant_id == t, EmissionJob.status == "pendente",
                                                        EmissionJob.next_attempt_at < agora - dt.timedelta(minutes=15))) or 0
+    # Cada alerta leva o caminho da tela onde se resolve (botão no quadro de Alertas do Painel), já filtrada.
     alertas = []
     if not worker_ok:
-        alertas.append({"nivel": "erro", "texto": "Worker de emissão sem sinal de vida — emissões automáticas paradas"})
+        alertas.append({"nivel": "erro", "texto": "Worker de emissão sem sinal de vida — emissões automáticas paradas",
+                        "link": "/administracao/sistema", "acao": "Ver o worker"})
     if fila_parada:
-        alertas.append({"nivel": "erro", "texto": f"{fila_parada} emissão(ões) pendente(s) há mais de 15 minutos"})
+        alertas.append({"nivel": "erro", "texto": f"{fila_parada} emissão(ões) pendente(s) há mais de 15 minutos",
+                        "link": "/emissoes?status=pendente,transmitindo", "acao": "Abrir a fila"})
     for k, txt in (("bloqueado", "bloqueada(s) — requer revisão"), ("resultado_incerto", "com resultado incerto"),
                    ("rejeitado", "rejeitada(s)"), ("aguardando_aprovacao", "aguardando aprovação")):
         if por_status.get(k):
-            alertas.append({"nivel": "aviso" if k == "aguardando_aprovacao" else "erro", "texto": f"{por_status[k]} emissão(ões) {txt}"})
+            aprovar_ = k == "aguardando_aprovacao"
+            alertas.append({"nivel": "aviso" if aprovar_ else "erro", "texto": f"{por_status[k]} emissão(ões) {txt}",
+                            "link": "/emissoes?status=" + ("aguardando_aprovacao,rascunho" if aprovar_
+                                                           else "bloqueado,resultado_incerto,rejeitado"),
+                            "acao": "Aprovar" if aprovar_ else "Ver emissões"})
     for c in certs:
         if c["alerta"]:
             alertas.append({"nivel": "aviso" if c["dias"] >= 0 else "erro",
-                            "texto": f"Certificado de {c['emissor']} " + (f"vence em {c['dias']} dia(s)" if c["dias"] >= 0 else "VENCIDO")})
+                            "texto": f"Certificado de {c['emissor']} " + (f"vence em {c['dias']} dia(s)" if c["dias"] >= 0 else "VENCIDO"),
+                            "link": f"/cadastros/emissores?certificado={c['issuer_id']}", "acao": "Trocar certificado"})
     falhas_email = db.scalar(select(func.count()).where(EmailJob.tenant_id == t, EmailJob.status == "falhou")) or 0
     if falhas_email:
-        alertas.append({"nivel": "aviso", "texto": f"{falhas_email} e-mail(s) com falha de envio"})
+        alertas.append({"nivel": "aviso", "texto": f"{falhas_email} e-mail(s) com falha de envio",
+                        "link": "/emissoes?status=&email=falhou", "acao": "Ver as notas"})
     from ..fiscal.dfe import pausa_geral
     from ..models_fiscal import DfeDocument as _D
     dfe_status = {f"{m}:{st}": n for m, st, n in db.execute(
@@ -83,11 +92,21 @@ def dashboard(ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
     dfe_mes = db.scalar(select(func.coalesce(func.sum(_D.valor_total), 0)).where(
         _D.tenant_id == t, _D.status == "autorizado",
         _D.dh_emi >= dt.datetime.combine(comp, dt.time.min, tzinfo=tz()))) or 0
-    for k, n in dfe_status.items():
-        if k.split(":")[1] in ("bloqueado", "resultado_incerto", "rejeitado"):
-            alertas.append({"nivel": "erro", "texto": f"{n} {('NF-e' if k.startswith('55') else 'NFC-e')} em '{k.split(':')[1]}'"})
+    nome_dfe = {"55": "NF-e", "65": "NFC-e", "57": "CT-e", "67": "CT-e OS", "58": "MDF-e"}
+    problemas = db.execute(select(_D.modelo, _D.ambiente, _D.status, func.count()).where(
+        _D.tenant_id == t, _D.status.in_(("bloqueado", "resultado_incerto", "rejeitado")))
+        .group_by(_D.modelo, _D.ambiente, _D.status)).all()
+    for modelo, amb, st_dfe, n in problemas:
+        homolog = amb == "homologacao"  # sem validade jurídica: aviso, e some ao descartar
+        alertas.append({"nivel": "aviso" if homolog else "erro",
+                        "texto": f"{n} {nome_dfe.get(modelo, modelo)} em '{st_dfe}'" + (" (homologação)" if homolog else ""),
+                        "link": f"/dfe/documentos?modelo={modelo}&status=bloqueado,resultado_incerto,rejeitado,denegado",
+                        "acao": "Ver as notas"})
     if pausa_geral(db):
-        alertas.insert(0, {"nivel": "erro", "texto": "PAUSA GERAL ATIVA — nenhuma transmissão está sendo feita"})
+        alertas.insert(0, {"nivel": "erro", "texto": "PAUSA GERAL ATIVA — nenhuma transmissão está sendo feita",
+                           "link": "/administracao/sistema", "acao": "Abrir a pausa geral"})
+    from ..services import painel_notas
+    alertas += painel_notas.alertas(db, t)
     return {
         "dfe_por_status": dfe_status, "dfe_autorizado_mes": str(dfe_mes), "pausa_geral": pausa_geral(db),
         "competencia": comp.isoformat(), "por_status": por_status,

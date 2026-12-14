@@ -1,0 +1,25 @@
+# Central Fiscal CT Price - __DOMINIO__ (HTTPS)
+# Copiado para C:\laragon\etc\apache2\sites-enabled\ctprice-nfse-443.conf por publicar-central.ps1
+<VirtualHost *:443>
+    ServerName __DOMINIO__
+    SSLEngine on
+    SSLCertificateFile    "C:/CTPrice/certs/__DOMINIO__-chain.pem"
+    SSLCertificateKeyFile "C:/CTPrice/certs/__DOMINIO__-key.pem"
+    SSLProtocol -all +TLSv1.2 +TLSv1.3
+
+    ProxyRequests Off
+    ProxyPreserveHost On
+    ProxyTimeout 180
+    RequestHeader set X-Forwarded-Proto "https"
+    ProxyPass        / http://127.0.0.1:8000/
+    ProxyPassReverse / http://127.0.0.1:8000/
+    LimitRequestBody 31457280
+
+    Header always set Strict-Transport-Security "max-age=31536000"
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set Referrer-Policy "same-origin"
+    Header always unset X-Powered-By
+
+    ErrorLog  "C:/CTPrice/logs/apache-nfse-erro.log"
+    CustomLog "C:/CTPrice/logs/apache-nfse-acesso.log" combined
+</VirtualHost>
