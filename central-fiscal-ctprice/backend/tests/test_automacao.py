@@ -143,3 +143,139 @@ def test_painel_pendencias_resolver_e_reprocessar(client, db, cenario):
     assert client.post(f"/api/automacao/registro/{novo}/resolver", headers=h).json()["ok"]
     pn = client.get("/api/automacao/painel", headers=h).json()
     assert pn["pendencias"] == [] and pn["situacao"] in ("ok", "atencao")
+
+
+# ----------------------------------------------------------------------------- pacote da nota (NF-e)
+def _fx_nfe(client, db):
+    from tests.fiscal_fixtures import cenario_fiscal
+    fx = cenario_fiscal(db)
+    h, k = _chave(client, db, fx, perfil="admin")
+    return fx, h, k
+
+
+def _pacote(fx, **extra):
+    p = {"cnpj_emissor": fx["issuer"].cnpj, "modelo": "NF-e", "id_externo": "APOSTILAS-502",
+         "tomador": {"cnpj": "33.000.167/0001-01", "id_externo": "502", "email": "Financeiro@Cliente.com.br"},
+         "itens": [{"codigo": "APOSTILA-01", "descricao": "APOSTILAS ESCOLARES", "ncm": "4901.10.00", "unidade": "un",
+                    "origem": 0, "quantidade": 1, "valor_unitario": "R$ 13.000,00"}],
+         "pagamento": "boleto", "tributacao": "ICMS IMUNE / PIS/COFINS IMUNE",
+         "programacao": {"dia": "5", "modo": "Automático", "data_inicio": "2026-01-01"}}
+    p.update(extra)
+    return p
+
+
+def test_requisitos_dizem_o_que_enviar(client, db):
+    fx, h, k = _fx_nfe(client, db)
+    r = client.get("/api/automacao/v1/requisitos?modelo=55", headers=k)
+    assert r.status_code == 200, r.text
+    m = r.json()["modelos"]["55"]
+    campos = " ".join(c["campo"] for c in m["enviar"])
+    assert "ind_ie_dest" in campos and "itens[].ncm" in campos and "pagamento.meio" in campos
+    assert any("Regra tributária" in c["item"] for c in m["na_central"])
+    assert m["exemplo"]["acao"] == "nota.preparar"
+    assert client.get("/api/automacao/v1/requisitos", headers={"Authorization": "Bearer x"}).status_code == 401
+    r = _exec(client, k, [{"acao": "nota.requisitos", "dados": {}}])
+    assert set(r["resultados"][0]["resultado"]["modelos"]) == {"NFSE", "55", "65"}
+
+
+def test_nota_verificar_aponta_o_que_falta_e_nao_grava(client, db):
+    fx, h, k = _fx_nfe(client, db)
+    # CNPJ sem inscrição estadual e sem ind_ie_dest: a origem precisa dizer se é contribuinte
+    r = _exec(client, k, [{"acao": "nota.verificar", "dados": _pacote(fx)}])["resultados"][0]
+    assert r["ok"] and r["pronto_para_emitir"] is False, r
+    assert [p["campo"] for p in r["faltando_da_origem"]] == ["destinatario.ind_ie_dest"], r["faltando_da_origem"]
+    # preparar com dado faltando: nada gravado, orientação para a origem
+    r = _exec(client, k, [{"acao": "nota.preparar", "dados": _pacote(fx)}])["resultados"][0]
+    assert not r["ok"] and r["orientacao"]["quem"] == "origem" and "Nada foi gravado" in r["orientacao"]["texto"]
+    assert db.query(Customer).filter_by(documento="33000167000101").count() == 0
+    assert db.query(RecurrenceRule).filter_by(external_id="APOSTILAS-502").count() == 0
+
+    # completo: correções de forma, nota de teste montada; falta só o que é da Central (certificado, produção)
+    pac = _pacote(fx)
+    pac["tomador"]["ind_ie_dest"] = "9"
+    r = _exec(client, k, [{"acao": "nota.verificar", "dados": pac}])["resultados"][0]
+    assert r["ok"] and r["faltando_da_origem"] == [], r["faltando_da_origem"]
+    txt = " | ".join(r["correcoes"])
+    assert "ind_final: 1" in txt and "15 (boleto" in txt and "13000.00" in txt, txt
+    assert r["valor_calculado"] == "13000.00" and r["itens_calculados"][0]["cfop"] == "5102"
+    assert {p["link"] for p in r["depende_da_central"]} == {"/cadastros/emissores", "/administracao/revisao"}
+    assert db.query(Customer).filter_by(documento="33000167000101").count() == 0
+    from app.models_fiscal import Product
+    assert db.query(Product).filter_by(codigo="APOSTILA-01").count() == 0
+
+
+def test_nota_preparar_grava_tudo_e_painel_mostra_o_que_falta(client, db):
+    fx, h, k = _fx_nfe(client, db)
+    pac = _pacote(fx)
+    pac["tomador"]["ind_ie_dest"] = "9"
+    r = _exec(client, k, [{"ref": "502", "acao": "nota.emitir", "dados": pac}])["resultados"][0]
+    assert r["ok"] and r["acao"] == "nota.preparar", r
+    assert "entendido como nota.preparar" in " ".join(r["correcoes"])
+    assert r["gravado"]["destinatario"]["acao_feita"] == "criar"
+    assert r["gravado"]["produtos"][0]["acao_feita"] == "criar"
+    assert r["pronto_para_emitir"] is False and "Ainda não emite" in r["emissao"]
+    from app.models_fiscal import Product
+    cli = db.query(Customer).filter_by(documento="33000167000101").one()
+    assert cli.ind_ie_dest == "9" and cli.external_id == "502" and cli.email == "financeiro@cliente.com.br"
+    p = db.query(Product).filter_by(codigo="APOSTILA-01").one()
+    assert p.ncm == "49011000" and p.unidade == "UN"
+    regra = db.query(RecurrenceRule).filter_by(external_id="APOSTILAS-502").one()
+    assert regra.modelo == "55" and regra.dia == 5 and regra.modo == "automatico" and regra.valor == Decimal("13000.00")
+    assert regra.dados_dfe["ind_final"] == "1" and regra.dados_dfe["pagamento"]["meio"] == "15"
+    # reenviar o mesmo pacote atualiza (não duplica)
+    r = _exec(client, k, [{"ref": "502", "acao": "nota.preparar", "dados": pac}])["resultados"][0]
+    assert r["ok"] and r["gravado"]["programacao"]["acao_feita"] == "atualizar"
+    assert db.query(RecurrenceRule).filter_by(external_id="APOSTILAS-502").count() == 1
+    pn = client.get("/api/automacao/painel", headers=h).json()
+    assert pn["pendencias"] == [] and pn["situacao"] == "atencao"
+    assert any("certificado" in i.lower() for i in pn["atencao"][0]["itens"]), pn["atencao"]
+
+
+def test_sem_regra_tributaria_vira_pendencia_e_reprocessa(client, db):
+    from tests.fiscal_fixtures import regra
+    fx, h, k = _fx_nfe(client, db)
+    pac = _pacote(fx, operacao="remessa", natureza_operacao="REMESSA DE MATERIAL")
+    pac["tomador"]["ind_ie_dest"] = "9"
+    r = _exec(client, k, [{"ref": "502", "acao": "nota.preparar", "dados": pac}])["resultados"][0]
+    assert not r["ok"] and r["orientacao"]["quem"] == "central" and r["orientacao"]["link"] == "/cadastros/regras", r
+    assert "ICMS IMUNE" in r["orientacao"]["texto"]
+    assert r["gravado"]["destinatario"] and r["gravado"]["produtos"] and not r["gravado"]["programacao"]
+    assert db.query(RecurrenceRule).filter_by(external_id="APOSTILAS-502").count() == 0
+    pn = client.get("/api/automacao/painel", headers=h).json()
+    assert pn["situacao"] == "erro" and pn["pendencias"][0]["orientacao"]["quem"] == "central"
+    assert any("regra" in p["mensagem"].lower() for p in pn["pendencias"][0]["pendentes"])
+    # a equipe aprova a regra na Central e reprocessa: a programação é criada com os dados já recebidos
+    regra(db, fx["tenant"], modelo="55", operacao="remessa", cfop="6949")
+    db.commit()
+    rr = client.post(f"/api/automacao/registro/{pn['pendencias'][0]['id']}/reprocessar", headers=h).json()
+    assert rr["ok"], rr
+    assert db.query(RecurrenceRule).filter_by(external_id="APOSTILAS-502").one().dados_dfe["operacao"] == "remessa"
+    assert client.get("/api/automacao/painel", headers=h).json()["pendencias"] == []
+
+
+def test_emissor_nao_cadastrado_diz_que_depende_da_central(client, db):
+    fx, h, k = _fx_nfe(client, db)
+    pac = _pacote(fx, cnpj_emissor="64.775.892/0001-85")
+    pac["tomador"]["ind_ie_dest"] = "9"
+    r = _exec(client, k, [{"acao": "nota.preparar", "dados": pac}])["resultados"][0]
+    assert not r["ok"] and r["orientacao"]["quem"] == "central" and r["orientacao"]["link"] == "/cadastros/emissores"
+    # mesmo sem emissor, o destinatário é conferido na Receita para a origem saber se o CNPJ está certo
+    assert any(i["ok"] and "PETROLEO" in i["mensagem"] for i in r["checklist"]), r["checklist"]
+    assert r["faltando_da_origem"] == []
+
+
+def test_nota_preparar_nfse(client, db, cenario):
+    h, k = _chave(client, db, cenario)
+    pac = {"cnpj_emissor": cenario["issuer"].cnpj, "modelo": "nfse", "id_externo": "SERV-77",
+           "destinatario": "33.000.167/0001-01", "codigo_servico": "17.19", "valor_mensal": "R$ 800,00",
+           "programacao": {"dia": 7, "modo": "automatico"}}
+    r = _exec(client, k, [{"acao": "nota.verificar", "dados": pac}])["resultados"][0]
+    assert r["ok"] and r["faltando_da_origem"] == [], r
+    assert any(i["ok"] and i["item"] == "nota_teste" for i in r["checklist"]), r["checklist"]
+    r = _exec(client, k, [{"acao": "nota.preparar", "dados": pac}])["resultados"][0]
+    assert r["ok"] and r["gravado"]["programacao"]["acao_feita"] == "criar", r
+    regra = db.query(RecurrenceRule).filter_by(external_id="SERV-77").one()
+    assert regra.modelo == "NFSE" and regra.valor == Decimal("800.00") and regra.dia == 7
+    # serviço que o emissor não presta: depende da Central (ativar serviço muda a tributação)
+    r = _exec(client, k, [{"acao": "nota.verificar", "dados": {**pac, "codigo_servico": "01.01"}}])["resultados"][0]
+    assert any(p["link"] == "/cadastros/servicos" for p in r["depende_da_central"]), r

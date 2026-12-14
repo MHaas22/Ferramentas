@@ -64,17 +64,19 @@ async function revogar(k: any) {
 const base = computed(() => window.location.origin)
 const exemplo = computed(() => JSON.stringify({
   simular: false,
-  comandos: (guia.value?.comandos || []).filter((c: any) => ['cliente.salvar', 'programacao.salvar'].includes(c.acao))
-    .map((c: any, i: number) => ({ ref: String(i + 1), acao: c.acao, dados: c.exemplo })),
+  comandos: (guia.value?.comandos || []).filter((c: any) => c.acao === 'nota.verificar')
+    .map((c: any) => ({ ref: '1', acao: 'nota.preparar', dados: c.exemplo })),
 }, null, 2))
 const instrucoes = computed(() => `Central Fiscal CT Price — automação
 Base: ${base.value}
 Cabeçalho: Authorization: Bearer <CHAVE>
-1. GET  /api/automacao/v1/ping       → confere a chave e lista os emissores
-2. GET  /api/automacao/v1/comandos   → catálogo de comandos e campos
-3. POST /api/automacao/v1/executar   → {"comandos": [{"ref", "acao", "dados"}], "simular": false}
-Ordem: cliente.salvar e produto.salvar antes de programacao.salvar. Use "simular": true para só analisar.
-Cada resultado traz ok, erro, avisos e a análise (nota de teste da NFS-e, próximas datas).`)
+1. GET  /api/automacao/v1/ping        → confere a chave e lista os emissores
+2. GET  /api/automacao/v1/requisitos  → O QUE ENVIAR para emitir cada nota (NFS-e, NF-e, NFC-e) + exemplo
+3. POST /api/automacao/v1/executar    → {"comandos": [{"ref", "acao", "dados"}], "simular": false}
+Para emitir: mande o pacote completo da nota em nota.verificar (não grava; diz o que falta e quem resolve)
+e depois em nota.preparar (grava destinatário, produtos e programação). A nota sai pela programação, na data.
+Respostas: pronto_para_emitir, faltando_da_origem (você corrige e reenvia) e depende_da_central
+(a equipe resolve aqui; não reenvie em repetição). Catálogo completo: GET /api/automacao/v1/comandos.`)
 const PERFIL: Record<string, string> = { fiscal: 'Fiscal (produção aguarda autorização)', admin: 'Administrador (emite sem ação humana)' }
 </script>
 
@@ -111,6 +113,13 @@ const PERFIL: Record<string, string> = { fiscal: 'Fiscal (produção aguarda aut
           <div class="oq"><span class="ct-chip st" :class="p.orientacao.quem === 'central' ? 'st-aviso' : 'st-neutro'">{{ QUEM[p.orientacao.quem] }}</span>
             {{ p.orientacao.texto }}
             <router-link v-if="p.orientacao.link" :to="p.orientacao.link">Abrir</router-link></div>
+          <ul v-if="p.pendentes?.length" class="pend">
+            <li v-for="(x, i) in p.pendentes" :key="i">
+              <span class="ct-chip st" :class="x.quem === 'central' ? 'st-aviso' : 'st-neutro'">{{ x.quem === 'central' ? 'Central' : 'Origem' }}</span>
+              {{ x.mensagem }}<small v-if="x.como_resolver"> — {{ x.como_resolver }}</small>
+              <router-link v-if="x.link" :to="x.link"> Abrir</router-link>
+            </li>
+          </ul>
           <div class="ct-actions mt-2">
             <button v-if="p.pode_reprocessar" class="ct-btn sm ct-btn--primary" :disabled="ocupado === p.id" @click="reprocessar(p)">
               {{ ocupado === p.id ? 'Reprocessando…' : 'Reprocessar' }}</button>
@@ -258,4 +267,6 @@ summary { cursor: pointer; font-weight: 600 }
 .item .erro { color: #9b1c1c; margin-top: 4px }
 .item .oq { margin-top: 6px }
 .cab small { color: var(--ct-muted) }
+.pend { margin: 8px 0 0; padding-left: 0; list-style: none; display: grid; gap: 4px }
+.pend small { color: var(--ct-muted) }
 </style>

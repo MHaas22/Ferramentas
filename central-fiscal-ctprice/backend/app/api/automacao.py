@@ -42,6 +42,26 @@ MAX_COMANDOS = 200
 
 # ------------------------------------------------------------------------------- catálogo (guia)
 COMANDOS = [
+    {"acao": "nota.requisitos", "descricao": "O QUE ENVIAR para a Central emitir cada tipo de nota (NFS-e, NF-e, "
+     "NFC-e): campos do pacote, o que depende da Central e um exemplo completo. Não grava nada. "
+     "Também em GET /api/automacao/v1/requisitos.", "exemplo": {"modelo": "55"}},
+    {"acao": "nota.verificar", "descricao": "Confere o pacote completo de uma nota (emissor, destinatário, itens ou "
+     "serviço, pagamento e programação), monta a nota de teste e devolve pronto_para_emitir, faltando_da_origem "
+     "(o que você precisa mandar) e depende_da_central (o que a equipe resolve aqui). Não grava nada.",
+     "campos": ["cnpj_emissor*", "modelo* (NFSE, 55, 65)", "id_externo*", "destinatario {cpf_cnpj*, ...}",
+                "itens [{codigo*, quantidade*, valor_unitario*, descricao, ncm, unidade, origem}] (NF-e/NFC-e)",
+                "pagamento {meio*} (NF-e/NFC-e)", "servico*, valor* (NFS-e)", "natureza_operacao", "ind_pres",
+                "ind_final", "info_adicional", "tributacao_informada", "programacao {dia*, hora, data_inicio, data_fim, modo}"],
+     "exemplo": {"modelo": "55", "cnpj_emissor": "11222333000181", "id_externo": "CONTRATO-APOSTILAS-001",
+                 "destinatario": {"cpf_cnpj": "11444777000161", "ind_ie_dest": "9"},
+                 "itens": [{"codigo": "APOSTILA-01", "descricao": "APOSTILAS ESCOLARES", "ncm": "49011000",
+                            "unidade": "UN", "quantidade": "1", "valor_unitario": "13000.00"}],
+                 "pagamento": {"meio": "15"}, "tributacao_informada": "ICMS IMUNE / PIS/COFINS IMUNE",
+                 "programacao": {"dia": 5, "modo": "automatico"}}},
+    {"acao": "nota.preparar", "descricao": "Mesmo pacote do nota.verificar: grava destinatário, produtos e "
+     "programação de uma vez. Se faltar dado da origem, nada é gravado e volta a lista do que mandar. O que "
+     "depender da Central (emissor, certificado, regra tributária, produção) vira pendência no painel e é "
+     "reprocessado pela equipe. A nota sai pela programação, na data.", "exemplo": {"modelo": "55", "...": "igual ao nota.verificar"}},
     {"acao": "empresa.analisar", "descricao": "Consulta o CNPJ na Receita e analisa as atividades (CNAE): serviços e "
      "modelos sugeridos, se precisa de inscrição estadual e regime sugerido. Não grava nada.",
      "exemplo": {"cnpj": "34627266000180"}},
@@ -49,7 +69,7 @@ COMANDOS = [
      "CNPJ: razão social e endereço vêm da Receita quando faltarem; CEP completa o município.",
      "campos": ["cnpj_emissor*", "cpf_cnpj* (ou nif para exterior)", "razao_social", "id_externo", "email",
                 "emails_copia", "telefone", "cep", "logradouro", "numero", "complemento", "bairro", "municipio_ibge",
-                "uf", "inscricao_estadual", "ativo"],
+                "uf", "inscricao_estadual", "ind_ie_dest (1, 2 ou 9; NF-e)", "ativo"],
      "exemplo": {"cnpj_emissor": "34627266000180", "cpf_cnpj": "11222333000181", "email": "financeiro@cliente.com.br",
                  "id_externo": "CLI-001"}},
     {"acao": "produto.salvar", "descricao": "Cria ou atualiza produto do emissor (chave: codigo). Usado na NF-e/NFC-e.",
@@ -65,7 +85,7 @@ COMANDOS = [
                 "servico", "valor", "valor_desde", "dia*", "hora", "data_inicio", "data_fim", "competencia_ref",
                 "modo (automatico|aprovacao)", "status", "politica_dia_nao_util", "politica_atraso",
                 "descricao_complementar", "enviar_email", "itens [{produto, quantidade, valor_unitario}]",
-                "pagamento {meio}", "info_adicional"],
+                "pagamento {meio}", "natureza_operacao", "ind_pres", "ind_final", "info_adicional"],
      "exemplo": {"cnpj_emissor": "34627266000180", "id_externo": "CONTRATO-001", "cliente": "11222333000181",
                  "servico": "17.06", "valor": "1500.00", "dia": 5, "modo": "automatico"}},
     {"acao": "programacao.status", "descricao": "Ativa, pausa ou encerra uma programação.",
@@ -80,7 +100,16 @@ ACOES = {c["acao"] for c in COMANDOS}
 
 
 class Falha(Exception):
-    pass
+    """Erro do comando. `extra` vai junto na resposta (ex.: a lista do que falta no pacote da nota)."""
+
+    def __init__(self, msg: str, extra: dict | None = None):
+        super().__init__(msg)
+        self.extra = extra or {}
+
+
+def _erros_pydantic_lista(e: ValidationError) -> list[str]:
+    from ..services.importer_cadastros import _erros_pydantic
+    return _erros_pydantic(e)
 
 
 # ------------------------------------------------------------------------------- autenticação por chave
@@ -170,6 +199,9 @@ def _atencao(x: AutomationLog) -> list[str]:
     """Comando aceito, mas com algo que precisa de olho humano antes da emissão."""
     res = x.resultado or {}
     itens = []
+    if x.acao == "nota.preparar" and res.get("pronto_para_emitir") is False:
+        for p in res.get("pendentes") or []:
+            itens.append(p.get("mensagem") + (f" — {p['como_resolver']}" if p.get("como_resolver") else ""))
     if res.get("nota_teste_ok") is False:
         itens.append("A nota de teste desta programação tem erro de validação: ela seria recusada na emissão.")
     for a in res.get("avisos") or []:
@@ -185,8 +217,10 @@ def _atencao(x: AutomationLog) -> list[str]:
 def _item_painel(x: AutomationLog, nomes: dict) -> dict:
     res = x.resultado or {}
     return {"id": str(x.id), "quando": x.created_at.isoformat(), "acao": x.acao, "referencia": x.referencia,
-            "chave": nomes.get(x.key_id), "erro": res.get("erro"), "orientacao": orientacao(res.get("erro") or "")
-            if not x.ok else None, "correcoes": res.get("correcoes") or [], "avisos": res.get("avisos") or [],
+            "chave": nomes.get(x.key_id), "erro": res.get("erro"),
+            "orientacao": (res.get("orientacao") or orientacao(res.get("erro") or "")) if not x.ok else None,
+            "pendentes": res.get("pendentes") or [], "correcoes": res.get("correcoes") or [],
+            "avisos": res.get("avisos") or [], "emissao": res.get("emissao"),
             "pode_reprocessar": bool(res.get("dados")) and x.acao in ACOES}
 
 
@@ -205,7 +239,7 @@ def painel(dias: int = Query(7, ge=1, le=90), ctx: Ctx = Depends(tenant_ctx("adm
     pendencias = [_item_painel(x, nomes) for x in ultimo.values() if not x.ok and not x.resolvido_em]
     atencao = []
     for x in ultimo.values():
-        if x.ok and not x.resolvido_em and x.acao == "programacao.salvar":
+        if x.ok and not x.resolvido_em and x.acao in ("programacao.salvar", "nota.preparar"):
             itens = _atencao(x)
             if itens:
                 atencao.append({**_item_painel(x, nomes), "itens": itens})
@@ -284,7 +318,19 @@ def ping(par: tuple = Depends(chave_ctx), db: Session = Depends(get_db)):
 @router.get("/v1/comandos")
 def comandos(par: tuple = Depends(chave_ctx)):
     return {"comandos": COMANDOS, "max_comandos": MAX_COMANDOS,
-            "uso": "POST /api/automacao/v1/executar {comandos: [{acao, dados, ref?}], simular?: bool}"}
+            "uso": "POST /api/automacao/v1/executar {comandos: [{acao, dados, ref?}], simular?: bool}",
+            "para_emitir_nota": "Veja GET /api/automacao/v1/requisitos (o que enviar) e use nota.verificar / "
+                                "nota.preparar com o pacote completo da nota."}
+
+
+@router.get("/v1/requisitos")
+def requisitos_v1(modelo: str | None = None, par: tuple = Depends(chave_ctx)):
+    """O que o sistema de origem precisa enviar para a Central emitir cada tipo de nota."""
+    from .automacao_nota import MODELOS, requisitos
+    m = (modelo or "").upper() or None
+    if m and m not in MODELOS:
+        raise HTTPException(422, "modelo: use NFSE, 55 ou 65 (ou não informe, para ver todos)")
+    return requisitos(m)
 
 
 class ComandoIn(BaseModel):
@@ -308,7 +354,7 @@ def executar(body: ExecutarIn, par: tuple = Depends(chave_ctx), db: Session = De
         r = executar_um(db, ctx, c.acao, c.dados, aplicar=not body.simular)
         r["ref"] = c.ref
         resultados.append(r)
-        _registrar(db, ctx.tenant_id, k.id, lote, c.acao, c.ref or _referencia(c.dados), body.simular, r)
+        _registrar(db, ctx.tenant_id, k.id, lote, r.get("acao") or c.acao, c.ref or _referencia(c.dados), body.simular, r)
     ok = sum(1 for r in resultados if r["ok"])
     for r in resultados:
         r.pop("_dados", None)
@@ -322,8 +368,11 @@ def _registrar(db: Session, tenant_id, key_id, lote: str, acao: str, referencia:
     res["dados"] = r.get("_dados")
     if isinstance(r.get("analise"), dict):
         res["nota_teste_ok"] = r["analise"].get("nota_teste_ok")
-    if "producao_autorizada" in r:
-        res["producao_autorizada"] = r["producao_autorizada"]
+    for x in ("producao_autorizada", "orientacao", "pronto_para_emitir", "valor_calculado", "emissao"):
+        if r.get(x) is not None:
+            res[x] = r[x]
+    if "faltando_da_origem" in r or "depende_da_central" in r:  # pacote da nota: o que falta, para o painel
+        res["pendentes"] = (r.get("faltando_da_origem") or []) + (r.get("depende_da_central") or [])
     lg = AutomationLog(tenant_id=tenant_id, key_id=key_id, lote=lote, acao=acao[:40],
                        referencia=(referencia or "")[:160] or None, simulado=simulado, ok=r["ok"], resultado=res)
     db.add(lg)
@@ -337,24 +386,39 @@ def _referencia(d: dict) -> str:
 
 def executar_um(db: Session, ctx: Ctx, acao: str, dados: dict, *, aplicar: bool) -> dict:
     from ..services.importer_cadastros import _erros_pydantic
-    acao = ALIAS_ACAO.get(str(acao).strip().lower(), str(acao).strip().lower())
-    if acao not in ACOES:
-        return {"acao": acao, "ok": False, "erro": f"Ação desconhecida. Use: {', '.join(sorted(ACOES))}", "avisos": [],
-                "correcoes": []}
-    avisos: list[str] = []
+    from . import automacao_nota as nota
+    original = str(acao).strip().lower()
+    acao = ALIAS_ACAO.get(original, original)
     correcoes: list[str] = []
+    if original in EMITIR_AGORA:
+        acao = "nota.preparar"
+        correcoes.append(f"'{original}' entendido como nota.preparar: a automação não transmite nota na hora; a nota "
+                         "sai pela programação (dia/hora), com as autorizações da Central")
+    if acao not in ACOES:
+        return {"acao": acao, "ok": False, "erro": f"Ação desconhecida. Use: {', '.join(sorted(ACOES))}. Para saber o que "
+                "enviar para emitir uma nota: GET /api/automacao/v1/requisitos", "avisos": [], "correcoes": [],
+                "orientacao": orientacao("ação desconhecida")}
+    avisos: list[str] = []
     dados = normalizar(acao, dados or {}, correcoes)
     base = {"acao": acao, "_dados": dados}
+    extra: dict = {}
     try:
         fn = {"empresa.analisar": _empresa_analisar, "cliente.salvar": _cliente_salvar, "produto.salvar": _produto_salvar,
               "programacao.salvar": _programacao_salvar, "programacao.status": _programacao_status,
               "consultar.emissores": _consultar_emissores, "consultar.programacoes": _consultar_programacoes,
-              "consultar.previa": _consultar_previa}[acao]
+              "consultar.previa": _consultar_previa, "nota.requisitos": nota.nota_requisitos,
+              "nota.verificar": nota.nota_verificar, "nota.preparar": nota.nota_preparar}[acao]
         out = fn(db, ctx, dados, aplicar, avisos)
         correcoes += out.pop("_correcoes", [])
+        if "_dados_normalizados" in out:
+            base["_dados"] = out.pop("_dados_normalizados")
         return {**base, "ok": True, **out, "avisos": avisos, "correcoes": correcoes}
     except Falha as e:
         erro = str(e)
+        extra = dict(e.extra)
+        correcoes += [c for c in extra.pop("correcoes", []) if c not in correcoes]
+        if "_dados_normalizados" in extra:
+            base["_dados"] = extra.pop("_dados_normalizados")
     except HTTPException as e:
         erro = e.detail if isinstance(e.detail, str) else str(e.detail)
     except ValidationError as e:
@@ -365,7 +429,8 @@ def executar_um(db: Session, ctx: Ctx, acao: str, dados: dict, *, aplicar: bool)
         log.exception("automacao: falha em %s", acao)
         erro = "Erro interno ao processar o comando (registrado no log do servidor)"
     db.rollback()
-    return {**base, "ok": False, "erro": erro, "avisos": avisos, "correcoes": correcoes, "orientacao": orientacao(erro)}
+    orient = extra.pop("orientacao", None) or orientacao(erro)
+    return {**base, **extra, "ok": False, "erro": erro, "avisos": avisos, "correcoes": correcoes, "orientacao": orient}
 
 
 # ------------------------------------------------------------------------------- correções automáticas seguras
@@ -373,7 +438,13 @@ def executar_um(db: Session, ctx: Ctx, acao: str, dados: dict, *, aplicar: bool)
 # Tudo o que é corrigido volta em "correcoes" e fica no registro.
 ALIAS_ACAO = {"cliente.criar": "cliente.salvar", "destinatario.salvar": "cliente.salvar", "tomador.salvar": "cliente.salvar",
               "produto.criar": "produto.salvar", "programacao.criar": "programacao.salvar",
-              "recorrencia.salvar": "programacao.salvar", "programacao.atualizar": "programacao.salvar"}
+              "recorrencia.salvar": "programacao.salvar", "programacao.atualizar": "programacao.salvar",
+              "nota.requisito": "nota.requisitos", "requisitos": "nota.requisitos", "nota.validar": "nota.verificar",
+              "nota.conferir": "nota.verificar", "emissao.verificar": "nota.verificar",
+              "emissao.preparar": "nota.preparar", "nota.programar": "nota.preparar"}
+# pedidos de "emitir agora": viram nota.preparar (a nota sai pela programação, com as travas da Central)
+EMITIR_AGORA = {"nota.emitir", "emitir", "nota.criar", "nfe.emitir", "nfse.emitir", "emissao.criar", "emitir.nota",
+                "emissao.emitir"}
 ALIAS_CAMPO = {
     "*": {"emissor": "cnpj_emissor", "cnpj_empresa": "cnpj_emissor", "empresa_cnpj": "cnpj_emissor",
           "cnpj_prestador": "cnpj_emissor", "cnpjemissor": "cnpj_emissor"},
@@ -391,7 +462,12 @@ ALIAS_CAMPO = {
                            "valor_mensal": "valor", "valor_servico": "valor", "contrato": "id_externo",
                            "descricao": "descricao_complementar", "discriminacao": "descricao_complementar"},
     "programacao.status": {"contrato": "id_externo"},
+    "nota.verificar": {"tomador": "destinatario", "cliente": "destinatario", "comprador": "destinatario",
+                       "produtos": "itens", "contrato": "id_externo", "tributacao": "tributacao_informada",
+                       "forma_pagamento": "pagamento", "meio_pagamento": "pagamento", "natureza": "natureza_operacao",
+                       "codigo_servico": "servico", "valor_servico": "valor", "valor_mensal": "valor"},
 }
+ALIAS_CAMPO["nota.preparar"] = ALIAS_CAMPO["nota.verificar"]
 MODELO = {"NFSE": "NFSE", "NFS-E": "NFSE", "NFS": "NFSE", "55": "55", "NFE": "55", "NF-E": "55", "65": "65", "NFCE": "65",
           "NFC-E": "65"}
 MODO = {"automatico": "automatico", "automatica": "automatico", "auto": "automatico", "aprovacao": "aprovacao",
@@ -445,7 +521,7 @@ def normalizar(acao: str, dados: dict, correcoes: list[str]) -> dict:
                 for campo in ("quantidade", "valor_unitario", "desconto"):
                     if campo in it:
                         it[campo] = _numero_br(it[campo], f"itens[{i}].{campo}", correcoes)
-                if "codigo" in it and "produto" not in it:
+                if acao == "programacao.salvar" and "codigo" in it and "produto" not in it:
                     it["produto"] = it.pop("codigo")
                     correcoes.append(f"itens[{i}]: campo 'codigo' entendido como 'produto'")
     if isinstance(d.get("dia"), str) and d["dia"].isdigit():
@@ -672,9 +748,11 @@ def _programacao_salvar(db, ctx, d, aplicar, avisos):
         dados["customer_id"] = _cliente_ou_cadastra(db, ctx, em, d["cliente"], avisos, correcoes).id
     if modelo == "NFSE" and d.get("servico"):
         dados["service_profile_id"] = _servico(db, em, d["servico"]).id
-    if modelo != "NFSE" and any(x in d for x in ("itens", "pagamento", "info_adicional", "transporte")):
+    campos_dfe = ("pagamento", "info_adicional", "transporte", "natureza_operacao", "operacao", "finalidade", "ind_pres",
+                  "ind_final", "referencias")
+    if modelo != "NFSE" and any(x in d for x in ("itens", *campos_dfe)):
         dfe = dict(r.dados_dfe or {}) if r else {}
-        dfe.update({x: d[x] for x in ("pagamento", "info_adicional", "transporte") if x in d})
+        dfe.update({x: d[x] for x in campos_dfe if x in d})
         if "itens" in d:
             dfe["itens"] = [_item(db, em, it) for it in d["itens"] or []]
         dados["dados_dfe"] = dfe
