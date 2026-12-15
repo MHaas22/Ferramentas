@@ -5,5 +5,8 @@ NFS-e Nacional: pacote de esquemas em https://www.gov.br/nfse/pt-br/biblioteca/d
 NF-e / NFC-e 4.00: pacote de liberação (PL) vigente no Portal NF-e https://www.nfe.fazenda.gov.br/portal
   arquivo principal = XSD_ARQUIVO_NFE (padrão nfe_v4.00.xsd), junto com os XSD importados por ele
 
+Migração de servidor: exportar-pacote.ps1 leva os XSD soltos desta pasta e instalar-servidor-novo.ps1 os devolve.
+Para conferir arquivos x hashes registrados: scripts\migracao\verificar_transmissao.py
+
 Após copiar, registre versão, fonte e data (gera SHA-256 por arquivo):
   python -m app.cli registrar-xsd 55 "PL_xxx" "Portal NF-e, baixado em dd/mm/aaaa por <nome>"
