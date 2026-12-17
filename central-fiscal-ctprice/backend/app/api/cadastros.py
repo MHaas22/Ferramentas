@@ -242,7 +242,7 @@ async def enviar_certificado(iid: uuid.UUID, arquivo: UploadFile = File(...), se
                     entidade_id=i.id, detalhes={"fingerprint": info.fingerprint, "validade": info.not_after.isoformat()})
     db.commit()
     out = {"subject": info.subject, "cnpj_titular": info.cnpj, "validade": info.not_after.isoformat()}
-    if i.uf == "MS" and (not i.inscricao_estadual or _habilitacoes_sem_credenciamento(db, i)):
+    if i.uf in ("MS", "SP") and (not i.inscricao_estadual or _habilitacoes_sem_credenciamento(db, i)):
         out.update(_buscar_ie(db, ctx, i))
     # nunca devolve o certificado nem a senha
     return out

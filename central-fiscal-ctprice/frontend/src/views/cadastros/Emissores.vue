@@ -225,7 +225,7 @@ watch([emissores, () => rota.query.editar, () => rota.query.certificado], () => 
           <div class="flex gap-2"><select v-model="consulente.issuer_id" class="ct-select"><option value="">Nenhum: só com o certificado da própria empresa</option>
             <option v-for="e in emissores.filter((x: any) => x.certificado)" :key="e.id" :value="e.id">{{ e.razao_social }}</option></select>
             <button type="button" class="ct-btn sm" @click="salvarConsulente">Salvar</button></div>
-          <span class="ajuda">A SEFAZ-MS só responde à consulta com certificado A1 de emissor de NF-e. Empresa que ainda não enviou o certificado é consultada com este.</span></div>
+          <span class="ajuda">A SEFAZ (MS ou SP) só responde à consulta com certificado A1 de emissor de NF-e. Empresa que ainda não enviou o certificado é consultada com este.</span></div>
       </div>
     </CtCard>
   </section>
@@ -321,8 +321,8 @@ watch([emissores, () => rota.query.editar, () => rota.query.certificado], () => 
 
   <Modal v-if="cert.emissor" titulo="Certificado A1" @fechar="cert.emissor = null">
     <p class="mb-3">Emissor: <b>{{ cert.emissor.razao_social }}</b></p>
-    <Aviso v-if="cert.aposCadastro" class="mb-3">Emissor cadastrado. Agora importe o certificado A1: ele assina as notas<template v-if="!cert.emissor.inscricao_estadual && cert.emissor.uf === 'MS'">
-      e, logo após o envio, a inscrição estadual é buscada na SEFAZ-MS e preenchida no cadastro</template>. Se não tiver o arquivo agora, feche e envie depois pelo ícone de certificado na lista.</Aviso>
+    <Aviso v-if="cert.aposCadastro" class="mb-3">Emissor cadastrado. Agora importe o certificado A1: ele assina as notas<template v-if="!cert.emissor.inscricao_estadual && ['MS', 'SP'].includes(cert.emissor.uf)">
+      e, logo após o envio, a inscrição estadual é buscada na SEFAZ-{{ cert.emissor.uf }} e preenchida no cadastro</template>. Se não tiver o arquivo agora, feche e envie depois pelo ícone de certificado na lista.</Aviso>
     <form @submit.prevent="enviarCert">
       <div class="ct-fields" style="grid-template-columns:1fr">
         <div class="ct-field"><label>Arquivo .pfx / .p12</label>
@@ -357,7 +357,7 @@ watch([emissores, () => rota.query.editar, () => rota.query.certificado], () => 
       <div class="ct-field"><label>Modelo</label><select v-model="hab.modelo" class="ct-select"><option value="55">NF-e 55</option><option value="65">NFC-e 65</option></select></div>
       <div class="ct-field"><label>Ambiente</label><select v-model="hab.ambiente" class="ct-select"><option value="simulado">Simulado</option><option value="homologacao">Homologação</option></select></div>
       <div class="ct-field"><label>Série</label><input v-model="hab.serie" class="ct-input" pattern="\d{1,3}"></div>
-      <label class="ct-check span-2"><input v-model="hab.credenciamento_confirmado" type="checkbox"> Credenciamento na SEFAZ-MS confirmado para este modelo/ambiente</label>
+      <label class="ct-check span-2"><input v-model="hab.credenciamento_confirmado" type="checkbox"> Credenciamento na SEFAZ da UF do emissor confirmado para este modelo/ambiente</label>
       <template v-if="hab.modelo === '65'">
         <div class="ct-field"><label>ID do CSC</label><input v-model="hab.csc_id" class="ct-input" pattern="\d{1,6}"></div>
         <div class="ct-field"><label>CSC (não é exibido depois)</label><input v-model="hab.csc" class="ct-input" type="password" autocomplete="off"></div>

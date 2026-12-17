@@ -83,9 +83,9 @@ def ler_retorno(ret: etree._Element) -> dict:
             "ie": cads[0]["ie"] if cads and cads[0]["situacao"] == "1" else None}
 
 
-def _cliente_padrao(mat):
+def _cliente_padrao(mat, uf: str = "MS"):
     from ..fiscal.sefaz import SefazSoap
-    return SefazSoap("55", "MS", "producao", mat.cert_pem, mat.key_pem, mat.chain_pem)
+    return SefazSoap("55", uf, "producao", mat.cert_pem, mat.key_pem, mat.chain_pem)
 
 
 def consultar(db: Session, tenant_id, cnpj: str, uf: str, emissor: Issuer | None = None,
@@ -95,8 +95,10 @@ def consultar(db: Session, tenant_id, cnpj: str, uf: str, emissor: Issuer | None
     from ..models import Certificate
     from ..security import decrypt
     cnpj = re.sub(r"\D", "", cnpj)
-    if uf != "MS":
-        raise ConsultaIEIndisponivel(f"Consulta cadastro configurada só para MS (UF {uf}): informe a IE manualmente")
+    from ..fiscal.catalogo import NFE_UFS
+    if uf not in NFE_UFS:
+        raise ConsultaIEIndisponivel(f"Consulta cadastro configurada só para {', '.join(NFE_UFS)} (UF {uf}): "
+                                     "informe a IE manualmente")
     fonte = None
     for cand in (emissor, consulente(db, tenant_id)):
         if cand is None or cand.tenant_id != tenant_id:
@@ -113,7 +115,7 @@ def consultar(db: Session, tenant_id, cnpj: str, uf: str, emissor: Issuer | None
     cand, cert = fonte
     mat = carregar_pfx(decrypt(cert.pfx_enc), decrypt(cert.senha_enc).decode())
     try:
-        ret = (cliente or _cliente_padrao)(mat).consulta_cadastro(uf, cnpj)
+        ret = (cliente(mat) if cliente else _cliente_padrao(mat, uf)).consulta_cadastro(uf, cnpj)
     except ConsultaIEIndisponivel:
         raise
     except Exception as e:  # rede, TLS, SOAP fault

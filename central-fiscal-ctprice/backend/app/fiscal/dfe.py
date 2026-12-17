@@ -16,6 +16,7 @@ import logging
 import uuid
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 from lxml import etree
 from sqlalchemy import and_, func, or_, select, update
@@ -44,13 +45,13 @@ FINAIS = ("autorizado", "rejeitado", "denegado", "cancelado", "descartado", "enc
 _WS = None
 
 
-def _ws(modelo: str, ambiente: str) -> dict:
+def _ws(modelo: str, ambiente: str, uf: str = "MS") -> dict:
     global _WS
     if _WS is None:
         import json
         _WS = json.loads((Path(__file__).parent / "webservices.json").read_text(encoding="utf-8"))
     amb = "producao" if ambiente == "producao" else "homologacao"
-    return _WS.get(modelo, {}).get("MS", {}).get(amb, {})
+    return _WS.get(modelo, {}).get(uf or "MS", {}).get(amb, {})
 
 
 # =========================================================================== configurações
@@ -104,8 +105,9 @@ def _snap_dest(c: Customer) -> dict:
 
 def validar_emitente(i: Issuer, modelo: str) -> list[str]:
     e = []
-    if i.uf != "MS":
-        e.append(f"UF do emitente {i.uf}: nesta fase apenas MS está implementada")
+    from .catalogo import dfe_atende_uf
+    if not dfe_atende_uf(modelo, i.uf):
+        e.append(f"UF do emitente {i.uf}: a Central ainda não tem a ligação com a SEFAZ-{i.uf} para o modelo {modelo}")
     for campo, rot in (("crt", "CRT"), ("inscricao_estadual", "Inscrição estadual"), ("municipio_nome", "Nome do município"),
                        ("logradouro", "Logradouro"), ("bairro", "Bairro"), ("cep", "CEP")):
         if not getattr(i, campo):
@@ -311,7 +313,8 @@ def descartar(db: Session, doc: DfeDocument) -> None:
 
 
 def solicitar_contingencia(db: Session, doc: DfeDocument, justificativa: str, user_id) -> None:
-    """NFC-e offline (tpEmis=9) ou NF-e na SVC-RS (tpEmis=7, contingência de MS — MOC 7.0, Anexo III).
+    """NFC-e offline (tpEmis=9) ou NF-e na SVC da UF: SVC-RS (tpEmis=7) para MS, SVC-AN (tpEmis=6) para SP
+    (MOC 7.0, Anexo III).
     Nunca para documento já preparado/transmitido em emissão normal."""
     issuer = db.get(Issuer, doc.issuer_id)
     cap = capacidade(db, doc.modelo, issuer.uf)
@@ -327,7 +330,8 @@ def solicitar_contingencia(db: Session, doc: DfeDocument, justificativa: str, us
                              "Contingência não pode ser usada para contornar resposta ambígua ou evitar duplicidade.")
     if len((justificativa or "").strip()) < 15:
         raise BloqueioFiscal("Justificativa da contingência deve ter ao menos 15 caracteres")
-    doc.tp_emis = "7" if doc.modelo == "55" else "9"
+    from .catalogo import NFE_UFS
+    doc.tp_emis = NFE_UFS.get(issuer.uf, NFE_UFS["MS"])[1] if doc.modelo == "55" else "9"
     doc.dh_cont = utcnow().astimezone(tz()).replace(microsecond=0)
     doc.x_just_cont = justificativa.strip()[:256]
     audit.registrar(db, "dfe.contingencia", tenant_id=doc.tenant_id, user_id=user_id, entidade="dfe", entidade_id=doc.id)
@@ -471,9 +475,19 @@ def validar_xsd(xml, modelo: str) -> list[str]:
     return [] if sch.validate(xml) else [f"linha {e.line}: {e.message}" for e in sch.error_log]
 
 
+def _uf_do(doc_or_modelo) -> str:
+    """UF do emitente: atributo `uf` (inutilização/distribuição) ou o snapshot do emitente do documento."""
+    if isinstance(doc_or_modelo, str):
+        return "MS"
+    emit = getattr(doc_or_modelo, "emitente", None)
+    return getattr(doc_or_modelo, "uf", None) or (emit.get("uf") if isinstance(emit, dict) else None) or "MS"
+
+
 def cliente_padrao(db: Session, doc_or_modelo, ambiente: str, mat):
+    from .catalogo import NFE_UFS
     from .sefaz import SefazSoap, SimuladorSefaz
     modelo = doc_or_modelo if isinstance(doc_or_modelo, str) else doc_or_modelo.modelo
+    uf = _uf_do(doc_or_modelo)
     if transporte(modelo):
         from .transporte.sefaz import SimuladorTransporte, TransporteSoap
         if ambiente == "simulado":
@@ -481,8 +495,10 @@ def cliente_padrao(db: Session, doc_or_modelo, ambiente: str, mat):
         return TransporteSoap(modelo, "MS", ambiente, mat.cert_pem, mat.key_pem, mat.chain_pem)
     if ambiente == "simulado":
         return SimuladorSefaz(db, modelo=modelo)
-    svc = "SVC-RS" if modelo == "55" and getattr(doc_or_modelo, "tp_emis", "1") == "7" else None
-    return SefazSoap(modelo, "MS", ambiente, mat.cert_pem, mat.key_pem, mat.chain_pem, svc=svc)
+    svc = None
+    if modelo == "55" and getattr(doc_or_modelo, "tp_emis", "1") in ("6", "7"):
+        svc = NFE_UFS.get(uf, NFE_UFS["MS"])[0]
+    return SefazSoap(modelo, uf, ambiente, mat.cert_pem, mat.key_pem, mat.chain_pem, svc=svc)
 
 
 def _tentativa(db, doc, operacao, inicio, ret=None, resultado=None):
@@ -856,7 +872,7 @@ def processar_inutilizacao_um(db: Session, client_factory=None) -> Inutilizacao 
         return inut
     inut.xml_path = storage.write_once(f"{inut.tenant_id}/{issuer.id}/dfe{inut.modelo}/{inut.ambiente}/inut-{inut.id.hex}.xml", data)
     db.commit()
-    client = (client_factory or cliente_padrao)(db, inut.modelo, inut.ambiente, mat)
+    client = (client_factory or cliente_padrao)(db, SimpleNamespace(modelo=inut.modelo, uf=issuer.uf), inut.ambiente, mat)
     ret = client.inutilizar(data)
     inut.cstat, inut.xmotivo, inut.protocolo = ret.cstat, ret.xmotivo, ret.protocolo
     inut.status = "registrado" if ret.tipo == "registrado" else ("resultado_incerto" if ret.tipo == "incerto" else "rejeitado")
@@ -891,7 +907,7 @@ def distribuir(db: Session, client_factory=None, agora: dt.datetime | None = Non
             mat = material_certificado(db, issuer, issuer.ambiente)
         except Exception:
             continue
-        client = (client_factory or cliente_padrao)(db, "55", issuer.ambiente, mat)
+        client = (client_factory or cliente_padrao)(db, SimpleNamespace(modelo="55", uf=issuer.uf), issuer.ambiente, mat)
         ret = client.distribuicao(issuer.cnpj, cur.ult_nsu)
         for d in ret.docs:
             schema = (d.get("schema") or "").lower()
@@ -977,7 +993,7 @@ def processar_manifestacao_um(db: Session, client_factory=None):
     base = f"{rd.tenant_id}/{issuer.id}/recebidos"
     m.xml_path = storage.write_new_version(f"{base}/{rd.chave}-ev{m.tipo_evento}.xml", data)
     db.commit()
-    client = (client_factory or cliente_padrao)(db, "55", issuer.ambiente, mat)
+    client = (client_factory or cliente_padrao)(db, SimpleNamespace(modelo="55", uf=issuer.uf), issuer.ambiente, mat)
     ret = client.evento(data, nacional=True)
     m.cstat, m.xmotivo, m.protocolo = ret.cstat, ret.xmotivo, ret.protocolo
     if ret.tipo == "registrado":

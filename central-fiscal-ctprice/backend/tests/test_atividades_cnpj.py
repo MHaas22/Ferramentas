@@ -81,8 +81,8 @@ def test_consulta_ie_sem_certificado_explica_o_que_fazer(db):
     fx = cenario_fiscal(db)
     with pytest.raises(ie.ConsultaIEIndisponivel, match="certificado A1"):
         ie.consultar(db, fx["tenant"].id, "11222333000181", "MS", fx["issuer"])
-    with pytest.raises(ie.ConsultaIEIndisponivel, match="só para MS"):
-        ie.consultar(db, fx["tenant"].id, "11222333000181", "SP", fx["issuer"])
+    with pytest.raises(ie.ConsultaIEIndisponivel, match="só para MS, SP"):
+        ie.consultar(db, fx["tenant"].id, "11222333000181", "RJ", fx["issuer"])
 
 
 def test_envio_do_certificado_preenche_ie_vazia(db, monkeypatch):
