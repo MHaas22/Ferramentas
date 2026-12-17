@@ -76,11 +76,15 @@ def dashboard(ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
                             "link": "/emissoes?status=" + ("aguardando_aprovacao,rascunho" if aprovar_
                                                            else "bloqueado,resultado_incerto,rejeitado"),
                             "acao": "Aprovar" if aprovar_ else "Ver emissões"})
-    for c in certs:
-        if c["alerta"]:
-            alertas.append({"nivel": "aviso" if c["dias"] >= 0 else "erro",
-                            "texto": f"Certificado de {c['emissor']} " + (f"vence em {c['dias']} dia(s)" if c["dias"] >= 0 else "VENCIDO"),
-                            "link": f"/cadastros/emissores?certificado={c['issuer_id']}", "acao": "Trocar certificado"})
+    # Certificados: um alerta só (a lista abre numa janela no Painel), para não encher o quadro de Alertas.
+    certs_alerta = [c for c in certs if c["alerta"]]
+    if certs_alerta:
+        vencidos = sum(1 for c in certs_alerta if c["dias"] < 0)
+        vencendo = len(certs_alerta) - vencidos
+        partes = ([f"{vencendo} certificado(s) vencendo em até {s.alerta_certificado_dias} dias"] if vencendo else []) + \
+                 ([f"{vencidos} certificado(s) VENCIDO(S)"] if vencidos else [])
+        alertas.append({"nivel": "erro" if vencidos else "aviso", "texto": " · ".join(partes), "tipo": "certificados",
+                        "link": "/cadastros/emissores", "acao": "Ver certificados"})
     falhas_email = db.scalar(select(func.count()).where(EmailJob.tenant_id == t, EmailJob.status == "falhou")) or 0
     if falhas_email:
         alertas.append({"nivel": "aviso", "texto": f"{falhas_email} e-mail(s) com falha de envio",

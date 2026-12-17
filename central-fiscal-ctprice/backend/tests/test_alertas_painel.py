@@ -38,7 +38,8 @@ def test_alertas_levam_a_tela_do_problema(client, db, cenario):
     assert email["link"] == "/emissoes?status=&email=falhou"
     ids = [x["id"] for x in client.get("/api/emissoes?email=falhou", headers=h).json()["itens"]]
     assert ids == [j["id"]] and outra["id"] not in ids
-    cert = _alerta(client, h, "Certificado de")
-    assert cert["link"] == f"/cadastros/emissores?certificado={i.id}" and cert["acao"] == "Trocar certificado"
+    cert = _alerta(client, h, "certificado(s) vencendo")
+    assert cert["tipo"] == "certificados" and cert["acao"] == "Ver certificados" and cert["texto"].startswith("1 ")
+    assert not any(a["texto"].startswith("Certificado de") for a in client.get("/api/dashboard", headers=h).json()["alertas"])
     assert _alerta(client, h, "Worker de emissão")["link"] == "/administracao/sistema"  # sem worker nos testes
     assert all(a.get("link") and a.get("acao") for a in client.get("/api/dashboard", headers=h).json()["alertas"])

@@ -3,6 +3,7 @@ import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { api, qs } from '../api'
 import CtCard from '../components/CtCard.vue'
 import Icon from '../components/Icon.vue'
+import Modal from '../components/Modal.vue'
 import { brl, competenciaBR, dataBR } from '../format'
 import { falha, liberado, moduloDfe } from '../store'
 import { abaLiberada } from '../router'
@@ -42,6 +43,9 @@ onBeforeUnmount(() => clearInterval(timer))
 const n = (k: string) => d.value?.por_status?.[k] || 0
 // Certificados: só os que vencem em até 30 dias (ou já vencidos)
 const certVencendo = computed(() => (d.value?.certificados || []).filter((c: any) => c.dias <= 30))
+// Alerta único de certificados: a lista abre numa janela flutuante
+const verCerts = ref(false)
+const certsAlerta = computed(() => (d.value?.certificados || []).filter((c: any) => c.alerta))
 </script>
 
 <template>
@@ -85,7 +89,8 @@ const certVencendo = computed(() => (d.value?.certificados || []).filter((c: any
       <ul v-else class="grid gap-2">
         <li v-for="(a, i) in d.alertas" :key="i" class="alerta" :class="a.nivel === 'erro' ? 'ct-alert' : 'ct-warn'">
           <span>{{ a.texto }}</span>
-          <router-link v-if="linkDoAlerta(a)" :to="linkDoAlerta(a)" class="ct-btn sm">{{ a.acao || 'Abrir' }} →</router-link>
+          <button v-if="a.tipo === 'certificados'" type="button" class="ct-btn sm" @click="verCerts = true">{{ a.acao }} →</button>
+          <router-link v-else-if="linkDoAlerta(a)" :to="linkDoAlerta(a)" class="ct-btn sm">{{ a.acao || 'Abrir' }} →</router-link>
         </li>
       </ul>
       <p class="text-sm mt-3" style="color:var(--ct-muted)">
@@ -107,6 +112,20 @@ const certVencendo = computed(() => (d.value?.certificados || []).filter((c: any
       </div>
     </CtCard>
   </section>
+
+  <Modal v-if="verCerts" :titulo="`Certificados vencendo (${certsAlerta.length})`" largo @fechar="verCerts = false">
+    <div class="ct-table-wrap">
+      <table class="ct-table">
+        <thead><tr><th>Emissor</th><th>Validade</th><th class="n">Dias</th><th></th></tr></thead>
+        <tbody>
+          <tr v-for="c in certsAlerta" :key="c.issuer_id + c.validade"><td>{{ c.emissor }}</td><td>{{ dataBR(c.validade) }}</td>
+            <td class="n"><span class="ct-chip st" :class="c.dias < 0 ? 'st-erro' : 'st-aviso'">{{ c.dias < 0 ? 'vencido' : c.dias }}</span></td>
+            <td><router-link class="ct-btn sm" :to="`/cadastros/emissores?certificado=${c.issuer_id}`" @click="verCerts = false">Trocar certificado</router-link></td></tr>
+          <tr v-if="!certsAlerta.length"><td colspan="4" class="vazio">Nenhum certificado vencendo.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </Modal>
 </template>
 
 <style scoped>
