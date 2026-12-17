@@ -56,6 +56,11 @@ def _money(v) -> str:
     return str(Decimal(v).quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN))
 
 
+def _pct(v) -> str:
+    """Percentual TSDec3V2 (0 a 999 com 2 casas)."""
+    return str(Decimal(str(v)).quantize(Decimal("0.01")))
+
+
 def _sub(parent, tag: str, text: str | None = None):
     el = etree.SubElement(parent, f"{{{NS}}}{tag}")
     if text is not None:
@@ -197,6 +202,11 @@ def montar_dps(snapshot: dict, *, ambiente: str, serie: str, numero: int, dh_emi
     tot = _sub(trib, "totTrib")
     if em["op_simples_nacional"] == "3":  # ME/EPP: percentual do Simples (indTotTrib é rejeitado, E0712)
         _sub(tot, "pTotTribSN", str(Decimal(em["p_tot_trib_sn"]).quantize(Decimal("0.01"))))
+    elif em["op_simples_nacional"] == "1":  # não optante: % por esfera (indTotTrib é rejeitado, E0713)
+        pt = _sub(tot, "pTotTrib")
+        for tag, k in (("pTotTribFed", "p_tot_trib_fed"), ("pTotTribEst", "p_tot_trib_est"),
+                       ("pTotTribMun", "p_tot_trib_mun")):
+            _sub(pt, tag, _pct(em.get(k)))
     else:
         _sub(tot, "indTotTrib", "0")
     _ibs_cbs(inf, sv.get("ibs_cbs") or {}, lt)
@@ -264,6 +274,12 @@ def validar_snapshot(sn: dict, *, leiaute_dps: str = "nt009") -> list[str]:
             e.append("ME/EPP do Simples Nacional: informe o regime de apuração (regApTribSN) no emissor")
         if em.get("p_tot_trib_sn") in (None, ""):
             e.append("ME/EPP do Simples Nacional: informe o % aproximado dos tributos do Simples (pTotTribSN) no emissor")
+    if em.get("op_simples_nacional") == "1":
+        faltam = [n for n, k in (("federal", "p_tot_trib_fed"), ("estadual", "p_tot_trib_est"),
+                                 ("municipal", "p_tot_trib_mun")) if em.get(k) in (None, "")]
+        if faltam:
+            e.append("E0713: emissor não optante do Simples: informe no emissor o % aproximado dos tributos "
+                     f"(pTotTrib) {', '.join(faltam)}")
     if not to.get("razao_social"):
         e.append("Tomador sem nome/razão social")
     if to.get("tipo_documento") == "EXTERIOR":

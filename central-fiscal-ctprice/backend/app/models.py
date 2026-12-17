@@ -146,6 +146,11 @@ class Issuer(TimestampMixin, Base):
     # rejeita indTotTrib para ME/EPP (E0712). Vazio: preenchido pela atividade (services/tributos_aproximados.py);
     # o responsável fiscal pode trocar na tela.
     p_tot_trib_sn: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
+    # Não optante (opSimpNac=1): % aproximado dos tributos por esfera (pTotTrib: federal, estadual e municipal,
+    # Lei 12.741/2012). A SEFIN exige para este regime (E0713); valores do responsável fiscal (ex.: tabela IBPT).
+    p_tot_trib_fed: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
+    p_tot_trib_est: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
+    p_tot_trib_mun: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
     enquadramento: Mapped[str | None] = mapped_column(String(120))  # descrição livre p/ conferência
     ambiente: Mapped[str] = mapped_column(String(12), nullable=False, default="simulado")
     producao_autorizada: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

@@ -57,6 +57,9 @@ class IssuerIn(BaseModel):
     enquadramento: str | None = None
     serie_dps: str = Field("1", pattern=r"^([0-9]{1,4}|[0-8][0-9]{4})$")  # XSD: 90000–99999 reservadas
     p_tot_trib_sn: Decimal | None = Field(None, ge=0, le=100, max_digits=5, decimal_places=2)
+    p_tot_trib_fed: Decimal | None = Field(None, ge=0, le=100, max_digits=5, decimal_places=2)
+    p_tot_trib_est: Decimal | None = Field(None, ge=0, le=100, max_digits=5, decimal_places=2)
+    p_tot_trib_mun: Decimal | None = Field(None, ge=0, le=100, max_digits=5, decimal_places=2)
     ambiente: str = Field("simulado", pattern=r"^(simulado|homologacao|producao)$")
     emissao_api_confirmada: bool = False
     enviar_im_prestador: bool = False  # IM na DPS só se cadastrada no CNC NFS-e do município (E0120)

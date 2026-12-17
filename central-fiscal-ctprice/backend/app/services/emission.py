@@ -53,7 +53,9 @@ def _dict_issuer(i: Issuer) -> dict:
     return {k: getattr(i, k) for k in (
         "cnpj", "razao_social", "inscricao_municipal", "municipio_ibge", "uf", "telefone", "email",
         "op_simples_nacional", "reg_ap_trib_sn", "reg_especial_trib", "enviar_im_prestador")} | {
-        "p_tot_trib_sn": str(i.p_tot_trib_sn) if i.p_tot_trib_sn is not None else None}
+        "p_tot_trib_sn": str(i.p_tot_trib_sn) if i.p_tot_trib_sn is not None else None} | {
+        k: str(getattr(i, k)) if getattr(i, k) is not None else None
+        for k in ("p_tot_trib_fed", "p_tot_trib_est", "p_tot_trib_mun")}
 
 
 def _dict_customer(c: Customer) -> dict:

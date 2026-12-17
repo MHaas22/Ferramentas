@@ -17,6 +17,7 @@ const { emissores, carregarEmissores } = useEmissores()
 const vazio = () => ({ id: '', cnpj: '', razao_social: '', nome_fantasia: '', inscricao_municipal: '', municipio_ibge: '', municipio_nome: '', uf: 'MS', inscricao_estadual: '', crt: '', cnae: '',
   cep: '', logradouro: '', numero: '', complemento: '', bairro: '', telefone: '', email: '', op_simples_nacional: '',
   reg_ap_trib_sn: '', reg_especial_trib: '0', enquadramento: '', serie_dps: '1', ambiente: 'simulado', p_tot_trib_sn: '',
+  p_tot_trib_fed: '', p_tot_trib_est: '', p_tot_trib_mun: '',
   emissao_api_confirmada: false, enviar_im_prestador: false, ativo: true })
 // Servidor liberado para produção: emissor novo já nasce em produção, pronto para emitir
 const liberada = reactive({ nfse: false, dfe: false })
@@ -112,9 +113,10 @@ function aoDigitarCnpj() {
 }
 async function salvar() {
   const body: any = { ...form }
-  for (const k of ['nome_fantasia', 'inscricao_municipal', 'cep', 'logradouro', 'numero', 'complemento', 'bairro', 'telefone', 'email', 'reg_ap_trib_sn', 'enquadramento', 'municipio_nome', 'inscricao_estadual', 'crt', 'cnae', 'p_tot_trib_sn'])
-    if (body[k] === '') body[k] = null
-  if (body.p_tot_trib_sn) body.p_tot_trib_sn = String(body.p_tot_trib_sn).replace(',', '.')
+  for (const k of ['nome_fantasia', 'inscricao_municipal', 'cep', 'logradouro', 'numero', 'complemento', 'bairro', 'telefone', 'email', 'reg_ap_trib_sn', 'enquadramento', 'municipio_nome', 'inscricao_estadual', 'crt', 'cnae', 'p_tot_trib_sn', 'p_tot_trib_fed', 'p_tot_trib_est', 'p_tot_trib_mun'])
+    if (body[k] === '' || body[k] === undefined) body[k] = null
+  for (const k of ['p_tot_trib_sn', 'p_tot_trib_fed', 'p_tot_trib_est', 'p_tot_trib_mun'])
+    if (body[k]) body[k] = String(body[k]).replace(',', '.')
   delete body.id; delete body.certificado
   try {
     if (form.id) await api.put(`/api/emissores/${form.id}`, body)
@@ -302,6 +304,13 @@ watch([emissores, () => rota.query.editar, () => rota.query.certificado], () => 
         <div v-if="form.op_simples_nacional === '3'" class="ct-field"><label>% aproximado dos tributos do Simples (pTotTribSN)</label>
           <input v-model="form.p_tot_trib_sn" class="ct-input num" inputmode="decimal" placeholder="ex.: 6,00" required>
           <span class="ajuda">Obrigatório para ME/EPP: a SEFIN recusa a DPS sem ele. Informe o percentual indicado pelo contador.</span></div>
+        <div v-if="form.op_simples_nacional === '1'" class="ct-field span-2"><label>% aproximado dos tributos por esfera (pTotTrib)</label>
+          <div class="grid-esferas">
+            <input v-model="form.p_tot_trib_fed" class="ct-input num" inputmode="decimal" placeholder="Federal, ex.: 13,45" aria-label="% federal" required>
+            <input v-model="form.p_tot_trib_est" class="ct-input num" inputmode="decimal" placeholder="Estadual, ex.: 0,00" aria-label="% estadual" required>
+            <input v-model="form.p_tot_trib_mun" class="ct-input num" inputmode="decimal" placeholder="Municipal, ex.: 5,00" aria-label="% municipal" required>
+          </div>
+          <span class="ajuda">Não optante do Simples: a SEFIN recusa a DPS sem os três percentuais (E0713). Use os indicados pelo contador (ex.: tabela IBPT do serviço).</span></div>
         <div class="ct-field"><label>Regime especial (regEspTrib)</label><input v-model="form.reg_especial_trib" class="ct-input" maxlength="1"></div>
         <div class="ct-field"><label>Enquadramento (descrição)</label><input v-model="form.enquadramento" class="ct-input"></div>
         <div class="ct-field"><label>Série da DPS</label><input v-model="form.serie_dps" class="ct-input" required pattern="[0-9]{1,4}|[0-8][0-9]{4}" title="1 a 89999 (90000 a 99999 são reservadas)"></div>
@@ -375,6 +384,7 @@ watch([emissores, () => rota.query.editar, () => rota.query.certificado], () => 
 </template>
 
 <style scoped>
+.grid-esferas { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px }
 .lista-ativ { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px }
 .lista-ativ li { display: flex; gap: 10px; align-items: center; padding: 6px 10px; border: 1px solid var(--ct-line, #e2e8e4); border-radius: 10px; font-size: 14px }
 .lista-ativ .mono { flex: none; font-weight: 700 }

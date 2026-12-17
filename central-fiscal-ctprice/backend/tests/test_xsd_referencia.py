@@ -356,3 +356,35 @@ def test_c14n_inclusiva_de_subarvore_sem_xmlns_vazio():
                          b'</ide></infNFe></NFe>')
     assert dsig._c14n(r[0]) == (b'<infNFe xmlns="http://www.portalfiscal.inf.br/nfe" Id="NFe1"><ide><cUF>50</cUF>'
                                 b'</ide></infNFe>')
+
+
+# ---------------------------------------------------------------- não optante: pTotTrib por esfera (E0713)
+def _nao_optante(db, cenario, **pcts):
+    i = cenario["issuer"]
+    i.op_simples_nacional, i.reg_ap_trib_sn, i.p_tot_trib_sn = "1", None, None
+    for k, v in pcts.items():
+        setattr(i, k, v)
+    db.commit()
+
+
+def test_nao_optante_envia_ptottrib_por_esfera_e_valida_no_xsd(db, cenario):
+    from decimal import Decimal
+    _nao_optante(db, cenario, p_tot_trib_fed=Decimal("13.45"), p_tot_trib_est=Decimal("0"),
+                 p_tot_trib_mun=Decimal("5"))
+    el = _dps_direto(cenario, "v101")
+    ns = "{http://www.sped.fazenda.gov.br/nfse}"
+    pt = el.find(f".//{ns}totTrib/{ns}pTotTrib")
+    assert pt is not None and el.find(f".//{ns}indTotTrib") is None and el.find(f".//{ns}pTotTribSN") is None
+    assert [pt.findtext(f"{ns}{t}") for t in ("pTotTribFed", "pTotTribEst", "pTotTribMun")] == ["13.45", "0.00", "5.00"]
+    assert el.find(f".//{ns}regApTribSN") is None
+    assert_valido(el, "nfse-producao/DPS_v1.01.xsd")
+    assert_valido(_dps_direto(cenario, "nt009"), "nfse/DPS_v1.01.xsd")
+
+
+def test_nao_optante_sem_ptottrib_bloqueia_antes_de_numerar(db, cenario):
+    from decimal import Decimal
+    _nao_optante(db, cenario, p_tot_trib_fed=Decimal("13.45"))
+    emission.agendar(db, AGORA)
+    assert emission.processar_um(db, fabrica(), agora=AGORA) is None
+    job = db.query(EmissionJob).one()
+    assert job.status == "bloqueado" and "E0713" in job.status_motivo and "estadual, municipal" in job.status_motivo
