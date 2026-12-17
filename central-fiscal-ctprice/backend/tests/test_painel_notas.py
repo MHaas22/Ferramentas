@@ -80,20 +80,23 @@ def test_pendencias_do_cadastro(db):
     ])
     por = {x["origem_id"]: x for x in pn.lista(db, t)["notas"]}
     assert por["pd-nf-1"]["pendencias"][0].startswith("falta o certificado A1")
-    assert "falta o CNPJ do tomador no painel" in por["pd-nf-1"]["pendencias"]
-    assert por["pd-nf-2"]["pendencias"][0] == "emissor não cadastrado na Central"
-    assert "valor mensal não informado no painel" in por["pd-nf-2"]["pendencias"]
+    assert por["pd-nf-1"]["falta_no_painel"] == ["CNPJ do tomador"]
+    assert por["pd-nf-2"]["pendencias"] == ["emissor não cadastrado na Central"]
+    assert por["pd-nf-2"]["falta_no_painel"] == ["CNPJ do tomador", "valor mensal"]
+    assert por["pd-nf-4"]["falta_no_painel"] == [] and por["pd-nf-5"]["falta_no_painel"] == []
     assert por["pd-nf-3"]["pendencias"][0].startswith("NF-e de empresa de SP")
     assert por["pd-nf-4"]["situacao"] == "sem_nota" and por["pd-nf-4"]["pendencias"] == []
     assert por["pd-nf-5"]["situacao"] == "encerrada" and por["pd-nf-5"]["pendencias"] == []
     assert "1 empresa(s) com cadastro a ajustar" not in _textos(db, t)  # são 3 empresas com pendência
+    assert "3 nota(s) sem CNPJ do tomador ou valor mensal" in _textos(db, t)
     db.add(Certificate(tenant_id=t, issuer_id=i.id, pfx_enc=b"x", senha_enc=b"x", subject="CN=TESTE",
                        not_before=utcnow() - dt.timedelta(days=1), not_after=utcnow() + dt.timedelta(days=300),
                        fingerprint_sha256="0" * 64))
     db.commit()
     por = {x["origem_id"]: x for x in pn.lista(db, t)["notas"]}
-    assert por["pd-nf-6"]["pendencias"] == [], por["pd-nf-6"]["pendencias"]
-    assert por["pd-nf-1"]["pendencias"] == ["falta o CNPJ do tomador no painel"]
+    assert por["pd-nf-6"]["pendencias"] == [] and por["pd-nf-6"]["falta_no_painel"] == []
+    # o que só o painel resolve não conta como cadastro a ajustar na Central
+    assert por["pd-nf-1"]["pendencias"] == [] and por["pd-nf-1"]["falta_no_painel"] == ["CNPJ do tomador"]
 
 
 def test_de_painel_le_os_documentos_do_banco_do_painel():

@@ -302,15 +302,20 @@ def pendencias_da_nota(n: PainelNota, ctx: dict) -> list[str]:
         p.append("nenhum serviço cadastrado para o emissor")
     if em is not None and n.tipo == "vendas" and em.id not in ctx["produtos"]:
         p.append("nenhum produto cadastrado para o emissor (NF-e precisa também da regra tributária)")
-    cliente = None
+    if n.tomador_cnpj and em is not None and ctx["tomadores"].get((em.id, n.tomador_cnpj)) is None:
+        p.append("tomador ainda não cadastrado para este emissor")
+    return p
+
+
+def falta_no_painel(n: PainelNota) -> list[str]:
+    """O que só o painel de Emissão de Notas Fiscais pode resolver: a Central não inventa tomador nem valor."""
+    if situacao(n) != "ativa":
+        return []
+    p = []
     if not n.tomador_cnpj:
-        p.append("falta o CNPJ do tomador no painel")
-    elif em is not None:
-        cliente = ctx["tomadores"].get((em.id, n.tomador_cnpj))
-        if cliente is None:
-            p.append("tomador ainda não cadastrado para este emissor")
+        p.append("CNPJ do tomador")
     if n.valor is None:
-        p.append("valor mensal não informado no painel")
+        p.append("valor mensal")
     return p
 
 
@@ -329,7 +334,7 @@ def lista(db: Session, tenant_id) -> dict:
             "valor": str(n.valor) if n.valor is not None else None,
             "frequencia": n.frequencia, "situacao": st, "novidade": novidade,
             "emissor_id": str(em.id) if em else None, "dia_programacao": DIA_PROGRAMACAO.get(n.tipo),
-            "pendencias": pendencias_da_nota(n, ctx), "incluida_em": n.incluida_em.isoformat(),
+            "pendencias": pendencias_da_nota(n, ctx), "falta_no_painel": falta_no_painel(n), "incluida_em": n.incluida_em.isoformat(),
             "removida_em": n.removida_em.isoformat() if n.removida_em else None,
             "alterada_em": n.alterada_em.isoformat() if n.alterada_em else None,
         })
@@ -426,6 +431,7 @@ def revisao_diaria(db: Session, conteudo, *, cadastrar: bool = True, pausa_s: fl
     linhas = lista(db, ctx.tenant_id)["notas"]
     resumo["empresas_com_pendencia"] = len({x["cnpj_emissor"] for x in linhas
                                              if x["situacao"] == "ativa" and x["pendencias"]})
+    resumo["notas_com_falta_no_painel"] = sum(1 for x in linhas if x["falta_no_painel"])
     return resumo
 
 
@@ -455,6 +461,11 @@ def alertas(db: Session, tenant_id) -> list[dict]:
     if pend:
         out.append({"nivel": "aviso", "texto": f"Painel de Notas Fiscais: {len(pend)} empresa(s) com cadastro a "
                     "ajustar na Central", "link": tela, "acao": "Ver o que falta"})
+    no_painel = [x for x in linhas if x["falta_no_painel"]]
+    if no_painel:
+        out.append({"nivel": "aviso", "texto": f"Painel de Notas Fiscais: {len(no_painel)} nota(s) sem CNPJ do tomador "
+                    "ou valor mensal. Complete no painel Emissão de Notas Fiscais; a Central atualiza na revisão diária",
+                    "link": tela + "&filtro=painel", "acao": "Ver as notas"})
     ultima = dados["ultima_revisao"]
     if ultima and dt.datetime.fromisoformat(ultima) < utcnow() - dt.timedelta(hours=HORAS_SEM_REVISAO):
         out.append({"nivel": "erro", "texto": f"A revisão diária do painel de Notas Fiscais não roda há mais de "
