@@ -35,8 +35,9 @@ def test_me_epp():
     assert r.verificar(_sn(retido=True, aliq="2.00")) == []
 
 
-def test_nao_optante_bloqueado_por_falta_do_total_de_tributos():
-    assert "E0713" in _codigos(_sn(op="1", reg_ap=None))
+def test_nao_optante_nao_e_mais_bloqueado_pelas_regras():
+    # o pTotTrib por esfera (E0713) agora é enviado; a falta dele é conferida em dps.validar_snapshot
+    assert "E0713" not in _codigos(_sn(op="1", reg_ap=None))
 
 
 @pytest.mark.parametrize("em,sv,ok", [

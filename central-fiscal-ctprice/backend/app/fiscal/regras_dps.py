@@ -83,10 +83,7 @@ def verificar(sn: dict, *, convenio_ativo: bool = True) -> list[str]:
     if trib == "1" and not aliq and aliquota_exigida(em, sv, convenio_ativo):
         e.append("E0621/E0628/E0640/E0619: neste regime a alíquota do ISS é obrigatória: informe-a no perfil de serviço")
 
-    # --- Não optante (opSimpNac = 1)
-    if op == NAO_OPTANTE:
-        e.append("E0713: emissor não optante do Simples Nacional exige o total aproximado de tributos por esfera "
-                 "(federal, estadual, municipal), que a Central ainda não envia: emissão bloqueada para este regime")
+    # --- Não optante (opSimpNac = 1): o pTotTrib por esfera (E0713) é conferido em services/dps.validar_snapshot
 
     # --- qualquer regime
     if retido and reg_esp != "0":

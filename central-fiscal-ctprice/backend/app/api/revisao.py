@@ -76,6 +76,9 @@ def revisar(db: Session, i: Issuer) -> dict:
             p.append(_pend("ME/EPP do Simples: falta o regime de apuração (regApTribSN)", ONDE_EMISSOR))
         if i.p_tot_trib_sn is None:
             p.append(_pend("ME/EPP do Simples: falta o % aproximado dos tributos (pTotTribSN)", ONDE_EMISSOR))
+    if i.op_simples_nacional == "1" and None in (i.p_tot_trib_fed, i.p_tot_trib_est, i.p_tot_trib_mun):
+        p.append(_pend("Não optante do Simples: falta o % aproximado dos tributos por esfera (federal, estadual e "
+                       "municipal)", ONDE_EMISSOR))
     habs = list(db.scalars(select(IssuerEnablement).where(IssuerEnablement.issuer_id == i.id)))
     modelos_dfe = sorted({h.modelo for h in habs})
     if modelos_dfe and not i.inscricao_estadual:
