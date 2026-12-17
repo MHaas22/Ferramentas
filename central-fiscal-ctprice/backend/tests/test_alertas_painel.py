@@ -43,3 +43,25 @@ def test_alertas_levam_a_tela_do_problema(client, db, cenario):
     assert not any(a["texto"].startswith("Certificado de") for a in client.get("/api/dashboard", headers=h).json()["alertas"])
     assert _alerta(client, h, "Worker de emissão")["link"] == "/administracao/sistema"  # sem worker nos testes
     assert all(a.get("link") and a.get("acao") for a in client.get("/api/dashboard", headers=h).json()["alertas"])
+
+
+def test_dashboard_traz_notas_por_dia_e_mes_anterior(client, db, cenario):
+    """Bloco de faturamento do Painel (bento): gráfico de notas por dia e comparação com o mês anterior."""
+    from app.services import emission
+    from app.services.emission import tz
+    t, i = cenario["tenant"].id, cenario["issuer"]
+    criar_usuario(db, t)
+    h = login(client, tenant_id=t)
+    hoje = utcnow().astimezone(tz()).date()
+    comp_ant = (hoje.replace(day=1) - dt.timedelta(days=1)).replace(day=1)
+    corpo = {"issuer_id": str(i.id), "customer_id": str(cenario["customer"].id),
+             "service_profile_id": str(cenario["service"].id), "valor": "250.00", "competencia": comp_ant.isoformat()}
+    j = client.post("/api/emissoes/avulsa", headers=h, json=corpo).json()
+    client.post(f"/api/emissoes/{j['id']}/enviar-para-aprovacao", headers=h)
+    client.post(f"/api/emissoes/{j['id']}/aprovar", headers=h)
+    assert emission.processar_um(db).status == "autorizado"
+    d = client.get("/api/dashboard", headers=h).json()
+    assert d["faturamento_mes_anterior"] == "250.00"
+    assert [x["dia"] for x in d["notas_por_dia"]] == list(range(1, hoje.day + 1))
+    assert d["notas_por_dia"][-1]["qtd"] == 1 and d["notas_por_dia"][-1]["valor"] == "250.00"
+    assert d["emitidas_hoje"] == 1

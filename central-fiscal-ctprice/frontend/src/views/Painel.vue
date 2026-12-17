@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { api, qs } from '../api'
-import CtCard from '../components/CtCard.vue'
 import Icon from '../components/Icon.vue'
 import Modal from '../components/Modal.vue'
-import { brl, competenciaBR, dataBR } from '../format'
+import { brl, dataBR } from '../format'
 import { falha, liberado, moduloDfe } from '../store'
 import { abaLiberada } from '../router'
 
@@ -44,57 +43,110 @@ const n = (k: string) => d.value?.por_status?.[k] || 0
 // Alerta único de certificados: a lista abre numa janela flutuante
 const verCerts = ref(false)
 const certsAlerta = computed(() => (d.value?.certificados || []).filter((c: any) => c.alerta))
+// Os outros alertas (certificados têm bloco próprio)
+const outrosAlertas = computed(() => (d.value?.alertas || []).filter((a: any) => a.tipo !== 'certificados'))
+
+// Bloco principal: faturamento do mês, comparação com o mês anterior e notas autorizadas por dia
+const MESES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro']
+const nomeMes = computed(() => (d.value ? MESES[Number(d.value.competencia.slice(5, 7)) - 1] : ''))
+const variacao = computed(() => {
+  const atual = Number(d.value?.faturamento_mes?.autorizado || 0), ant = Number(d.value?.faturamento_mes_anterior || 0)
+  if (!ant) return null
+  return Math.round(((atual - ant) / ant) * 100)
+})
+const dias = computed<any[]>(() => d.value?.notas_por_dia || [])
+const maxDia = computed(() => Math.max(1, ...dias.value.map((x: any) => x.qtd)))
+const notasMes = computed(() => dias.value.reduce((s: number, x: any) => s + x.qtd, 0))
+const problemas = computed(() => n('rejeitado') + n('bloqueado') + n('resultado_incerto'))
 </script>
 
 <template>
+ <div class="painel">
   <div v-if="d?.pausa_geral" class="ct-alert">PAUSA GERAL ATIVA — nenhuma transmissão está sendo feita (Administração › Sistema).</div>
-  <section v-if="d" class="kpis" aria-label="Indicadores">
-    <div class="kpi"><span>Autorizadas</span><b>{{ n('autorizado') }}</b></div>
-    <div class="kpi"><span>Pendentes na fila</span><b>{{ n('pendente') + n('transmitindo') }}</b></div>
-    <div class="kpi aviso"><span>Aguardando aprovação</span><b>{{ n('aguardando_aprovacao') }}</b></div>
-    <div class="kpi erro"><span>Rejeitadas</span><b>{{ n('rejeitado') }}</b></div>
-    <div class="kpi erro"><span>Bloqueadas / incertas</span><b>{{ n('bloqueado') + n('resultado_incerto') }}</b></div>
-  </section>
-  <section v-if="d && moduloDfe()" class="kpis" aria-label="Indicadores NF-e e NFC-e">
-    <div class="kpi"><span>NF-e autorizadas</span><b>{{ d.dfe_por_status['55:autorizado'] || 0 }}</b></div>
-    <div class="kpi"><span>NFC-e autorizadas</span><b>{{ d.dfe_por_status['65:autorizado'] || 0 }}</b></div>
-    <div class="kpi aviso"><span>DF-e para aprovar</span><b>{{ ['55','65'].reduce((s, m) => s + (d.dfe_por_status[m + ':aguardando_aprovacao'] || 0), 0) }}</b></div>
-    <div class="kpi aviso"><span>Contingência offline</span><b>{{ d.dfe_por_status['65:contingencia_offline'] || 0 }}</b></div>
-    <div class="kpi"><span>NF-e/NFC-e no mês</span><b style="font-size:19px">{{ brl(d.dfe_autorizado_mes) }}</b></div>
-  </section>
 
-  <section v-if="d" class="ct-grid">
-    <CtCard titulo="Datas de emissão" sub="Dias em que há notas programadas a emitir (este mês e o próximo)." icone="calendario">
-      <ul v-if="datas.length" class="datas">
-        <li v-for="x in datas" :key="x.data" :class="{ hoje: x.data === hojeIso }">
-          <b>{{ dataBR(x.data) }}</b><small>{{ diaSemana(x.data) }}</small>
-          <span>{{ x.qtd }} nota(s)<template v-if="x.pendentes"> · {{ x.pendentes }} com aprovação</template></span>
+  <section v-if="d" class="bento" aria-label="Resumo">
+    <!-- Bloco principal -->
+    <article class="tile hero">
+      <span class="rot">Faturamento NFS-e de {{ nomeMes }}</span>
+      <b class="valor-hero">{{ brl(d.faturamento_mes.autorizado) }}</b>
+      <span v-if="variacao !== null" class="var" :class="variacao >= 0 ? 'sobe' : 'desce'">
+        {{ variacao >= 0 ? '+' : '' }}{{ variacao }}% sobre o mês anterior ({{ brl(d.faturamento_mes_anterior) }})</span>
+      <span v-else class="rot">Sem notas no mês anterior para comparar</span>
+      <svg class="barras" :viewBox="`0 0 ${dias.length * 10} 60`" preserveAspectRatio="none" role="img"
+           :aria-label="`${notasMes} notas autorizadas no mês, por dia`">
+        <rect v-for="x in dias" :key="x.dia" :x="(x.dia - 1) * 10 + 1.5" width="7"
+              :y="60 - Math.max(x.qtd ? 3 : 1, (x.qtd / maxDia) * 58)" :height="Math.max(x.qtd ? 3 : 1, (x.qtd / maxDia) * 58)"
+              :class="{ hoje: x.dia === dias.length, vazio: !x.qtd }"><title>Dia {{ x.dia }}: {{ x.qtd }} nota(s) · {{ brl(x.valor) }}</title></rect>
+      </svg>
+      <div class="rodape">
+        <span>{{ notasMes }} nota(s) autorizada(s) no mês, por dia</span>
+        <span>Cancelado {{ brl(d.faturamento_mes.cancelado) }} · Em processamento {{ brl(d.faturamento_mes.pendente) }}</span>
+      </div>
+    </article>
+
+    <!-- Hoje -->
+    <article class="tile largo">
+      <span class="rot">Hoje</span>
+      <b class="valor">{{ d.emitidas_hoje }} emitida(s) · {{ n('pendente') + n('transmitindo') }} na fila</b>
+      <span class="status" :class="d.worker_ativo ? 'ok' : 'erro'">{{ d.worker_ativo ? 'Worker ativo' : 'Worker sem sinal' }}</span>
+    </article>
+
+    <router-link class="tile clicavel" to="/emissoes?status=aguardando_aprovacao,rascunho">
+      <span class="rot">Para aprovar</span>
+      <b class="valor" :class="{ aviso: n('aguardando_aprovacao') }">{{ n('aguardando_aprovacao') }}</b>
+    </router-link>
+    <router-link class="tile clicavel" to="/emissoes?status=bloqueado,resultado_incerto,rejeitado">
+      <span class="rot">Rejeitadas / bloqueadas</span>
+      <b class="valor" :class="{ erro: problemas }">{{ problemas }}</b>
+    </router-link>
+
+    <!-- Próximas emissões -->
+    <article class="tile largo">
+      <span class="rot">Próximas emissões</span>
+      <ul v-if="datas.length" class="proximas">
+        <li v-for="x in datas.slice(0, 4)" :key="x.data" :class="{ hoje: x.data === hojeIso }">
+          <b>{{ dataBR(x.data).slice(0, 5) }}</b><small>{{ diaSemana(x.data) }}</small>
+          <span>{{ x.qtd }} nota(s)<template v-if="x.pendentes"> · {{ x.pendentes }} p/ aprovar</template></span>
           <b class="n">{{ brl(x.total) }}</b></li>
       </ul>
-      <div v-else class="ct-info"><Icon nome="check" /><span>Nenhuma nota programada a emitir.</span></div>
-    </CtCard>
+      <span v-else class="calmo">Nenhuma nota programada.</span>
+    </article>
 
-    <CtCard titulo="Faturamento NFS-e do mês" :sub="`Competência ${competenciaBR(d.competencia)} · valores dos documentos`" icone="dinheiro">
-      <div class="ct-total"><span>Total autorizado</span><b>{{ brl(d.faturamento_mes.autorizado) }}</b></div>
-      <div class="ct-kv">
-        <div><span>Cancelado</span><b>{{ brl(d.faturamento_mes.cancelado) }}</b></div>
-        <div><span>Em processamento</span><b>{{ brl(d.faturamento_mes.pendente) }}</b></div>
+    <!-- Certificados -->
+    <button v-if="certsAlerta.length" type="button" class="tile largo clicavel" @click="verCerts = true">
+      <span class="rot">Certificados digitais</span>
+      <b class="valor aviso">{{ certsAlerta.length }} vencendo em até 30 dias</b>
+      <span class="acao">Ver a lista →</span>
+    </button>
+    <article v-else class="tile largo">
+      <span class="rot">Certificados digitais</span>
+      <b class="valor">Todos em dia</b>
+      <span class="calmo">{{ d.certificados.length }} certificado(s) ativo(s)</span>
+    </article>
+
+    <!-- NF-e / NFC-e (só com o módulo) -->
+    <article v-if="moduloDfe()" class="tile inteiro dfe">
+      <span class="rot">NF-e e NFC-e</span>
+      <div class="mini">
+        <div><span>NF-e autorizadas</span><b>{{ d.dfe_por_status['55:autorizado'] || 0 }}</b></div>
+        <div><span>NFC-e autorizadas</span><b>{{ d.dfe_por_status['65:autorizado'] || 0 }}</b></div>
+        <div><span>Para aprovar</span><b>{{ ['55','65'].reduce((s, m) => s + (d.dfe_por_status[m + ':aguardando_aprovacao'] || 0), 0) }}</b></div>
+        <div><span>Contingência offline</span><b>{{ d.dfe_por_status['65:contingencia_offline'] || 0 }}</b></div>
+        <div><span>No mês</span><b>{{ brl(d.dfe_autorizado_mes) }}</b></div>
       </div>
-    </CtCard>
+    </article>
 
-    <CtCard titulo="Alertas" sub="Situações que pedem atenção." icone="alerta">
-      <div v-if="!d.alertas.length" class="ct-info"><Icon nome="check" /><span>Tudo em ordem. Worker ativo e fila sem pendências críticas.</span></div>
-      <ul v-else class="grid gap-2">
-        <li v-for="(a, i) in d.alertas" :key="i" class="alerta" :class="a.nivel === 'erro' ? 'ct-alert' : 'ct-warn'">
+    <!-- Outros alertas -->
+    <article class="tile inteiro">
+      <span class="rot">Alertas</span>
+      <ul v-if="outrosAlertas.length" class="alertas">
+        <li v-for="(a, i) in outrosAlertas" :key="i" :class="a.nivel === 'erro' ? 'erro' : 'aviso'">
           <span>{{ a.texto }}</span>
-          <button v-if="a.tipo === 'certificados'" type="button" class="ct-btn sm" @click="verCerts = true">{{ a.acao }} →</button>
-          <router-link v-else-if="linkDoAlerta(a)" :to="linkDoAlerta(a)" class="ct-btn sm">{{ a.acao || 'Abrir' }} →</router-link>
+          <router-link v-if="linkDoAlerta(a)" :to="linkDoAlerta(a)">{{ a.acao || 'Abrir' }} →</router-link>
         </li>
       </ul>
-      <p class="text-sm mt-3" style="color:var(--ct-muted)">
-        Worker de emissão: <b :style="{ color: d.worker_ativo ? 'var(--ct-ok)' : 'var(--ct-bad)' }">{{ d.worker_ativo ? 'ativo' : 'sem sinal' }}</b>
-      </p>
-    </CtCard>
+      <span v-else class="calmo"><Icon nome="check" /> Tudo em ordem.</span>
+    </article>
   </section>
 
   <Modal v-if="verCerts" :titulo="`Certificados vencendo (${certsAlerta.length})`" largo @fechar="verCerts = false">
@@ -110,14 +162,55 @@ const certsAlerta = computed(() => (d.value?.certificados || []).filter((c: any)
       </table>
     </div>
   </Modal>
+ </div>
 </template>
 
 <style scoped>
-.alerta { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-weight: 600 }
-.alerta .ct-btn { flex-shrink: 0; white-space: nowrap }
-.datas { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px }
-.datas li { display: grid; grid-template-columns: 92px 34px 1fr auto; gap: 8px; align-items: center; padding: 8px 10px;
-  border: 1px solid var(--ct-line, #e2e8e4); border-radius: 10px; font-size: 14px }
-.datas li small { color: var(--ct-muted) }
-.datas li.hoje { border-color: var(--ct-green-700, #2f7d4f); background: color-mix(in srgb, var(--ct-ok, #2f7d4f) 8%, transparent) }
+/* Tela inicial em blocos (bento): um bloco grande com o faturamento e blocos menores ao redor */
+.painel { display: grid; gap: 14px }
+.bento { display: grid; gap: 14px; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-flow: dense }
+.tile { display: flex; flex-direction: column; gap: 6px; min-width: 0; text-align: left; font: inherit; color: var(--ct-ink);
+  background: var(--ct-card); border: 1px solid var(--ct-line); border-radius: 14px; padding: 16px 18px; box-shadow: var(--ct-shadow) }
+.hero { grid-column: span 2; grid-row: span 4 }
+.largo { grid-column: span 2 }
+.inteiro { grid-column: 1 / -1 }
+.clicavel { cursor: pointer; text-decoration: none; transition: border-color .15s }
+.clicavel:hover { border-color: var(--ct-green-700, #2f7d4f) }
+.rot { font-size: 13px; font-weight: 600; color: var(--ct-muted) }
+.valor { font-size: 22px; font-weight: 800; color: var(--ct-green-900); font-variant-numeric: tabular-nums; line-height: 1.2 }
+.valor.aviso { color: var(--ct-warn) }
+.valor.erro { color: var(--ct-bad) }
+.valor-hero { font-size: clamp(30px, 3.4vw, 42px); font-weight: 800; color: var(--ct-green-900); font-variant-numeric: tabular-nums; line-height: 1.1 }
+.var { font-size: 13.5px; font-weight: 700 }
+.var.sobe { color: var(--ct-ok) }
+.var.desce { color: var(--ct-bad) }
+.barras { width: 100%; height: 120px; margin-top: auto; padding-top: 12px }
+.barras rect { fill: color-mix(in srgb, var(--ct-ok, #2f7d4f) 55%, transparent) }
+.barras rect.hoje { fill: var(--ct-ok, #2f7d4f) }
+.barras rect.vazio { fill: var(--ct-line) }
+.rodape { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12.5px; color: var(--ct-muted) }
+.status { align-self: flex-start; font-size: 12.5px; font-weight: 700; padding: 3px 10px; border-radius: 999px }
+.status.ok { background: color-mix(in srgb, var(--ct-ok, #2f7d4f) 15%, transparent); color: var(--ct-ok) }
+.status.erro { background: var(--ct-bad-bg); color: var(--ct-bad) }
+.acao { font-size: 13px; font-weight: 700; color: var(--ct-green-700, #2f7d4f) }
+.calmo { font-size: 14px; color: var(--ct-muted); display: inline-flex; align-items: center; gap: 6px }
+.calmo svg { width: 18px; height: 18px; color: var(--ct-ok) }
+.proximas { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px }
+.proximas li { display: grid; grid-template-columns: 46px 30px 1fr auto; gap: 8px; align-items: center; font-size: 13.5px;
+  padding: 4px 0; border-top: 1px solid var(--ct-line) }
+.proximas li:first-child { border-top: 0 }
+.proximas li small { color: var(--ct-muted) }
+.proximas li.hoje b:first-child { color: var(--ct-ok) }
+.mini { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px }
+.mini div { display: grid; gap: 2px }
+.mini span { font-size: 12.5px; color: var(--ct-muted) }
+.mini b { font-size: 18px; font-variant-numeric: tabular-nums }
+.alertas { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px }
+.alertas li { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 14px; font-weight: 600;
+  padding: 8px 12px; border-radius: 10px }
+.alertas li.aviso { background: var(--ct-warn-bg); color: var(--ct-warn) }
+.alertas li.erro { background: var(--ct-bad-bg); color: var(--ct-bad) }
+.alertas a { flex-shrink: 0; white-space: nowrap; color: inherit; font-weight: 700 }
+@media (max-width: 1000px) { .bento { grid-template-columns: repeat(2, minmax(0, 1fr)) } .hero { grid-row: auto } }
+@media (max-width: 600px) { .bento { grid-template-columns: minmax(0, 1fr) } .hero, .largo { grid-column: auto } }
 </style>
