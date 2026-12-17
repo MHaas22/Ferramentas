@@ -30,7 +30,7 @@ def emissor(db, tenant, cnpj: str, nome: str, ambiente="simulado") -> Issuer:
 def regra(db, tenant, *, modelo="55", operacao="venda", cfop="5102", inicio=dt.date(2026, 1, 1), fim=None,
           params=None, nome=None, aprovar=True, **filtros) -> TaxRule:
     r = TaxRule(tenant_id=tenant.id, nome=nome or f"{operacao} {modelo} {cfop}", modelo=modelo, operacao=operacao,
-                cfop=cfop, uf_origem="MS", **filtros)
+                cfop=cfop, uf_origem=filtros.pop("uf_origem", "MS"), **filtros)
     db.add(r)
     db.flush()
     p = params or {"icms_cst": "00", "icms_aliquota": "17", "pis_cst": "01", "pis_aliquota": "1.65",

@@ -377,7 +377,7 @@ def test_emissor_fora_de_ms_so_na_nfse_e_chave_fiscal_nao_cadastra(client, db, r
     fx, h, k = _fx_nfe(client, db)
     pac = _pacote(fx, cnpj_emissor=EMPRESA_DF, tomador={"cnpj": LIVRARIA_MS, "ind_ie_dest": "9"})
     r = _exec(client, k, [{"acao": "nota.preparar", "dados": pac}])["resultados"][0]
-    assert not r["ok"] and r["orientacao"]["quem"] == "central" and "só atende empresa de MS" in r["erro"], r
+    assert not r["ok"] and r["orientacao"]["quem"] == "central" and "ainda não atende empresa de DF" in r["erro"], r
     assert "fora da Central" in r["orientacao"]["texto"]
     assert db.query(Issuer).filter_by(cnpj=EMPRESA_DF).count() == 0
     # NFS-e é nacional: a mesma empresa do DF é cadastrada

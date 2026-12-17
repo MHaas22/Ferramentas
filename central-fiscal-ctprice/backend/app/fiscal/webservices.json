@@ -1,5 +1,5 @@
 {
- "_aviso": "Conferido em 28/11/2026: NF-e 55 MS e Ambiente Nacional na 'Relação de Serviços Web' do Portal NF-e (www.nfe.fazenda.gov.br e hom.nfe.fazenda.gov.br/portal/webServices.aspx); NFC-e 65 MS (NFeAutorizacao4 e urlQRCode) na página NFC-e do site da SEFAZ-MS (sefaz.ms.gov.br/documentos-fiscais-eletronicos/nfc-e). Demais serviços NFC-e seguem o mesmo padrão de caminho e devem ser conferidos na mesma página. Contingência NF-e de MS: SVC-RS (tpEmis=7), URLs conferidas em 08/12/2026 na 'Relação de Serviços Web' (produção e homologação); a SVC-RS não tem inutilização. Reconferir antes de habilitar. CT-e/CT-e OS (MS) e MDF-e (SVRS, autorizador de MS) conferidos em 28/11/2026 nos portais www.cte.fazenda.gov.br/portal/webServices.aspx, sefaz.ms.gov.br (CT-e homologação) e dfe-portal.svrs.rs.gov.br/MDFe/Servicos. CTeRecepcaoOSV4 de homologação segue o mesmo padrão de URL da página da SEFAZ-MS (conferir no credenciamento).",
+ "_aviso": "Conferido em 28/11/2026: NF-e 55 MS e Ambiente Nacional na 'Relação de Serviços Web' do Portal NF-e (www.nfe.fazenda.gov.br e hom.nfe.fazenda.gov.br/portal/webServices.aspx); NFC-e 65 MS (NFeAutorizacao4 e urlQRCode) na página NFC-e do site da SEFAZ-MS (sefaz.ms.gov.br/documentos-fiscais-eletronicos/nfc-e). Demais serviços NFC-e seguem o mesmo padrão de caminho e devem ser conferidos na mesma página. Contingência NF-e de MS: SVC-RS (tpEmis=7), URLs conferidas em 08/12/2026 na 'Relação de Serviços Web' (produção e homologação); a SVC-RS não tem inutilização. Reconferir antes de habilitar. CT-e/CT-e OS (MS) e MDF-e (SVRS, autorizador de MS) conferidos em 28/11/2026 nos portais www.cte.fazenda.gov.br/portal/webServices.aspx, sefaz.ms.gov.br (CT-e homologação) e dfe-portal.svrs.rs.gov.br/MDFe/Servicos. CTeRecepcaoOSV4 de homologação segue o mesmo padrão de URL da página da SEFAZ-MS (conferir no credenciamento). NF-e 55 SP (SEFAZ-SP) e SVC-AN (contingência de SP, tpEmis=6) conferidas em 17/12/2026 na 'Relação de Serviços Web' do Portal NF-e (produção e homologação); a Central não usa inutilização na SVC.",
  "55": {
   "MS": {
    "homologacao": {
@@ -45,6 +45,42 @@
     "NFeConsultaProtocolo4": "https://nfe.svrs.rs.gov.br/ws/NfeConsulta/NfeConsulta4.asmx",
     "NFeRecepcaoEvento4": "https://nfe.svrs.rs.gov.br/ws/recepcaoevento/recepcaoevento4.asmx",
     "NFeStatusServico4": "https://nfe.svrs.rs.gov.br/ws/NfeStatusServico/NfeStatusServico4.asmx"
+   }
+  },
+  "SP": {
+   "homologacao": {
+    "NFeAutorizacao4": "https://homologacao.nfe.fazenda.sp.gov.br/ws/nfeautorizacao4.asmx",
+    "NFeRetAutorizacao4": "https://homologacao.nfe.fazenda.sp.gov.br/ws/nferetautorizacao4.asmx",
+    "NFeConsultaProtocolo4": "https://homologacao.nfe.fazenda.sp.gov.br/ws/nfeconsultaprotocolo4.asmx",
+    "NFeRecepcaoEvento4": "https://homologacao.nfe.fazenda.sp.gov.br/ws/nferecepcaoevento4.asmx",
+    "NFeInutilizacao4": "https://homologacao.nfe.fazenda.sp.gov.br/ws/nfeinutilizacao4.asmx",
+    "NFeStatusServico4": "https://homologacao.nfe.fazenda.sp.gov.br/ws/nfestatusservico4.asmx",
+    "CadConsultaCadastro4": "https://homologacao.nfe.fazenda.sp.gov.br/ws/cadconsultacadastro4.asmx"
+   },
+   "producao": {
+    "NFeAutorizacao4": "https://nfe.fazenda.sp.gov.br/ws/nfeautorizacao4.asmx",
+    "NFeRetAutorizacao4": "https://nfe.fazenda.sp.gov.br/ws/nferetautorizacao4.asmx",
+    "NFeConsultaProtocolo4": "https://nfe.fazenda.sp.gov.br/ws/nfeconsultaprotocolo4.asmx",
+    "NFeRecepcaoEvento4": "https://nfe.fazenda.sp.gov.br/ws/nferecepcaoevento4.asmx",
+    "NFeInutilizacao4": "https://nfe.fazenda.sp.gov.br/ws/nfeinutilizacao4.asmx",
+    "NFeStatusServico4": "https://nfe.fazenda.sp.gov.br/ws/nfestatusservico4.asmx",
+    "CadConsultaCadastro4": "https://nfe.fazenda.sp.gov.br/ws/cadconsultacadastro4.asmx"
+   }
+  },
+  "SVC-AN": {
+   "homologacao": {
+    "NFeAutorizacao4": "https://hom.sefazvirtual.fazenda.gov.br/NFeAutorizacao4/NFeAutorizacao4.asmx",
+    "NFeRetAutorizacao4": "https://hom.sefazvirtual.fazenda.gov.br/NFeRetAutorizacao4/NFeRetAutorizacao4.asmx",
+    "NFeConsultaProtocolo4": "https://hom.sefazvirtual.fazenda.gov.br/NFeConsultaProtocolo4/NFeConsultaProtocolo4.asmx",
+    "NFeRecepcaoEvento4": "https://hom.sefazvirtual.fazenda.gov.br/NFeRecepcaoEvento4/NFeRecepcaoEvento4.asmx",
+    "NFeStatusServico4": "https://hom.sefazvirtual.fazenda.gov.br/NFeStatusServico4/NFeStatusServico4.asmx"
+   },
+   "producao": {
+    "NFeAutorizacao4": "https://www.sefazvirtual.fazenda.gov.br/NFeAutorizacao4/NFeAutorizacao4.asmx",
+    "NFeRetAutorizacao4": "https://www.sefazvirtual.fazenda.gov.br/NFeRetAutorizacao4/NFeRetAutorizacao4.asmx",
+    "NFeConsultaProtocolo4": "https://www.sefazvirtual.fazenda.gov.br/NFeConsultaProtocolo4/NFeConsultaProtocolo4.asmx",
+    "NFeRecepcaoEvento4": "https://www.sefazvirtual.fazenda.gov.br/NFeRecepcaoEvento4/NFeRecepcaoEvento4.asmx",
+    "NFeStatusServico4": "https://www.sefazvirtual.fazenda.gov.br/NFeStatusServico4/NFeStatusServico4.asmx"
    }
   }
  },

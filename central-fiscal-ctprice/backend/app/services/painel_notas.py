@@ -20,6 +20,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..models import Certificate, Customer, Issuer, PainelNota, RecurrenceRule, ServiceProfile, utcnow
+from ..fiscal.catalogo import NFE_UFS
 from ..models_fiscal import Product
 from ..security import cnpj_valido
 from . import audit
@@ -327,8 +328,10 @@ def pendencias_da_nota(n: PainelNota, ctx: dict) -> list[str]:
     p = []
     em = ctx["emissores"].get(n.cnpj_emissor)
     if em is None:
-        if n.tipo == "vendas" and (n.uf or "MS") != "MS":
-            p.append(f"NF-e de empresa de {n.uf}: a Central só emite NF-e de MS nesta fase")
+        if n.tipo == "vendas" and (n.uf or "MS") not in NFE_UFS:
+            p.append(f"NF-e de empresa de {n.uf}: a Central ainda não tem a ligação com a SEFAZ-{n.uf}")
+        elif n.tipo == "vendas" and (n.uf or "MS") != "MS":
+            p.append("emissor não cadastrado na Central")
         elif (n.uf or "MS") != "MS":
             p.append(f"empresa de {n.uf}: confirmar se o município emite pela NFS-e Nacional e cadastrar o emissor")
         else:
@@ -512,7 +515,8 @@ def revisao_diaria(db: Session, conteudo, *, cadastrar: bool = True, pausa_s: fl
                   if situacao(n) == "ativa" and n.tipo in ("servicos", "vendas")]
         tentados: set[str] = set()
         for n in ativas:
-            if n.cnpj_emissor in tentados or (n.uf or "MS") != "MS" or len(n.cnpj_emissor) != 14:
+            uf_ok = (n.uf or "MS") == "MS" or (n.tipo == "vendas" and n.uf in NFE_UFS)
+            if n.cnpj_emissor in tentados or not uf_ok or len(n.cnpj_emissor) != 14:
                 continue
             if db.scalar(select(Issuer.id).where(Issuer.tenant_id == ctx.tenant_id, Issuer.cnpj == n.cnpj_emissor)):
                 continue

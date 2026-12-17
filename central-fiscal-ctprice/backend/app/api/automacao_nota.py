@@ -10,8 +10,8 @@ Comandos (no mesmo POST /api/automacao/v1/executar; também GET /api/automacao/v
 
 A nota sai pela programação (dia e hora), com as mesmas travas e autorizações da tela: a automação não
 transmite nota na hora e nunca cria nem aprova regra tributária nem certificado. O emissor que ainda não
-existe é cadastrado pela Receita, como a tela Cadastros › Emissores faz (só chave de perfil admin; NF-e e
-NFC-e só de empresa de MS nesta fase).
+existe é cadastrado pela Receita, como a tela Cadastros › Emissores faz (só chave de perfil admin; NF-e de
+empresa de MS ou SP, NFC-e só de MS).
 """
 from __future__ import annotations
 
@@ -121,17 +121,17 @@ _CENTRAL_COMUM = [
     {"item": "Emissor cadastrado", "onde": "Cadastros › Emissores",
      "descricao": "Se a empresa ainda não estiver na Central, o nota.preparar cadastra sozinho pela Receita (chave de "
      "perfil admin), como a tela faz: razão social, endereço, regime e CRT pela opção no Simples, já em produção "
-     "quando o servidor libera. NF-e/NFC-e: só empresa de MS nesta fase."},
+     "quando o servidor libera. NF-e: empresa de MS ou SP; NFC-e: só MS."},
     {"item": "Certificado A1", "onde": "Cadastros › Emissores", "descricao": "Certificado digital válido, importado só "
-     "pela tela (nunca pela automação). Em MS, a inscrição estadual do emissor é buscada na SEFAZ assim que o "
+     "pela tela (nunca pela automação). Em MS e SP, a inscrição estadual do emissor é buscada na SEFAZ assim que o "
      "certificado é enviado."},
     {"item": "Produção autorizada", "onde": "Administração › Revisão para produção",
      "descricao": "Emissor em produção. Com chave de perfil fiscal, cada programação também espera essa autorização."},
 ]
 _CENTRAL_NFE = [
     {"item": "Inscrição estadual, CRT e endereço do emissor", "onde": "Cadastros › Emissores",
-     "descricao": "Exigidos na NF-e. Vêm do cadastro (Receita) e, a IE, da SEFAZ-MS quando o certificado é enviado. "
-     "Emissor de MS nesta fase."},
+     "descricao": "Exigidos na NF-e. Vêm do cadastro (Receita) e, a IE, da SEFAZ da UF (MS ou SP) quando o certificado é "
+     "enviado. Emissor de MS ou SP."},
     {"item": "Habilitação do modelo", "onde": "Administração", "descricao": "NF-e/NFC-e habilitada e credenciada na SEFAZ."},
     {"item": "Regra tributária aprovada", "onde": "Cadastros › Regras fiscais",
      "descricao": "CFOP, CST/CSOSN, PIS e COFINS da operação (UF de origem e destino, contribuinte, NCM). Decisão "
@@ -422,8 +422,9 @@ def emissor_automatico(db, ctx, cnpj: str, modelo: str, avisos: list[str], *, co
     sit = rfb.get("situacao_cadastral")
     if sit and sit != "ATIVA":
         return nao(f"{quem_e} está com situação {sit} na Receita", "Confira com o cliente antes de cadastrar.")
-    if modelo in ("55", "65") and uf != "MS":
-        return nao(f"{quem_e}: a {MODELOS[modelo]} da Central só atende empresa de MS nesta fase",
+    from ..fiscal.catalogo import NFE_UFS, dfe_atende_uf
+    if modelo in ("55", "65") and not dfe_atende_uf(modelo, uf):
+        return nao(f"{quem_e}: a {MODELOS[modelo]} da Central ainda não atende empresa de {uf}",
                    f"A {MODELOS[modelo]} de empresa de {uf} depende de a Central ganhar a ligação com a SEFAZ-{uf}. "
                    "Por enquanto, emita esta nota fora da Central.", link=None)
 
@@ -444,16 +445,16 @@ def emissor_automatico(db, ctx, cnpj: str, modelo: str, avisos: list[str], *, co
     info = {"criado": True, "razao_social": rfb.get("razao_social"), "municipio": rfb.get("municipio_nome"), "uf": uf,
             "crt": crt, "op_simples_nacional": dados.get("op_simples_nacional"), "regime_origem": regime_origem,
             "ie": None}
-    if uf == "MS" and (modelo in ("55", "65") or analise.get("precisa_ie")):
-        info["ie"] = "buscada na SEFAZ-MS quando o certificado A1 for enviado pela tela"
+    if uf in NFE_UFS and (modelo in ("55", "65") or analise.get("precisa_ie")):
+        info["ie"] = f"buscada na SEFAZ-{uf} quando o certificado A1 for enviado pela tela"
         if consultar_ie:  # com o certificado consulente da empresa, se houver (o do emissor ainda não existe)
             try:
-                r = inscricao_estadual.consultar(db, ctx.tenant_id, cnpj, "MS", None)
+                r = inscricao_estadual.consultar(db, ctx.tenant_id, cnpj, uf, None)
                 if r.get("ie"):
                     dados["inscricao_estadual"] = r["ie"]
-                    info["ie"] = f"{r['ie']} (SEFAZ-MS, consulta com o certificado de {r['consultado_com']})"
+                    info["ie"] = f"{r['ie']} (SEFAZ-{uf}, consulta com o certificado de {r['consultado_com']})"
                 else:
-                    info["ie"] = f"SEFAZ-MS: {r['cstat']} — {r['motivo'] or 'sem inscrição habilitada'}"
+                    info["ie"] = f"SEFAZ-{uf}: {r['cstat']} — {r['motivo'] or 'sem inscrição habilitada'}"
             except inscricao_estadual.ConsultaIEIndisponivel:
                 pass
     prod = producao_liberada_no_servidor()
@@ -677,10 +678,11 @@ def analisar(db, ctx, d: dict, avisos: list[str], correcoes: list[str], emissor_
         if modelo in ("55", "65"):
             from ..fiscal import dfe
             for e in dfe.validar_emitente(em, modelo):
-                if "Inscrição estadual" in e and em.uf == "MS":
-                    como = "Envie o certificado A1 em Cadastros › Emissores: a Central busca a IE na SEFAZ-MS na hora."
+                if "Inscrição estadual" in e and em.uf in ("MS", "SP"):
+                    como = (f"Envie o certificado A1 em Cadastros › Emissores: a Central busca a IE na SEFAZ-{em.uf} "
+                            "na hora.")
                 elif "UF do emitente" in e:
-                    como = f"A {nome} da Central atende só empresa de MS nesta fase."
+                    como = f"A {nome} da Central atende hoje empresas de MS e SP (NF-e)."
                 else:
                     como = "Complete em Cadastros › Emissores."
                 lista.falta("emissor", e, quem="central", link=LINK_EMISSORES, como=como)

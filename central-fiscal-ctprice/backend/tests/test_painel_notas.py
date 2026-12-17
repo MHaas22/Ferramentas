@@ -84,7 +84,7 @@ def test_pendencias_do_cadastro(db):
     assert por["pd-nf-2"]["pendencias"] == ["emissor não cadastrado na Central"]
     assert por["pd-nf-2"]["falta_no_painel"] == ["CNPJ do tomador", "valor mensal"]
     assert por["pd-nf-4"]["falta_no_painel"] == [] and por["pd-nf-5"]["falta_no_painel"] == []
-    assert por["pd-nf-3"]["pendencias"][0].startswith("NF-e de empresa de SP")
+    assert por["pd-nf-3"]["pendencias"] == ["emissor não cadastrado na Central"]  # SP já tem NF-e
     assert por["pd-nf-4"]["situacao"] == "sem_nota" and por["pd-nf-4"]["pendencias"] == []
     assert por["pd-nf-5"]["situacao"] == "encerrada" and por["pd-nf-5"]["pendencias"] == []
     assert "1 empresa(s) com cadastro a ajustar" not in _textos(db, t)  # são 3 empresas com pendência
@@ -141,7 +141,8 @@ def test_revisao_diaria_cadastra_emissor_de_ms_pela_receita(db, client, receita_
     r = pn.revisao_diaria(db, [_nota(1), _nota(2, LIVRARIA_MS, razao="LIVRARIA", regime="Simples nacional"),
                                _nota(3, "11555666000172", tipo="vendas", uf="SP")], pausa_s=0)
     assert r["base"] and [e["cnpj"] for e in r["emissores_cadastrados"]] == [LIVRARIA_MS], r
-    assert r["emissores_nao_cadastrados"] == []  # a NF-e de SP nem é tentada
+    # a NF-e de SP agora é tentada (a Central emite NF-e de SP); o CNPJ fictício não existe na Receita simulada
+    assert [e["cnpj"] for e in r["emissores_nao_cadastrados"]] == ["11555666000172"]
     assert db.scalar(select(Issuer.tenant_id).where(Issuer.cnpj == LIVRARIA_MS)) == t
     por = {x["origem_id"]: x for x in pn.lista(db, t)["notas"]}
     assert por["pd-nf-2"]["emissor_id"] and por["pd-nf-2"]["pendencias"][0].startswith("falta o certificado A1")

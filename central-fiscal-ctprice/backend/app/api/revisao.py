@@ -166,7 +166,7 @@ def habilitar(iid: uuid.UUID, body: HabilitarIn, ctx: Ctx = Depends(tenant_ctx("
     audit.registrar(db, "revisao.producao_habilitada", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="issuer",
                     entidade_id=i.id, detalhes={"feito": feito})
     db.commit()
-    sefaz = _buscar_ie(db, ctx, i) if i.uf == "MS" and r["dfe"] else {}
+    sefaz = _buscar_ie(db, ctx, i) if i.uf in catalogo.NFE_UFS and r["dfe"] else {}
     if sefaz.get("credenciamento_confirmado"):
         feito.append("credenciamento SEFAZ confirmado: " + ", ".join(sefaz["credenciamento_confirmado"]))
     db.refresh(i)

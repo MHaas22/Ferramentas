@@ -44,6 +44,16 @@ CATALOGO: list[dict] = [
                   "implementadas, não testadas na SEFAZ. DANFE em PDF no leiaute da NT 2026.010. ICMS 00/10/20/30/"
                   "40/41/50/51/60/70/90 e SN 101/102/103/201/202/203/300/400/500/900 (sem FCP-ST, desoneração e "
                   "partilha/DIFAL). Envio síncrono obrigatório em produção em 05/04/2027 (já configurado)."},
+    {"modelo": "55", "nome": "NF-e", "uf": "SP", "versao_leiaute": "4.00",
+     "adaptador": "nfe_ms", "recorrencia_permitida": True, "contingencia_permitida": True, "testes_locais": True,
+     "operacoes": ["validate", "build", "sign", "submit", "reconcile", "query", "event:110111", "event:110110",
+                   "event:210200", "event:210210", "event:210220", "event:210240", "inutilizar", "render:danfe",
+                   "distribuir", "devolucao", "contingencia:svc-an"],
+     "fonte": F_NFE,
+     "pendencia": "Mesmo leiaute e gerador da NF-e de MS (PL_010i). URLs da SEFAZ-SP e da SVC-AN (contingência, "
+                  "tpEmis=6) conferidas em 17/12/2026 na 'Relação de Serviços Web' do Portal NF-e. Homologação na "
+                  "SEFAZ-SP ainda não executada: a produção só abre depois dela. Regras tributárias com UF de origem "
+                  "SP (alíquota interna de SP) precisam ser cadastradas por emissor."},
     {"modelo": "65", "nome": "NFC-e", "uf": "MS", "versao_leiaute": "4.00",
      "adaptador": "nfce_ms", "recorrencia_permitida": True, "contingencia_permitida": True, "testes_locais": True,
      "operacoes": ["validate", "build", "sign", "submit", "reconcile", "query", "event:110111", "inutilizar",
@@ -110,6 +120,14 @@ def sincronizar(db: Session) -> int:
             cap.producao_habilitada = False
     db.flush()
     return n
+
+
+# UFs com NF-e (55) ligada à SEFAZ e a Sefaz Virtual de Contingência de cada uma (MOC 7.0, Anexo III)
+NFE_UFS = {"MS": ("SVC-RS", "7"), "SP": ("SVC-AN", "6")}
+
+
+def dfe_atende_uf(modelo: str, uf: str | None) -> bool:
+    return (uf or "MS") in (NFE_UFS if modelo == "55" else ("MS",))
 
 
 def capacidade(db: Session, modelo: str, uf: str) -> FiscalCapability | None:

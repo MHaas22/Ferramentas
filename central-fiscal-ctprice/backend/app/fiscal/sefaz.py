@@ -246,10 +246,10 @@ class SefazSoap:
                  svc: str | None = None):
         if ambiente not in ("homologacao", "producao"):
             raise ValueError("SefazSoap não atende o ambiente simulado")
-        # svc="SVC-RS": NF-e emitida em contingência (tpEmis=7) vai para a Sefaz Virtual do RS (autorizador de MS)
+        # svc: NF-e em contingência vai para a Sefaz Virtual da UF (SVC-RS para MS, tpEmis=7; SVC-AN para SP, tpEmis=6)
         self.ws = _WS[modelo][svc][ambiente] if svc else _WS[modelo][uf][ambiente]
         self.ws_an = _WS["55"]["AN"][ambiente]
-        self.ambiente = ambiente
+        self.ambiente, self.uf = ambiente, uf
         self._cert, self._key, self._chain = cert_pem, key_pem, chain_pem
 
     def _post(self, url: str, servico: str, corpo, timeout: int = 45) -> etree._Element:
@@ -366,7 +366,7 @@ class SefazSoap:
         c = etree.Element(f"{{{NS}}}distDFeInt", nsmap={None: NS})
         c.set("versao", "1.01")
         etree.SubElement(c, f"{{{NS}}}tpAmb").text = "1" if self.ambiente == "producao" else "2"
-        etree.SubElement(c, f"{{{NS}}}cUFAutor").text = "50"
+        etree.SubElement(c, f"{{{NS}}}cUFAutor").text = chv.CUF.get(self.uf, "50")
         etree.SubElement(c, f"{{{NS}}}CNPJ").text = cnpj
         d = etree.SubElement(c, f"{{{NS}}}distNSU")
         etree.SubElement(d, f"{{{NS}}}ultNSU").text = f"{int(ult_nsu):015d}"
