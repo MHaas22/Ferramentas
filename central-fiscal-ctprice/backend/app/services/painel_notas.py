@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from ..models import Certificate, Customer, Issuer, PainelNota, RecurrenceRule, ServiceProfile, utcnow
 from ..models_fiscal import Product
+from ..security import cnpj_valido
 from . import audit
 
 DIA_PROGRAMACAO = {"servicos": 19, "vendas": 20}
@@ -34,6 +35,13 @@ INFO_TOMADOR = ("razao", "grupo", "uf", "cidade", "ie", "email", "telefone")
 _RE_CAMPO_TOMADOR = re.compile(r"tomador_?(razao|grupo|uf|cidade|ie|inscricao_?estadual|email|telefone)", re.I)
 HORAS_SEM_REVISAO = 36
 _RE_CNPJ = re.compile(r"\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2}")
+
+
+# Correção feita na tela da Central (CNPJ do tomador, valor mensal) quando o painel não traz o dado. Fica em
+# dados["correcao"] = {campo: {"valor": novo, "painel": o que o painel tinha}, "por", "em"} e vale enquanto o painel
+# continuar como estava; a revisão diária devolve a correção ao painel. Painel com o mesmo dado: cumprida, sai.
+# Painel com outro dado: o painel manda e a correção sai.
+CORRIGIVEIS = ("tomador_cnpj", "valor")
 
 
 class RevisaoRecusada(Exception):
@@ -188,6 +196,32 @@ def _campos(d: dict) -> dict:
     return c
 
 
+def _norm(campo: str, v):
+    if campo == "valor":
+        x = _valor(v)
+        return str(x) if x is not None else None
+    return _dig(v) or None
+
+
+def _aplicar_correcao(c: dict, correcao: dict | None) -> dict:
+    """Aplica na leitura do painel a correção feita na Central; devolve a parte da correção que continua valendo."""
+    fica = {}
+    for k in CORRIGIVEIS:
+        cor = (correcao or {}).get(k)
+        if not isinstance(cor, dict) or cor.get("valor") in (None, ""):
+            continue
+        lido = _norm(k, c[k])
+        if lido == _norm(k, cor["valor"]):   # o painel já traz o dado corrigido
+            continue
+        if lido == _norm(k, cor.get("painel")):   # painel ainda como estava: vale a correção
+            c[k] = _valor(cor["valor"]) if k == "valor" else _dig(cor["valor"])
+            fica[k] = cor
+        # painel mudou para outro dado: o painel manda
+    if fica:
+        fica.update({m: correcao[m] for m in ("por", "em") if correcao.get(m)})
+    return fica
+
+
 def sincronizar(db: Session, tenant_id, notas: list[dict], *, agora: dt.datetime | None = None,
                 permitir_remocao_em_massa: bool = False) -> dict:
     """Grava o retrato do painel e devolve o que mudou (novas, removidas, alteradas)."""
@@ -235,6 +269,9 @@ def sincronizar(db: Session, tenant_id, notas: list[dict], *, agora: dt.datetime
         if (n.dados or {}).get("tomador_dados") and n.tomador_cnpj == c["tomador_cnpj"]:
             # leitura sem a empresa do tomador: mantém o que se sabe, o que veio agora prevalece
             extra["tomador_dados"] = {**n.dados["tomador_dados"], **(extra.get("tomador_dados") or {})}
+        cor = _aplicar_correcao(c, (n.dados or {}).get("correcao"))
+        if cor:
+            extra["correcao"] = cor
         mudou = [k for k in CAMPOS if getattr(n, k) != c[k]]
         for k in mudou:
             setattr(n, k, c[k])
@@ -334,7 +371,8 @@ def lista(db: Session, tenant_id) -> dict:
             "valor": str(n.valor) if n.valor is not None else None,
             "frequencia": n.frequencia, "situacao": st, "novidade": novidade,
             "emissor_id": str(em.id) if em else None, "dia_programacao": DIA_PROGRAMACAO.get(n.tipo),
-            "pendencias": pendencias_da_nota(n, ctx), "falta_no_painel": falta_no_painel(n), "incluida_em": n.incluida_em.isoformat(),
+            "pendencias": pendencias_da_nota(n, ctx), "falta_no_painel": falta_no_painel(n),
+            "correcao": (n.dados or {}).get("correcao") or None, "incluida_em": n.incluida_em.isoformat(),
             "removida_em": n.removida_em.isoformat() if n.removida_em else None,
             "alterada_em": n.alterada_em.isoformat() if n.alterada_em else None,
         })
@@ -351,6 +389,100 @@ def revisar(db: Session, tenant_id, nota_id, user_id) -> PainelNota | None:
                     entidade_id=n.id, detalhes={"origem_id": n.origem_id, "removida": n.removida_em is not None})
     db.commit()
     return n
+
+
+class CorrecaoInvalida(ValueError):
+    pass
+
+
+def _nota(db: Session, tenant_id, nota_id) -> PainelNota | None:
+    return db.scalar(select(PainelNota).where(PainelNota.tenant_id == tenant_id, PainelNota.id == nota_id))
+
+
+def cadastrar_tomador(db: Session, ctx, n: PainelNota) -> dict:
+    """Cadastra (pela Receita) ou completa o tomador da nota no emissor dela, como a revisão diária faz."""
+    from ..api.automacao import executar_um
+    if not n.tomador_cnpj:
+        return {"ok": False, "erro": "a nota não tem CNPJ do tomador"}
+    em = db.scalar(select(Issuer).where(Issuer.tenant_id == n.tenant_id, Issuer.cnpj == n.cnpj_emissor))
+    if em is None:
+        return {"ok": False, "erro": "o emissor ainda não está cadastrado na Central"}
+    cli = db.scalar(select(Customer).where(Customer.tenant_id == n.tenant_id, Customer.issuer_id == em.id,
+                                           Customer.documento == n.tomador_cnpj))
+    campos = para_cliente((n.dados or {}).get("tomador_dados") or {}, cli)
+    if cli is not None and not campos:
+        return {"ok": True, "id": str(cli.id), "ja_cadastrado": True}
+    r = executar_um(db, ctx, "cliente.salvar", {"cnpj_emissor": em.cnpj, "cpf_cnpj": n.tomador_cnpj, **campos},
+                    aplicar=True)
+    if not r.get("ok"):
+        db.rollback()
+    return r
+
+
+def corrigir(db: Session, ctx, nota_id, *, tomador_cnpj: str | None = None, valor=None) -> dict | None:
+    """Correção manual, na tela da Central, do que falta no painel. Vale já; a revisão diária devolve ao painel."""
+    n = _nota(db, ctx.tenant_id, nota_id)
+    if n is None:
+        return None
+    if situacao(n) != "ativa":
+        raise CorrecaoInvalida("só nota ativa no painel pode ser corrigida")
+    cor = {k: v for k, v in ((n.dados or {}).get("correcao") or {}).items() if k in CORRIGIVEIS}
+    novo: dict = {}
+    if tomador_cnpj not in (None, ""):
+        d = re.sub(r"[^0-9A-Za-z]", "", str(tomador_cnpj)).upper()
+        if not ((len(d) == 14 and cnpj_valido(d)) or (len(d) == 11 and d.isdigit())):
+            raise CorrecaoInvalida("CNPJ (ou CPF) do tomador inválido")
+        novo["tomador_cnpj"] = d
+    if valor not in (None, ""):
+        v = _valor(str(valor).replace(".", "").replace(",", ".") if isinstance(valor, str) and "," in valor else valor)
+        if v is None or v <= 0:
+            raise CorrecaoInvalida("valor mensal inválido")
+        novo["valor"] = v
+    if not novo:
+        raise CorrecaoInvalida("informe o CNPJ do tomador ou o valor mensal")
+    dados = dict(n.dados or {})
+    for k, v in novo.items():
+        base = cor[k]["painel"] if k in cor else (str(getattr(n, k)) if getattr(n, k) is not None else None)
+        cor[k] = {"valor": str(v), "painel": base}
+        if k == "tomador_cnpj" and v != n.tomador_cnpj:
+            dados.pop("tomador_dados", None)  # eram do tomador anterior
+        setattr(n, k, v)
+    cor.update(por=getattr(ctx.user, "nome", None), em=utcnow().isoformat())
+    dados["correcao"] = cor
+    n.dados, n.alterada_em = dados, utcnow()
+    audit.registrar(db, "painel_notas.corrigida", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="painel_nota",
+                    entidade_id=n.id, detalhes={"origem_id": n.origem_id, **{k: str(v) for k, v in novo.items()}})
+    db.commit()
+    out = {"ok": True, "corrigido": sorted(novo)}
+    if "tomador_cnpj" in novo:
+        out["tomador"] = cadastrar_tomador(db, ctx, n)
+    return out
+
+
+def _cnpj_f(c: str) -> str:
+    return f"{c[:2]}.{c[2:5]}.{c[5:8]}/{c[8:12]}-{c[12:]}" if len(c) == 14 else c
+
+
+def correcoes_para_o_painel(db: Session, tenant_id) -> list[dict]:
+    """O que a revisão diária grava no painel: as correções feitas na Central que o painel ainda não tem."""
+    out = []
+    for n in db.scalars(select(PainelNota).where(PainelNota.tenant_id == tenant_id, PainelNota.removida_em.is_(None))):
+        cor = (n.dados or {}).get("correcao") or {}
+        item = {}
+        if "tomador_cnpj" in cor:
+            nome = _RE_CNPJ.sub("", re.sub(r"\(\s*CNPJ[^)]*\)", "", n.tomador or "")).strip(" -()")
+            if not nome:
+                c = db.scalar(select(Customer).join(Issuer, Customer.issuer_id == Issuer.id)
+                              .where(Customer.tenant_id == tenant_id, Issuer.cnpj == n.cnpj_emissor,
+                                     Customer.documento == n.tomador_cnpj))
+                nome = (getattr(c, "razao_social", None) or getattr(c, "nome", None) or "").strip() if c else ""
+            doc = "CPF" if len(n.tomador_cnpj or "") == 11 else "CNPJ"
+            item["tomadores"] = f"{nome} ({doc} {_cnpj_f(n.tomador_cnpj)})".strip()
+        if "valor" in cor and n.valor is not None:
+            item["valor"] = float(n.valor)
+        if item:
+            out.append({"id": n.origem_id, **item, "por": cor.get("por"), "em": cor.get("em")})
+    return out
 
 
 REGIME = {"simples nacional": "3", "mei": "2", "lucro presumido": "1", "lucro real": "1"}

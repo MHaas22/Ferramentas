@@ -70,6 +70,50 @@ const pnResumo = computed(() => {
     semCert: empresas(x => x.pendencias.some((p: string) => p.startsWith('falta o certificado'))),
   }
 })
+// Correção pela própria tela: clicar na empresa abre a nota com o que falta e como resolver cada item.
+// CNPJ do tomador e valor ficam salvos na Central na hora e voltam ao painel na revisão diária.
+const cor = reactive<{ n: any; tomador: string; valor: string; salvando: boolean; resultado: string; erro: string }>(
+  { n: null, tomador: '', valor: '', salvando: false, resultado: '', erro: '' })
+function abrirCorrecao(n: any) {
+  Object.assign(cor, { n, tomador: n.tomador_cnpj ? cnpjF(n.tomador_cnpj) : '', salvando: false, resultado: '', erro: '',
+    valor: n.valor != null ? Number(n.valor).toLocaleString('pt-BR', { minimumFractionDigits: 2 }) : '' })
+}
+function resumoTomador(r: any) {
+  if (!r) return ''
+  if (r.ok) return r.ja_cadastrado ? 'Tomador já estava cadastrado no emissor.' : 'Tomador cadastrado no emissor pela Receita.'
+  return `Tomador não cadastrado: ${r.erro || 'veja Cadastros › Clientes'}`
+}
+async function salvarCorrecao() {
+  const n = cor.n, body: any = {}
+  if (cor.tomador.trim() && cor.tomador.replace(/\D/g, '') !== (n.tomador_cnpj || '')) body.tomador_cnpj = cor.tomador
+  if (cor.valor.trim() && cor.valor.trim() !== (n.valor != null ? Number(n.valor).toLocaleString('pt-BR', { minimumFractionDigits: 2 }) : '')) body.valor = cor.valor
+  if (!Object.keys(body).length) { cor.erro = 'Nada mudou: informe o CNPJ do tomador ou o valor mensal.'; return }
+  cor.salvando = true; cor.erro = ''; cor.resultado = ''
+  try {
+    const r: any = await api.post(`/api/painel-notas/${n.id}/corrigir`, body)
+    cor.resultado = ['Correção salva na Central; vai para o painel na próxima revisão diária.', resumoTomador(r.tomador)].filter(Boolean).join(' ')
+    await carregarPainelNotas()
+    cor.n = pn.value?.notas?.find((x: any) => x.id === n.id) || n
+  } catch (e: any) { cor.erro = e?.message || String(e) } finally { cor.salvando = false }
+}
+async function cadastrarTomador() {
+  const n = cor.n
+  cor.salvando = true; cor.erro = ''; cor.resultado = ''
+  try {
+    cor.resultado = resumoTomador(await api.post(`/api/painel-notas/${n.id}/cadastrar-tomador`, {}))
+    await carregarPainelNotas()
+    cor.n = pn.value?.notas?.find((x: any) => x.id === n.id) || n
+  } catch (e: any) { cor.erro = e?.message || String(e) } finally { cor.salvando = false }
+}
+// cada pendência da Central com o lugar onde ela se resolve
+function acaoPend(p: string, n: any): { rotulo: string; to?: string; tomador?: boolean } | null {
+  if (p.startsWith('tomador ainda não cadastrado')) return { rotulo: 'Cadastrar tomador agora', tomador: true }
+  if (p.startsWith('falta o certificado')) return { rotulo: 'Enviar certificado', to: `/cadastros/emissores?certificado=${n.emissor_id}` }
+  if (p.startsWith('nenhum serviço')) return { rotulo: 'Serviços do emissor', to: '/cadastros/emissores' }
+  if (p.startsWith('nenhum produto')) return { rotulo: 'Cadastrar produto', to: '/cadastros/produtos' }
+  if (p.startsWith('emissor não cadastrado') || p.includes('cadastrar o emissor')) return { rotulo: 'Cadastrar emissor', to: '/cadastros/emissores' }
+  return null
+}
 const SIT: Record<string, string> = { ativa: 'Ativa', encerrada: 'Encerrada', sem_nota: 'Sem nota (aluguel)', removida: 'Removida' }
 const moeda = (v: any) => v == null ? '—' : Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
 const cnpjF = (c: string) => c?.length === 14 ? c.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5') : c
@@ -208,7 +252,7 @@ const PERFIL: Record<string, string> = { fiscal: 'Fiscal (produção aguarda aut
           <thead><tr><th>Empresa</th><th>Nota</th><th>Tomador</th><th class="n">Valor mensal</th><th>Situação</th><th>O que falta</th><th></th></tr></thead>
           <tbody>
             <tr v-for="n in pnLinhas" :key="n.id">
-              <td><b>{{ n.razao || cnpjF(n.cnpj_emissor) }}</b><br><small class="mono">{{ cnpjF(n.cnpj_emissor) }}</small><small v-if="n.grupo"> · {{ n.grupo }}</small></td>
+              <td><button type="button" class="link-empresa" title="Ver e corrigir o que falta nesta nota" @click="abrirCorrecao(n)">{{ n.razao || cnpjF(n.cnpj_emissor) }}</button><br><small class="mono">{{ cnpjF(n.cnpj_emissor) }}</small><small v-if="n.grupo"> · {{ n.grupo }}</small></td>
               <td>{{ n.tipo_nome }}<br><small v-if="n.dia_programacao">dia {{ n.dia_programacao }}</small></td>
               <td>{{ n.tomador || '—' }}<br><small v-if="n.tomador_cnpj" class="mono">{{ cnpjF(n.tomador_cnpj) }}</small></td>
               <td class="n">{{ moeda(n.valor) }}</td>
@@ -216,9 +260,10 @@ const PERFIL: Record<string, string> = { fiscal: 'Fiscal (produção aguarda aut
                 <span v-else class="ct-chip st" :class="n.situacao !== 'ativa' ? 'st-neutro' : (n.pendencias.length || n.falta_no_painel?.length) ? 'st-aviso' : 'st-ok'">{{ n.situacao === 'ativa' && !n.pendencias.length && !n.falta_no_painel?.length ? 'Pronta' : SIT[n.situacao] }}</span></td>
               <td><ul v-if="n.pendencias.length" class="pend"><li v-for="(p, i) in n.pendencias" :key="i">Central: {{ p }}</li></ul>
                 <ul v-if="n.falta_no_painel?.length" class="pend"><li>No painel: falta {{ n.falta_no_painel.join(' e ') }}</li></ul>
+                <small v-if="n.correcao" class="corrigida">Corrigido na Central<span v-if="n.correcao.por"> por {{ n.correcao.por }}</span>; volta ao painel na revisão diária</small>
                 <span v-if="!n.pendencias.length && !n.falta_no_painel?.length">—</span></td>
               <td><button v-if="n.novidade" class="ct-btn sm" title="Tira o aviso do quadro de Alertas" @click="revisarNota(n)">Revisado</button>
-                <router-link v-else-if="n.emissor_id && n.pendencias.length" class="ct-btn sm" to="/cadastros/emissores">Emissor</router-link></td>
+                <button v-else-if="n.situacao === 'ativa' && (n.pendencias.length || n.falta_no_painel?.length)" class="ct-btn sm" @click="abrirCorrecao(n)">Corrigir</button></td>
             </tr>
             <tr v-if="!pnLinhas.length"><td colspan="7" class="vazio">Nada pendente: todas as notas do painel estão prontas na Central.</td></tr>
           </tbody></table></div>
@@ -289,6 +334,44 @@ const PERFIL: Record<string, string> = { fiscal: 'Fiscal (produção aguarda aut
     </CtCard>
   </section>
 
+  <Modal v-if="cor.n" :titulo="cor.n.razao || cnpjF(cor.n.cnpj_emissor)" largo @fechar="cor.n = null">
+    <p class="text-sm" style="color:var(--ct-muted);margin-top:-8px">
+      {{ cnpjF(cor.n.cnpj_emissor) }}<span v-if="cor.n.grupo"> · {{ cor.n.grupo }}</span> · {{ cor.n.tipo_nome }}
+      <span v-if="cor.n.dia_programacao"> · dia {{ cor.n.dia_programacao }}</span></p>
+    <p class="text-sm mt-2"><b>Tomador no painel:</b> {{ cor.n.tomador || '—' }}</p>
+
+    <template v-if="cor.n.situacao === 'ativa'">
+      <h4 class="sec mt-4">Dados da nota</h4>
+      <p class="text-sm" style="color:var(--ct-muted)">O que você salvar aqui vale na Central na hora e é gravado no painel
+        Emissão de Notas Fiscais na próxima revisão diária. Se o painel for alterado depois com outro dado, vale o do painel.</p>
+      <div class="grid-cor mt-2">
+        <label class="ct-field"><span>CNPJ (ou CPF) do tomador</span>
+          <input v-model="cor.tomador" class="ct-input mono" placeholder="00.000.000/0000-00" inputmode="numeric" /></label>
+        <label class="ct-field"><span>Valor mensal (R$)</span>
+          <input v-model="cor.valor" class="ct-input" placeholder="0,00" inputmode="decimal" /></label>
+      </div>
+      <small v-if="cor.n.correcao" class="corrigida">Já corrigido na Central<span v-if="cor.n.correcao.por"> por {{ cor.n.correcao.por }}</span><span v-if="cor.n.correcao.em"> em {{ dataHoraBR(cor.n.correcao.em) }}</span>; aguardando ir para o painel.</small>
+      <div class="ct-actions mt-3">
+        <button class="ct-btn ct-btn--primary" :disabled="cor.salvando" @click="salvarCorrecao">{{ cor.salvando ? 'Salvando…' : 'Salvar correção' }}</button>
+      </div>
+
+      <h4 class="sec mt-4">O que falta na Central</h4>
+      <ul v-if="cor.n.pendencias.length" class="acoes-pend">
+        <li v-for="(p, i) in cor.n.pendencias" :key="i"><span>{{ p }}</span>
+          <template v-if="acaoPend(p, cor.n)">
+            <button v-if="acaoPend(p, cor.n)!.tomador" class="ct-btn sm" :disabled="cor.salvando" @click="cadastrarTomador">{{ acaoPend(p, cor.n)!.rotulo }}</button>
+            <router-link v-else class="ct-btn sm" :to="acaoPend(p, cor.n)!.to!">{{ acaoPend(p, cor.n)!.rotulo }}</router-link>
+          </template></li>
+      </ul>
+      <p v-else class="text-sm">Nada: o cadastro da Central está completo para esta nota.</p>
+    </template>
+    <Aviso v-else tipo="info" class="mt-3">Esta nota está {{ SIT[cor.n.situacao]?.toLowerCase() }}: não há o que corrigir.</Aviso>
+
+    <Aviso v-if="cor.resultado" :tipo="cor.resultado.includes('não cadastrado') ? 'warn' : 'info'" class="mt-3">{{ cor.resultado }}</Aviso>
+    <Aviso v-if="cor.erro" tipo="alert" class="mt-3">{{ cor.erro }}</Aviso>
+    <div class="ct-actions mt-4"><button class="ct-btn" @click="cor.n = null">Fechar</button></div>
+  </Modal>
+
   <Modal v-if="nova.aberta" titulo="Nova chave de automação" @fechar="nova.aberta = false">
     <template v-if="!nova.chave">
       <label class="ct-field"><span>Nome (quem vai usar)</span><input v-model="nova.nome" class="ct-input" placeholder="Ex.: Claude do sistema de contratos" /></label>
@@ -344,4 +427,13 @@ summary { cursor: pointer; font-weight: 600 }
 .cab small { color: var(--ct-muted) }
 .pend { margin: 8px 0 0; padding-left: 0; list-style: none; display: grid; gap: 4px }
 .pend small { color: var(--ct-muted) }
+.link-empresa { background: none; border: 0; padding: 0; font: inherit; font-weight: 700; color: inherit; text-align: left;
+  cursor: pointer; text-decoration: underline; text-decoration-color: var(--ct-line, #5a6b62); text-underline-offset: 3px }
+.link-empresa:hover, .link-empresa:focus-visible { color: var(--ct-accent, #4ade80); text-decoration-color: currentColor }
+.corrigida { display: block; margin-top: 6px; color: var(--ct-ok, #4ade80) }
+.grid-cor { display: grid; grid-template-columns: 1fr 1fr; gap: 12px }
+@media (max-width: 640px) { .grid-cor { grid-template-columns: 1fr } }
+.acoes-pend { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 8px }
+.acoes-pend li { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 14px;
+  border: 1px solid var(--ct-line, #e2e8e4); border-radius: 10px; padding: 8px 12px }
 </style>

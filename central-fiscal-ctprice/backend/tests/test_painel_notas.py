@@ -241,3 +241,40 @@ def test_revisao_nao_cria_programacao_quem_escolhe_e_o_outro_sistema(db, client)
     assert db.scalar(select(func.count()).select_from(RecurrenceRule)) == antes
     por = {x["origem_id"]: x for x in pn.lista(db, t)["notas"]}
     assert por["pd-nf-1"]["pendencias"] == []  # sem programação não é pendência: ela vem do comando do outro sistema
+
+
+def test_correcao_na_tela_vale_ja_fica_ate_o_painel_ter_e_volta_ao_painel(db, client, receita):  # noqa: F811
+    from unittest.mock import ANY
+    TOMADOR = "33000167000101"  # o CNPJ que a Receita simulada conhece
+    t = criar_cenario(db, "Empresa A", EMISSOR)["tenant"].id
+    criar_usuario(db, t)
+    h = login(client, tenant_id=t)
+    pn.sincronizar(db, t, [_nota(1, valor=None), _nota(2)])
+    nid = db.scalar(select(PainelNota.id).where(PainelNota.origem_id == "pd-nf-1"))
+    assert client.post(f"/api/painel-notas/{nid}/corrigir", json={"tomador_cnpj": "11.111.111/1111-11"},
+                       headers=h).status_code == 422
+    r = client.post(f"/api/painel-notas/{nid}/corrigir", json={"tomador_cnpj": "33.000.167/0001-01", "valor": "52.000,00"},
+                    headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["tomador"]["ok"], r.json()  # tomador cadastrado na hora, pela Receita
+    linha = next(x for x in client.get("/api/painel-notas", headers=h).json()["notas"] if x["origem_id"] == "pd-nf-1")
+    assert (linha["tomador_cnpj"], linha["valor"], linha["falta_no_painel"]) == (TOMADOR, "52000.00", [])
+    assert not any(p.startswith("tomador ainda não") for p in linha["pendencias"]) and linha["correcao"]
+    # revisão com o painel ainda sem o dado: a correção continua valendo e vai para o painel
+    pn.sincronizar(db, t, [_nota(1, valor=None), _nota(2)])
+    db.expire_all()
+    n = db.get(PainelNota, nid)
+    assert (n.tomador_cnpj, n.valor) == (TOMADOR, Decimal("52000.00"))
+    assert pn.correcoes_para_o_painel(db, t) == [{"id": "pd-nf-1", "tomadores": "TOMADOR TESTE (CNPJ 33.000.167/0001-01)",
+                                                  "valor": 52000.0, "por": ANY, "em": ANY}]
+    # o painel passou a ter o CNPJ e o valor: correção cumprida, sai
+    pn.sincronizar(db, t, [_nota(1, tomador_cnpj=TOMADOR, valor="52000"), _nota(2)])
+    db.expire_all()
+    assert "correcao" not in db.get(PainelNota, nid).dados and pn.correcoes_para_o_painel(db, t) == []
+    # nova correção do valor, mas depois o painel muda para outro valor: vale o do painel
+    assert client.post(f"/api/painel-notas/{nid}/corrigir", json={"valor": "60000"}, headers=h).status_code == 200
+    db.expire_all()  # a tela gravou por outra sessão
+    pn.sincronizar(db, t, [_nota(1, tomador_cnpj=TOMADOR, valor="70000"), _nota(2)])
+    db.expire_all()
+    n = db.get(PainelNota, nid)
+    assert n.valor == Decimal("70000.00") and "correcao" not in n.dados
