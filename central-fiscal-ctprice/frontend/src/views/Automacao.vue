@@ -105,6 +105,20 @@ async function cadastrarTomador() {
     cor.n = pn.value?.notas?.find((x: any) => x.id === n.id) || n
   } catch (e: any) { cor.erro = e?.message || String(e) } finally { cor.salvando = false }
 }
+// "No painel: falta CNPJ do tomador": incluir o CNPJ ali mesmo, na linha
+const cnpjLinha = reactive<Record<string, string>>({}), salvandoLinha = ref('')
+async function incluirCnpj(n: any) {
+  const v = (cnpjLinha[n.id] || '').trim()
+  if (!v) return
+  salvandoLinha.value = n.id
+  try {
+    const r: any = await api.post(`/api/painel-notas/${n.id}/corrigir`, { tomador_cnpj: v })
+    delete cnpjLinha[n.id]
+    avisar(['CNPJ do tomador incluído; vai para o painel na próxima revisão diária.', resumoTomador(r.tomador)].filter(Boolean).join(' '),
+      r.tomador && !r.tomador.ok ? 'info' : 'ok')
+    await carregarPainelNotas()
+  } catch (e) { falha(e) } finally { salvandoLinha.value = '' }
+}
 // cada pendência da Central com o lugar onde ela se resolve
 function acaoPend(p: string, n: any): { rotulo: string; to?: string; tomador?: boolean } | null {
   if (p.startsWith('tomador ainda não cadastrado')) return { rotulo: 'Cadastrar tomador agora', tomador: true }
@@ -260,6 +274,12 @@ const PERFIL: Record<string, string> = { fiscal: 'Fiscal (produção aguarda aut
                 <span v-else class="ct-chip st" :class="n.situacao !== 'ativa' ? 'st-neutro' : (n.pendencias.length || n.falta_no_painel?.length) ? 'st-aviso' : 'st-ok'">{{ n.situacao === 'ativa' && !n.pendencias.length && !n.falta_no_painel?.length ? 'Pronta' : SIT[n.situacao] }}</span></td>
               <td><ul v-if="n.pendencias.length" class="pend"><li v-for="(p, i) in n.pendencias" :key="i">Central: {{ p }}</li></ul>
                 <ul v-if="n.falta_no_painel?.length" class="pend"><li>No painel: falta {{ n.falta_no_painel.join(' e ') }}</li></ul>
+                <form v-if="n.falta_no_painel?.includes('CNPJ do tomador')" class="incluir-cnpj" @submit.prevent="incluirCnpj(n)">
+                  <input v-model="cnpjLinha[n.id]" class="ct-input sm mono" placeholder="CNPJ do tomador" inputmode="numeric"
+                         :aria-label="`CNPJ do tomador de ${n.razao || n.cnpj_emissor}`" />
+                  <button class="ct-btn sm" type="submit" :disabled="!cnpjLinha[n.id]?.trim() || salvandoLinha === n.id">
+                    {{ salvandoLinha === n.id ? 'Incluindo…' : 'Incluir CNPJ' }}</button>
+                </form>
                 <small v-if="n.correcao" class="corrigida">Corrigido na Central<span v-if="n.correcao.por"> por {{ n.correcao.por }}</span>; volta ao painel na revisão diária</small>
                 <span v-if="!n.pendencias.length && !n.falta_no_painel?.length">—</span></td>
               <td><button v-if="n.novidade" class="ct-btn sm" title="Tira o aviso do quadro de Alertas" @click="revisarNota(n)">Revisado</button>
@@ -431,6 +451,8 @@ summary { cursor: pointer; font-weight: 600 }
   cursor: pointer; text-decoration: underline; text-decoration-color: var(--ct-line, #5a6b62); text-underline-offset: 3px }
 .link-empresa:hover, .link-empresa:focus-visible { color: var(--ct-accent, #4ade80); text-decoration-color: currentColor }
 .corrigida { display: block; margin-top: 6px; color: var(--ct-ok, #4ade80) }
+.incluir-cnpj { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap }
+.incluir-cnpj input { width: 170px }
 .grid-cor { display: grid; grid-template-columns: 1fr 1fr; gap: 12px }
 @media (max-width: 640px) { .grid-cor { grid-template-columns: 1fr } }
 .acoes-pend { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 8px }
