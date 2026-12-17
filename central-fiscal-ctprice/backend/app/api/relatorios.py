@@ -39,6 +39,20 @@ def dashboard(ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
     mes = dict(db.execute(select(FiscalDocument.status, func.coalesce(func.sum(FiscalDocument.valor_servico), 0))
                           .where(FiscalDocument.tenant_id == t, FiscalDocument.competencia == comp)
                           .group_by(FiscalDocument.status)).all())
+    # Mês anterior (comparação no bloco de faturamento) e notas autorizadas por dia no mês (gráfico do Painel)
+    comp_ant = (comp - dt.timedelta(days=1)).replace(day=1)
+    fat_ant = db.scalar(select(func.coalesce(func.sum(FiscalDocument.valor_servico), 0)).where(
+        FiscalDocument.tenant_id == t, FiscalDocument.competencia == comp_ant, FiscalDocument.status == "autorizado")) or 0
+    inicio_mes = dt.datetime.combine(comp, dt.time.min, tzinfo=tz())
+    por_dia: dict[int, list] = {}
+    for quando, valor in db.execute(select(FiscalDocument.autorizado_em, FiscalDocument.valor_servico).where(
+            FiscalDocument.tenant_id == t, FiscalDocument.status == "autorizado",
+            FiscalDocument.autorizado_em >= inicio_mes)):
+        x = por_dia.setdefault(quando.astimezone(tz()).day, [0, Decimal(0)])
+        x[0] += 1
+        x[1] += Decimal(valor)
+    notas_por_dia = [{"dia": dia, "qtd": por_dia.get(dia, [0])[0], "valor": str(por_dia.get(dia, [0, 0])[1])}
+                     for dia in range(1, local.day + 1)]
     certs = []
     for c, i in db.execute(select(Certificate, Issuer).join(Issuer, Issuer.id == Certificate.issuer_id)
                            .where(Certificate.tenant_id == t, Certificate.ativo.is_(True)).order_by(Certificate.not_after)):
@@ -116,6 +130,8 @@ def dashboard(ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
         "competencia": comp.isoformat(), "por_status": por_status,
         "faturamento_mes": {"autorizado": str(mes.get("autorizado", 0)), "cancelado": str(mes.get("cancelado", 0)),
                             "pendente": str(sum(Decimal(v) for k, v in mes.items() if k not in ("autorizado", "cancelado", "rejeitado")))},
+        "faturamento_mes_anterior": str(fat_ant), "notas_por_dia": notas_por_dia,
+        "emitidas_hoje": por_dia.get(local.day, [0])[0],
         "certificados": certs, "proximas": proximas[:8], "worker_ativo": worker_ok, "alertas": alertas,
     }
 
