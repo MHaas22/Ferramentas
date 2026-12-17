@@ -47,6 +47,7 @@ const certsAlerta = computed(() => (d.value?.certificados || []).filter((c: any)
 </script>
 
 <template>
+ <div class="painel">
   <div v-if="d?.pausa_geral" class="ct-alert">PAUSA GERAL ATIVA — nenhuma transmissão está sendo feita (Administração › Sistema).</div>
   <section v-if="d" class="kpis" aria-label="Indicadores">
     <div class="kpi"><span>Autorizadas</span><b>{{ n('autorizado') }}</b></div>
@@ -63,8 +64,8 @@ const certsAlerta = computed(() => (d.value?.certificados || []).filter((c: any)
     <div class="kpi"><span>NF-e/NFC-e no mês</span><b style="font-size:19px">{{ brl(d.dfe_autorizado_mes) }}</b></div>
   </section>
 
-  <section v-if="d" class="ct-grid">
-    <CtCard titulo="Datas de emissão" sub="Dias em que há notas programadas a emitir (este mês e o próximo)." icone="calendario">
+  <section v-if="d" class="painel-grid">
+    <CtCard class="c-datas" titulo="Datas de emissão" sub="Dias em que há notas programadas a emitir (este mês e o próximo)." icone="calendario">
       <ul v-if="datas.length" class="datas">
         <li v-for="x in datas" :key="x.data" :class="{ hoje: x.data === hojeIso }">
           <b>{{ dataBR(x.data) }}</b><small>{{ diaSemana(x.data) }}</small>
@@ -74,7 +75,7 @@ const certsAlerta = computed(() => (d.value?.certificados || []).filter((c: any)
       <div v-else class="ct-info"><Icon nome="check" /><span>Nenhuma nota programada a emitir.</span></div>
     </CtCard>
 
-    <CtCard titulo="Faturamento NFS-e do mês" :sub="`Competência ${competenciaBR(d.competencia)} · valores dos documentos`" icone="dinheiro">
+    <CtCard class="c-fat" titulo="Faturamento NFS-e do mês" :sub="`Competência ${competenciaBR(d.competencia)} · valores dos documentos`" icone="dinheiro">
       <div class="ct-total"><span>Total autorizado</span><b>{{ brl(d.faturamento_mes.autorizado) }}</b></div>
       <div class="ct-kv">
         <div><span>Cancelado</span><b>{{ brl(d.faturamento_mes.cancelado) }}</b></div>
@@ -82,7 +83,7 @@ const certsAlerta = computed(() => (d.value?.certificados || []).filter((c: any)
       </div>
     </CtCard>
 
-    <CtCard titulo="Alertas" sub="Situações que pedem atenção." icone="alerta">
+    <CtCard class="c-alertas" titulo="Alertas" sub="Situações que pedem atenção." icone="alerta">
       <div v-if="!d.alertas.length" class="ct-info"><Icon nome="check" /><span>Tudo em ordem. Worker ativo e fila sem pendências críticas.</span></div>
       <ul v-else class="grid gap-2">
         <li v-for="(a, i) in d.alertas" :key="i" class="alerta" :class="a.nivel === 'erro' ? 'ct-alert' : 'ct-warn'">
@@ -110,14 +111,43 @@ const certsAlerta = computed(() => (d.value?.certificados || []).filter((c: any)
       </table>
     </div>
   </Modal>
+ </div>
 </template>
 
 <style scoped>
+/* Tela inicial compacta: indicadores menores e quadros mais baixos, em grade equilibrada
+   (Alertas à esquerda, ocupando a altura; Faturamento e Datas empilhados à direita). */
+.painel { display: grid; gap: 14px }
+.painel .kpis { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px }
+.painel .kpi { padding: 10px 14px; border-radius: 10px }
+.painel .kpi span { font-size: 12.5px }
+.painel .kpi b { font-size: 21px; margin-top: 0 }
+.painel-grid { display: grid; gap: 14px; align-items: start;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); grid-template-areas: "alertas fat" "alertas datas" }
+.c-alertas { grid-area: alertas; align-self: stretch }
+.c-fat { grid-area: fat }
+.c-datas { grid-area: datas }
+@media (max-width: 900px) { .painel-grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "alertas" "fat" "datas" } }
+.painel :deep(.ct-card) { padding: 18px 20px }
+.painel :deep(.ct-card-head) { gap: 12px; margin-bottom: 14px }
+.painel :deep(.ct-ic) { width: 42px; height: 42px; border-radius: 10px }
+.painel :deep(.ct-ic svg) { width: 22px; height: 22px }
+.painel :deep(.ct-card-title) { font-size: 17px }
+.painel :deep(.ct-card-sub) { font-size: 13.5px; margin-top: 2px }
+.painel :deep(.ct-info) { margin-top: 0; padding: 10px 14px; font-size: 14px }
+.painel :deep(.ct-total) { margin-top: 0; padding: 12px 16px }
+.painel :deep(.ct-total b) { font-size: 24px }
+.painel :deep(.ct-kv) { margin-top: 10px; gap: 8px }
+.painel :deep(.ct-kv div) { padding: 8px 12px }
+.painel :deep(.ct-kv b) { font-size: 16px }
+.alerta { padding: 9px 12px; font-size: 14px }
+.alerta .ct-btn.sm { min-height: 32px; padding: 4px 12px; font-size: 13px }
+.datas { max-height: 248px; overflow-y: auto }
 .alerta { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-weight: 600 }
 .alerta .ct-btn { flex-shrink: 0; white-space: nowrap }
 .datas { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px }
-.datas li { display: grid; grid-template-columns: 92px 34px 1fr auto; gap: 8px; align-items: center; padding: 8px 10px;
-  border: 1px solid var(--ct-line, #e2e8e4); border-radius: 10px; font-size: 14px }
+.datas li { display: grid; grid-template-columns: 92px 34px 1fr auto; gap: 8px; align-items: center; padding: 6px 10px;
+  border: 1px solid var(--ct-line, #e2e8e4); border-radius: 8px; font-size: 13.5px }
 .datas li small { color: var(--ct-muted) }
 .datas li.hoje { border-color: var(--ct-green-700, #2f7d4f); background: color-mix(in srgb, var(--ct-ok, #2f7d4f) 8%, transparent) }
 </style>
