@@ -463,6 +463,21 @@ def aplicar_resultado(db: Session, job: EmissionJob, doc: FiscalDocument, res, c
     audit.registrar(db, "job.rejeitado", tenant_id=job.tenant_id, entidade="emission_job", entidade_id=job.id,
                     detalhes={"codigos": ",".join(sorted(codigos))})
     db.commit()
+    if job.origem == "painel":
+        _rejeitada_volta_para_aprovacao(db, job)
+
+
+def _rejeitada_volta_para_aprovacao(db: Session, job: EmissionJob) -> None:
+    """Nota executada no painel #9_0 e rejeitada pela Prefeitura/SEFIN: volta para a aprovação de vocês com o
+    motivo da rejeição (a DPS rejeitada fica no histórico; ao aprovar, a nova DPS recebe o próximo número)."""
+    rejeicao = job.status_motivo or "Rejeitada"
+    try:
+        reprocessar(db, job)
+    except Exception:  # noqa: BLE001 — se não der para refazer, a nota continua rejeitada (Reprocessar na tela)
+        db.rollback()
+        return
+    job.status_motivo = (f"Rejeitada pela Prefeitura/SEFIN: {rejeicao}. " + (job.status_motivo or ""))[:600]
+    db.commit()
 
 
 def _autorizar(db: Session, job: EmissionJob, doc: FiscalDocument, chave: str, xml_nfse: bytes | None,
@@ -878,7 +893,10 @@ def reprocessar(db: Session, job: EmissionJob) -> dict:
     issuer, cust, serv, valor, desc, data_em = _dados_atuais(db, job)
     correcoes = correcao_emissor + corrigir_formatacao(db, issuer, cust) + corrigir_cadastro(db, issuer, serv)
     db.flush()
+    painel = (job.snapshot or {}).get("painel")
     job.snapshot = montar_snapshot(issuer, cust, serv, valor, job.competencia, data_em, desc)
+    if painel:  # nota executada no painel #9_0: a marca é o que impede a rotina de criar a nota de novo
+        job.snapshot["painel"] = painel
     job.valor = Decimal(valor)
     job.ambiente = issuer.ambiente
     job.tentativas = 0
@@ -890,6 +908,35 @@ def reprocessar(db: Session, job: EmissionJob) -> dict:
     else:
         job.status, job.status_motivo = "aguardando_aprovacao", "Reprocessado — confira e aprove"
     return {"correcoes": correcoes, "pendencias": pend}
+
+
+def trocar_servico(db: Session, job: EmissionJob, service_id) -> None:
+    """Troca o serviço de uma nota avulsa/do painel ainda não transmitida e devolve para aprovação."""
+    _so_nfse(job)
+    if job.rule_id:
+        raise AcaoInvalida("Nota de programação: troque o serviço na programação e reprocesse")
+    if job.status not in ("aguardando_aprovacao", "rascunho", "bloqueado", "rejeitado"):
+        raise AcaoInvalida(f"Não é possível trocar o serviço de uma nota em '{job.status}'")
+    if job.document_id and job.status != "rejeitado":
+        raise AcaoInvalida("A DPS desta nota já foi gerada: o serviço não pode mais ser trocado")
+    serv = db.get(ServiceProfile, service_id)
+    if serv is None or serv.issuer_id != job.issuer_id or serv.tenant_id != job.tenant_id or not serv.ativo:
+        raise AcaoInvalida("O serviço escolhido não está entre os serviços ativos do emissor")
+    issuer, cust, _, valor, desc, data_em = _dados_atuais(db, job)
+    painel = (job.snapshot or {}).get("painel")
+    job.document_id = None  # rejeitada: a DPS rejeitada continua no banco como histórico
+    job.snapshot = montar_snapshot(issuer, cust, serv, valor, job.competencia, data_em, desc)
+    if painel:
+        job.snapshot["painel"] = painel
+    job.ambiente, job.tentativas = issuer.ambiente, 0
+    job.aprovado_por = job.aprovado_em = None
+    pend = diagnosticar(job.snapshot, job, job.ambiente)
+    if pend:
+        job.status = "bloqueado"
+        job.status_motivo = (f"Serviço trocado para {serv.nome}, com pendências: "
+                             + "; ".join(f"{p['mensagem']} (em {p['onde_rotulo']})" for p in pend))[:600]
+    else:
+        job.status, job.status_motivo = "aguardando_aprovacao", f"Serviço trocado para {serv.nome}: confira e aprove"[:600]
 
 
 def _reprocessar_dfe(db: Session, job: EmissionJob) -> dict:

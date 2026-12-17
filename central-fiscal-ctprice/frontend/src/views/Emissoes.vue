@@ -74,9 +74,26 @@ async function aprovarLote() {
 // ------------------------------------------------------------------ detalhe
 const det = ref<any>(null)
 const canc = reactive({ aberto: false, codigo_motivo: '1', motivo: '' })
-watch(sub, () => { det.value = null; canc.aberto = false })
+watch(sub, () => { det.value = null; canc.aberto = false; troca.aberto = false })
 async function abrir(j: any) { if (det.value?.id !== j.id) repro.value = null; try { det.value = await api.get(`/api/emissoes/${j.id}`) } catch (e) { falha(e) } }
 const repro = ref<{ correcoes: string[]; pendencias: any[] } | null>(null)
+// Trocar serviço: nota avulsa/do painel ainda não transmitida (a do painel chega com o serviço a conferir)
+const troca = reactive<{ aberto: boolean; lista: any[]; id: string }>({ aberto: false, lista: [], id: '' })
+const podeTrocar = computed(() => !!det.value && !det.value.rule_id && (det.value.modelo || 'NFSE') === 'NFSE'
+  && (det.value.status === 'rejeitado' || (['rascunho', 'aguardando_aprovacao', 'bloqueado'].includes(det.value.status) && !det.value.document_id)))
+async function abrirTroca() {
+  try {
+    const ss = await api.get('/api/servicos' + qs({ issuer_id: det.value.issuer_id }))
+    troca.lista = ss.filter((s: any) => s.ativo); troca.id = det.value.snapshot?.service?.id || ''; troca.aberto = true
+  } catch (e) { falha(e) }
+}
+async function trocarServico() {
+  try {
+    const r = await api.post(`/api/emissoes/${det.value.id}/trocar-servico`, { service_profile_id: troca.id })
+    avisar(r.status === 'bloqueado' ? 'Serviço trocado, mas há pendências: veja o motivo.' : 'Serviço trocado. Confira e aprove.', r.status === 'bloqueado' ? 'erro' : 'ok')
+    troca.aberto = false; await abrir(det.value); carregar()
+  } catch (e) { falha(e) }
+}
 const ROTA_CADASTRO: Record<string, string> = { emissor: 'emissores', tomador: 'tomadores', servico: 'servicos' }
 function irCorrigir(p: any) {
   if (!ROTA_CADASTRO[p.onde]) return
@@ -339,12 +356,22 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
               title="Envia ao tomador o XML e o DANFSe oficial da NFS-e"
               @click="acao('enviar-email', 'E-mail na fila de envio ao tomador.')"><Icon nome="exportar" />{{ det.emails?.some((e: any) => e.status === 'enviado') ? 'Enviar de novo por e-mail' : 'Enviar por e-mail' }}</button>
       <button v-if="det.status === 'autorizado' && (det.modelo || 'NFSE') === 'NFSE' && pode.cancelar()" class="ct-btn sm perigo" @click="canc.aberto = true">Cancelar NFS-e</button>
+      <button v-if="podeTrocar && pode.aprovar()" class="ct-btn sm" title="Escolhe outro serviço do emissor para esta nota; ela volta para aprovação" @click="abrirTroca">Trocar serviço</button>
       <button v-if="det.status === 'rejeitado' || (['rascunho', 'aguardando_aprovacao', 'bloqueado'].includes(det.status) && !det.documento?.transmitido_em)"
               class="ct-btn sm perigo" :title="det.rule_id ? 'A programação não gera esta competência de novo sozinha; para voltar a emitir, use Reprogramar (aba Canceladas ou Prévia do mês)' : ''"
               @click="acao('descartar', 'Descartada (sem efeito fiscal).')">Descartar</button>
       <button v-if="det.rule_id && det.status === 'cancelado' && !det.liberado && (det.status_motivo || '').startsWith('Descartado')" class="ct-btn sm"
               title="Gera de novo a nota desta competência com a configuração atual da programação (dia, hora e valor). Se o horário já passou, ela entra em Aguardando aprovação."
               @click="acao('reprogramar', 'Competência reprogramada: a nota será gerada de novo pela programação.')">Reprogramar</button>
+    </div>
+    <div v-if="troca.aberto" class="mt-4">
+      <div class="ct-fields">
+        <div class="ct-field span-2"><label>Serviço da nota</label><select v-model="troca.id" class="ct-select"><option value="">Selecione…</option>
+          <option v-for="s in troca.lista" :key="s.id" :value="s.id">{{ s.nome }}{{ s.codigo_trib_nacional && !/^\d\d\.\d\d\.\d\d /.test(s.nome) ? ` (${s.codigo_trib_nacional})` : '' }}</option></select>
+          <span v-if="!troca.lista.length" class="ajuda">O emissor não tem serviços ativos. <router-link to="/cadastros/emissores">Atribua em Cadastros › Emissores</router-link>.</span></div>
+      </div>
+      <div class="ct-actions"><button class="ct-btn ct-btn--primary" :disabled="!troca.id || troca.id === det.snapshot?.service?.id" @click="trocarServico">Trocar e devolver para aprovação</button>
+        <button class="ct-btn" @click="troca.aberto = false">Fechar</button></div>
     </div>
     <div v-if="canc.aberto" class="mt-4">
       <Aviso tipo="warn">O cancelamento é um <b>evento fiscal</b> transmitido ao Sistema Nacional, sujeito a prazos e regras do município. Não é exclusão local.</Aviso>
