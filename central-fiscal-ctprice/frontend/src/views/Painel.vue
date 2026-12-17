@@ -41,8 +41,6 @@ const diaSemana = (iso: string) => SEMANA[new Date(iso + 'T12:00:00').getDay()]
 onMounted(() => { carregar(); timer = window.setInterval(carregar, 60000) })
 onBeforeUnmount(() => clearInterval(timer))
 const n = (k: string) => d.value?.por_status?.[k] || 0
-// Certificados: só os que vencem em até 30 dias (ou já vencidos)
-const certVencendo = computed(() => (d.value?.certificados || []).filter((c: any) => c.dias <= 30))
 // Alerta único de certificados: a lista abre numa janela flutuante
 const verCerts = ref(false)
 const certsAlerta = computed(() => (d.value?.certificados || []).filter((c: any) => c.alerta))
@@ -96,20 +94,6 @@ const certsAlerta = computed(() => (d.value?.certificados || []).filter((c: any)
       <p class="text-sm mt-3" style="color:var(--ct-muted)">
         Worker de emissão: <b :style="{ color: d.worker_ativo ? 'var(--ct-ok)' : 'var(--ct-bad)' }">{{ d.worker_ativo ? 'ativo' : 'sem sinal' }}</b>
       </p>
-    </CtCard>
-
-    <CtCard titulo="Certificados digitais" sub="Certificados A1 que vencem nos próximos 30 dias." icone="certificado">
-      <div class="ct-table-wrap">
-        <table class="ct-table">
-          <thead><tr><th>Emissor</th><th>Validade</th><th class="n">Dias</th><th></th></tr></thead>
-          <tbody>
-            <tr v-for="(c, i) in certVencendo" :key="i"><td>{{ c.emissor }}</td><td>{{ dataBR(c.validade) }}</td>
-              <td class="n"><span class="ct-chip st" :class="c.dias < 0 ? 'st-erro' : 'st-aviso'">{{ c.dias }}</span></td>
-              <td><router-link class="ct-btn sm" :to="`/cadastros/emissores?certificado=${c.issuer_id}`">Trocar</router-link></td></tr>
-            <tr v-if="!certVencendo.length"><td colspan="4" class="vazio">Nenhum certificado vence nos próximos 30 dias ({{ d.certificados.length }} em dia).</td></tr>
-          </tbody>
-        </table>
-      </div>
     </CtCard>
   </section>
 
