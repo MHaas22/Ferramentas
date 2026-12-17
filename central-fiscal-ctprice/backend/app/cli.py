@@ -175,10 +175,14 @@ def painel_notas():
 
     from .services import painel_notas as pn
     if len(sys.argv) < 3:
-        sys.exit("uso: python -m app.cli painel-notas <arquivo.json> [--sem-cadastro]")
+        sys.exit("uso: python -m app.cli painel-notas <arquivo.json> [--verificar | --correcoes | --sem-cadastro]")
     with open(sys.argv[2], encoding="utf-8-sig") as f:  # aceita arquivo com ou sem BOM (Windows)
         conteudo = json.load(f)
     with session_scope() as db:
+        if "--correcoes" in sys.argv:  # não grava: o que a revisão diária deve devolver ao painel
+            t = pn.contexto_automacao(db).tenant_id
+            print(json.dumps({"devolver_ao_painel": pn.correcoes_para_o_painel(db, t)}, ensure_ascii=False))
+            return
         if "--verificar" in sys.argv:  # não grava: diz quais empresas novas ler no painel antes da revisão
             faltam = pn.empresas_para_ler(db, pn.contexto_automacao(db).tenant_id, conteudo)
             print(json.dumps({"empresas_para_ler": faltam}, ensure_ascii=False))
