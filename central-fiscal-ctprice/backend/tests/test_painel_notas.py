@@ -160,6 +160,66 @@ def test_revisao_le_so_empresas_novas_e_nota_nova_aproveita_a_empresa(db):
     assert por["pd-nf-8"].razao == "OUTRA LTDA"
 
 
+def test_de_painel_traz_os_dados_do_tomador_da_empresa_dele(db):
+    t = criar_cenario(db, "Empresa A", EMISSOR)["tenant"].id
+    pn.sincronizar(db, t, [_nota(1)])
+    conteudo = {"notas": [{"id": "pd-nf-1", "data": {"empresaId": f"hub-{EMISSOR}", "tipo": "vendas",
+                                                     "tomadores": f"CLIENTE Y - MATRIZ (CNPJ 11.444.777/0001-61)",
+                                                     "tomadorEmail": "Compras@ClienteY.com.br"}}]}
+    assert pn.empresas_para_ler(db, t, conteudo) == [f"hub-{OUTRA}"]  # a empresa do tomador
+    conteudo["empresas"] = [{"id": f"hub-{OUTRA}", "data": {"cnpj": OUTRA, "razao": "CLIENTE Y - MATRIZ",
+                                                            "grupo": "GRUPO Y", "ie": "282943951", "uf": "MS",
+                                                            "email": "", "telefone": "(67) 3333-4444"}}]
+    assert pn.empresas_para_ler(db, t, conteudo) == []
+    td = pn.de_painel(conteudo)[0]["tomador_dados"]
+    assert td == {"razao": "CLIENTE Y - MATRIZ", "grupo": "GRUPO Y", "uf": "MS", "ie": "282943951",
+                  "telefone": "(67) 3333-4444", "email": "Compras@ClienteY.com.br"}
+    assert pn.para_cliente(td) == {"inscricao_estadual": "282943951", "ind_ie_dest": "1",
+                                   "email": "compras@clientey.com.br", "telefone": "6733334444"}
+    pn.sincronizar(db, t, pn.de_painel(conteudo))
+    del conteudo["empresas"]  # leitura seguinte sem a empresa do tomador não apaga o que já se sabe
+    pn.sincronizar(db, t, pn.de_painel(conteudo))
+    n = db.scalar(select(PainelNota).where(PainelNota.origem_id == "pd-nf-1"))
+    assert n.dados["tomador_dados"]["ie"] == "282943951"
+    assert next(x for x in pn.lista(db, t)["notas"])["tomador_dados"]["grupo"] == "GRUPO Y"
+
+
+def test_para_cliente_so_completa_o_que_esta_vazio():
+    from app.models import Customer
+    c = Customer(inscricao_estadual=None, email="ja@tem.com.br", telefone=None)
+    assert pn.para_cliente({"ie": "ISENTO", "email": "outro@x.com", "telefone": "67 99999-0000"}, c) == \
+        {"inscricao_estadual": "ISENTO", "ind_ie_dest": "2", "telefone": "67999990000"}
+    c.inscricao_estadual, c.telefone = "123456789", "6733334444"
+    assert pn.para_cliente({"ie": "282943951", "telefone": "6799990000"}, c) == {}
+    assert pn.para_cliente({"ie": "x", "email": "sem-arroba", "telefone": "123"}) == {}
+
+
+def test_revisao_diaria_cadastra_e_completa_tomador_com_dados_do_painel(db, client, receita):  # noqa: F811
+    from app.models import Customer
+    TOMADOR = "33000167000101"  # o CNPJ que a Receita simulada conhece
+    cen = criar_cenario(db, "Empresa A", EMISSOR)
+    t = cen["tenant"].id
+    criar_usuario(db, t)
+    h = login(client, tenant_id=t)
+    assert client.post("/api/automacao/chaves", json={"nome": "Revisão", "perfil": "admin"}, headers=h).status_code == 200
+    td = {"ie": "282943951", "email": "nf@cliente.com.br", "grupo": "G"}
+    r = pn.revisao_diaria(db, [_nota(1, tomador_cnpj=TOMADOR, tomador_dados=td),
+                               _nota(2, tomador_cnpj=TOMADOR, tomador_dados=td)], pausa_s=0)
+    assert [x["tomador"] for x in r["tomadores_cadastrados"]] == [TOMADOR], r  # uma vez por emissor
+    assert r["tomadores_cadastrados"][0]["campos_do_painel"] == ["email", "ind_ie_dest", "inscricao_estadual"]
+    c = db.scalar(select(Customer).where(Customer.documento == TOMADOR))
+    assert (c.inscricao_estadual, c.ind_ie_dest, c.email) == ("282943951", "1", "nf@cliente.com.br")
+    assert c.logradouro  # endereço continua vindo da Receita
+    c.email = "trocado@pela.equipe.com.br"
+    c.telefone = None  # a Receita tinha preenchido; o painel completa o que ficar vazio
+    db.commit()
+    r = pn.revisao_diaria(db, [_nota(1, tomador_cnpj=TOMADOR, tomador_dados={**td, "telefone": "6733334444"}),
+                               _nota(2, tomador_cnpj=TOMADOR, tomador_dados=td)], pausa_s=0)
+    assert r["tomadores_cadastrados"] == [] and r["tomadores_completados"][0]["campos_do_painel"] == ["telefone"]
+    db.refresh(c)
+    assert c.email == "trocado@pela.equipe.com.br" and c.telefone == "6733334444"
+
+
 def test_revisao_nao_cria_programacao_quem_escolhe_e_o_outro_sistema(db, client):
     from app.models import RecurrenceRule
     cen = criar_cenario(db, "Empresa A", EMISSOR)

@@ -28,7 +28,10 @@ TIPOS = {"servicos": "Serviços (NFS-e)", "vendas": "Vendas (NF-e)", "rurais": "
          "maquinas": "Locação de máquinas/veículos", "imoveis": "Locação de imóveis"}
 SEM_NOTA = ("imoveis", "maquinas")
 CAMPOS = ("cnpj_emissor", "razao", "grupo", "uf", "tipo", "tomador", "tomador_cnpj", "valor", "frequencia", "encerrado")
-EXTRAS = ("cidade", "regime", "descricao", "historico")
+EXTRAS = ("cidade", "regime", "descricao", "historico", "tomador_dados")
+# Dados do tomador que o painel mostra (vêm da empresa do tomador no painel ou de campos tomadorXxx da nota)
+INFO_TOMADOR = ("razao", "grupo", "uf", "cidade", "ie", "email", "telefone")
+_RE_CAMPO_TOMADOR = re.compile(r"tomador_?(razao|grupo|uf|cidade|ie|inscricao_?estadual|email|telefone)", re.I)
 HORAS_SEM_REVISAO = 36
 _RE_CNPJ = re.compile(r"\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2}")
 
@@ -61,6 +64,42 @@ def _tomador_cnpj(data: dict) -> str | None:
     return _dig(m.group()) if m else None
 
 
+def _tomador_dados(data: dict, empresa: dict) -> dict:
+    """Dados do tomador no painel: os da empresa do tomador (mesmo CNPJ) e, por cima, campos tomadorXxx da nota."""
+    out = {k: str(empresa[k]).strip() for k in INFO_TOMADOR if empresa.get(k) not in (None, "")}
+    for k, v in data.items():
+        m = _RE_CAMPO_TOMADOR.fullmatch(k)
+        if m and v not in (None, "") and not isinstance(v, (dict, list)):
+            chave = m.group(1).lower().replace("_", "")
+            out["ie" if chave.startswith("inscricao") else chave] = str(v).strip()
+    return {k: v for k, v in out.items() if v}
+
+
+def para_cliente(td: dict, cliente: Customer | None = None) -> dict:
+    """Campos do cliente.salvar que os dados do tomador no painel preenchem. Com cliente já cadastrado, só o que
+    está vazio nele (o painel completa, não troca o que a Central já tem). Endereço continua vindo da Receita."""
+    out: dict[str, str] = {}
+    ie = str(td.get("ie") or "").strip()
+    if ie.upper() == "ISENTO":
+        out.update(inscricao_estadual="ISENTO", ind_ie_dest="2")
+    elif 2 <= len(_dig(ie)) <= 14:
+        out.update(inscricao_estadual=_dig(ie), ind_ie_dest="1")
+    email = next((p for p in re.split(r"[;,\s]+", str(td.get("email") or "")) if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", p)),
+                 None)
+    if email:
+        out["email"] = email.lower()
+    if len(_dig(td.get("telefone"))) >= 10:
+        out["telefone"] = _dig(td.get("telefone"))
+    if cliente is not None:
+        if getattr(cliente, "inscricao_estadual", None):
+            out.pop("inscricao_estadual", None)
+            out.pop("ind_ie_dest", None)
+        for k in ("email", "telefone"):
+            if getattr(cliente, k, None):
+                out.pop(k, None)
+    return out
+
+
 def de_painel(conteudo) -> list[dict]:
     """Converte o que foi lido do painel no formato da revisão.
 
@@ -90,16 +129,19 @@ def de_painel(conteudo) -> list[dict]:
             continue
         cnpj = _dig(d.get("empresaId"))
         e = emp.get(cnpj, {})
+        tc = _tomador_cnpj(d)
         out.append({"id": oid, "cnpj_emissor": cnpj, "razao": e.get("razao"), "grupo": e.get("grupo"),
                     "uf": e.get("uf"), "cidade": e.get("cidade"), "regime": e.get("regime"), "tipo": d.get("tipo"),
-                    "tomador": d.get("tomadores"), "tomador_cnpj": _tomador_cnpj(d), "valor": d.get("valor"),
+                    "tomador": d.get("tomadores"), "tomador_cnpj": tc, "valor": d.get("valor"),
                     "frequencia": d.get("frequencia"), "encerrado": bool(d.get("encerrado")),
-                    "descricao": d.get("descricao"), "historico": d.get("historico")})
+                    "descricao": d.get("descricao"), "historico": d.get("historico"),
+                    "tomador_dados": _tomador_dados(d, emp.get(tc or "", {})) or None})
     return out
 
 
 def empresas_para_ler(db: Session, tenant_id, conteudo) -> list[str]:
-    """empresaId das notas cuja empresa a Central ainda não conhece (a revisão lê só essas na coleção de empresas)."""
+    """Documentos da coleção de empresas que a revisão precisa ler: a empresa das notas que a Central ainda não
+    conhece e a empresa de cada tomador com CNPJ (é dela que o painel tira grupo, IE e contato do tomador)."""
     if not isinstance(conteudo, dict):
         return []
     lidas = {str(e.get("id")) for e in conteudo.get("empresas") or []}
@@ -109,10 +151,13 @@ def empresas_para_ler(db: Session, tenant_id, conteudo) -> list[str]:
     for n in conteudo.get("notas") or []:
         d, oid = n.get("data") or {}, str(n.get("id") or "")
         eid = str(d.get("empresaId") or "")
-        if (not eid or oid.startswith("ex-") or "EXEMPLO FICT" in str(d.get("obs") or "").upper()
-                or _dig(eid) in conhecidas or eid in lidas or eid in out):
+        if not eid or oid.startswith("ex-") or "EXEMPLO FICT" in str(d.get("obs") or "").upper():
             continue
-        out.append(eid)
+        if _dig(eid) not in conhecidas and eid not in lidas and eid not in out:
+            out.append(eid)
+        tc = _tomador_cnpj(d)
+        if tc and len(tc) == 14 and f"hub-{tc}" not in lidas and f"hub-{tc}" not in out:
+            out.append(f"hub-{tc}")
     return out
 
 
@@ -187,6 +232,9 @@ def sincronizar(db: Session, tenant_id, notas: list[dict], *, agora: dt.datetime
         for k in ("cidade", "regime"):
             if k not in extra and (n.dados or {}).get(k):
                 extra[k] = n.dados[k]
+        if (n.dados or {}).get("tomador_dados") and n.tomador_cnpj == c["tomador_cnpj"]:
+            # leitura sem a empresa do tomador: mantém o que se sabe, o que veio agora prevalece
+            extra["tomador_dados"] = {**n.dados["tomador_dados"], **(extra.get("tomador_dados") or {})}
         mudou = [k for k in CAMPOS if getattr(n, k) != c[k]]
         for k in mudou:
             setattr(n, k, c[k])
@@ -277,7 +325,8 @@ def lista(db: Session, tenant_id) -> dict:
         linhas.append({
             "id": str(n.id), "origem_id": n.origem_id, "cnpj_emissor": n.cnpj_emissor, "razao": n.razao,
             "grupo": n.grupo, "uf": n.uf, "tipo": n.tipo, "tipo_nome": TIPOS.get(n.tipo, n.tipo), "tomador": n.tomador,
-            "tomador_cnpj": n.tomador_cnpj, "valor": str(n.valor) if n.valor is not None else None,
+            "tomador_cnpj": n.tomador_cnpj, "tomador_dados": (n.dados or {}).get("tomador_dados"),
+            "valor": str(n.valor) if n.valor is not None else None,
             "frequencia": n.frequencia, "situacao": st, "novidade": novidade,
             "emissor_id": str(em.id) if em else None, "dia_programacao": DIA_PROGRAMACAO.get(n.tipo),
             "pendencias": pendencias_da_nota(n, ctx), "incluida_em": n.incluida_em.isoformat(),
@@ -306,7 +355,8 @@ def revisao_diaria(db: Session, conteudo, *, cadastrar: bool = True, pausa_s: fl
     """Revisão diária: grava o retrato do painel e cadastra o que dá para cadastrar sozinho.
 
     Emissor novo de MS (NFS-e ou NF-e) entra pelo mesmo caminho do cadastro automático da Automação (Receita,
-    nasce em produção como na tela); tomador com CNPJ no painel entra pela Receita. Certificado, regra tributária
+    nasce em produção como na tela); tomador com CNPJ no painel entra pela Receita, com IE, e-mail e telefone que o
+    painel traz do tomador (cliente já cadastrado só ganha o que estiver vazio nele). Certificado, regra tributária
     continuam com as pessoas. A programação NÃO é criada aqui: vem do outro sistema
     (nota.preparar da Automação), só para as notas que ele escolher emitir no período. Roda com a chave de automação de perfil admin.
     """
@@ -319,7 +369,7 @@ def revisao_diaria(db: Session, conteudo, *, cadastrar: bool = True, pausa_s: fl
     notas = de_painel(conteudo)
     resumo = sincronizar(db, ctx.tenant_id, notas)
     resumo.update(emissores_cadastrados=[], emissores_nao_cadastrados=[], tomadores_cadastrados=[],
-                  tomadores_nao_cadastrados=[])
+                  tomadores_completados=[], tomadores_nao_cadastrados=[])
     if cadastrar:
         ativas = [n for n in db.scalars(select(PainelNota).where(PainelNota.tenant_id == ctx.tenant_id))
                   if situacao(n) == "ativa" and n.tipo in ("servicos", "vendas")]
@@ -345,15 +395,29 @@ def revisao_diaria(db: Session, conteudo, *, cadastrar: bool = True, pausa_s: fl
                 resumo["emissores_cadastrados"].append({"cnpj": n.cnpj_emissor, "razao": info.get("razao_social")})
             time.sleep(pausa_s)
         ctx_cad = _contexto(db, ctx.tenant_id)
+        dados_tomador: dict[tuple, dict] = {}  # várias notas do mesmo tomador: junta o que cada uma traz
+        for n in ativas:
+            if n.tomador_cnpj:
+                k = (n.cnpj_emissor, n.tomador_cnpj)
+                dados_tomador[k] = {**dados_tomador.get(k, {}),
+                                    **{c: v for c, v in ((n.dados or {}).get("tomador_dados") or {}).items() if v}}
+        feitos: set[tuple] = set()
         for n in ativas:
             em = ctx_cad["emissores"].get(n.cnpj_emissor)
-            if em is None or not n.tomador_cnpj or (em.id, n.tomador_cnpj) in ctx_cad["tomadores"]:
+            if em is None or not n.tomador_cnpj or (em.id, n.tomador_cnpj) in feitos:
                 continue
-            r = executar_um(db, ctx, "cliente.salvar", {"cnpj_emissor": em.cnpj, "cpf_cnpj": n.tomador_cnpj},
+            feitos.add((em.id, n.tomador_cnpj))
+            cid = ctx_cad["tomadores"].get((em.id, n.tomador_cnpj))
+            campos = para_cliente(dados_tomador.get((n.cnpj_emissor, n.tomador_cnpj), {}),
+                                  db.get(Customer, cid) if cid else None)
+            if cid and not campos:  # já cadastrado e nada a completar
+                continue
+            r = executar_um(db, ctx, "cliente.salvar", {"cnpj_emissor": em.cnpj, "cpf_cnpj": n.tomador_cnpj, **campos},
                             aplicar=True)
             if r.get("ok"):
                 ctx_cad["tomadores"][(em.id, n.tomador_cnpj)] = r.get("id")
-                resumo["tomadores_cadastrados"].append({"emissor": em.cnpj, "tomador": n.tomador_cnpj})
+                resumo["tomadores_completados" if cid else "tomadores_cadastrados"].append(
+                    {"emissor": em.cnpj, "tomador": n.tomador_cnpj, "campos_do_painel": sorted(campos)})
             else:
                 db.rollback()
                 resumo["tomadores_nao_cadastrados"].append({"emissor": em.cnpj, "tomador": n.tomador_cnpj,
