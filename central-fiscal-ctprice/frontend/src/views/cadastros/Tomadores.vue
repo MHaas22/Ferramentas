@@ -119,7 +119,7 @@ watch([lista, () => rota.query.editar], () => {
     <form @submit.prevent="salvar" @invalid.capture="avisarInvalido">
       <div class="ct-fields">
         <div class="ct-field"><label>Emissor</label>
-          <select v-model="form.issuer_id" class="ct-select" required :disabled="!!form.id">
+          <select v-model="form.issuer_id" class="ct-select" required>
             <option v-for="e in emissores" :key="e.id" :value="e.id">{{ e.razao_social }}</option></select></div>
         <label class="ct-check"><input v-model="form.exterior" type="checkbox"> Tomador no exterior</label>
         <div v-if="!form.exterior" class="ct-field span-2"><label>CPF ou CNPJ</label>
