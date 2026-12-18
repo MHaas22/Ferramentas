@@ -15,7 +15,8 @@ from ..config import get_settings
 from ..fiscal import lista_servicos
 from ..db import get_db
 from ..deps import Ctx, tenant_ctx
-from ..models import Certificate, Customer, Holiday, Issuer, RecurrenceRule, ServiceProfile, utcnow
+from ..models import (Certificate, Customer, EmissionJob, FiscalDocument, Holiday, Issuer, RecurrenceRule, ServiceProfile,
+                      utcnow)
 from ..security import cnpj_valido, encrypt, limpar_documento, limpar_telefone, tipo_documento
 from ..services import audit
 from ..services.certs import CertificadoInvalido, carregar_pfx
@@ -365,18 +366,35 @@ def criar_tomador(body: CustomerIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db
     return to_dict(c)
 
 
+def _pode_trocar_emissor(db: Session, c: Customer, novo: Issuer) -> None:
+    """Troca de emissor só para tomador sem histórico: nota, emissão ou programação ficariam no emissor errado."""
+    filtro = lambda m: (m.tenant_id == c.tenant_id) & (m.customer_id == c.id)  # noqa: E731
+    notas = db.scalar(select(func.count()).select_from(FiscalDocument).where(filtro(FiscalDocument)))
+    emissoes = db.scalar(select(func.count()).select_from(EmissionJob)
+                         .where(filtro(EmissionJob), EmissionJob.status != "cancelado"))
+    regras = db.scalar(select(func.count()).select_from(RecurrenceRule).where(filtro(RecurrenceRule)))
+    if notas or emissoes or regras:
+        partes = [f"{n} {r}" for n, r in ((notas, "nota(s) emitida(s)"), (emissoes, "emissão(ões) na fila ou em aprovação"),
+                                          (regras, "programação(ões)")) if n]
+        raise HTTPException(409, "Este tomador já tem " + ", ".join(partes) + " no emissor atual. Para emitir por "
+                            f"{novo.razao_social}, cadastre o tomador de novo nesse emissor (o mesmo CPF/CNPJ pode "
+                            "existir em emissores diferentes); descarte antes as emissões pendentes, se for o caso.")
+
+
 @router.put("/tomadores/{cid}")
 def editar_tomador(cid: uuid.UUID, body: CustomerIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
     c = owned(db, Customer, cid, ctx.tenant_id)
+    antes = c.issuer_id
     if body.issuer_id != c.issuer_id:
-        raise HTTPException(400, "Não é possível mover o tomador para outro emissor")
+        _pode_trocar_emissor(db, c, owned(db, Issuer, body.issuer_id, ctx.tenant_id))
     d = _norm_customer(body)
     if not (body.external_id or "").strip():
         d.pop("external_id")  # em branco na edição: mantém o id externo atual
     for k, v in d.items():
         setattr(c, k, v)
-    audit.registrar(db, "tomador.alterado", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="customer", entidade_id=c.id)
-    _commit(db)
+    audit.registrar(db, "tomador.alterado", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="customer", entidade_id=c.id,
+                    detalhes={"emissor_antes": str(antes), "emissor": str(c.issuer_id)} if antes != c.issuer_id else None)
+    _commit(db, "Já existe tomador com este CPF/CNPJ (ou id externo) no emissor escolhido")
     return to_dict(c)
 
 
