@@ -148,6 +148,17 @@ def ac_reprocessar(jid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx("fiscal")), db:
     return out | res
 
 
+class TrocarServicoIn(BaseModel):
+    service_profile_id: uuid.UUID
+
+
+@router.post("/emissoes/{jid}/trocar-servico")
+def ac_trocar_servico(jid: uuid.UUID, body: TrocarServicoIn, ctx: Ctx = Depends(tenant_ctx("fiscal")),
+                      db: Session = Depends(get_db)):
+    from ..services.emission import trocar_servico
+    return _acao(db, ctx, jid, lambda j: trocar_servico(db, j, body.service_profile_id), "servico_trocado")
+
+
 @router.post("/emissoes/{jid}/reenviar-mesma-dps")
 def ac_reenviar(jid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx("admin")), db: Session = Depends(get_db)):
     return _acao(db, ctx, jid, lambda j: reenviar_mesma_dps(db, j, ctx.role), "reenvio_manual")

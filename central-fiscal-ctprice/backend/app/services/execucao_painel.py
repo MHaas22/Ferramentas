@@ -1,0 +1,310 @@
+"""Execuções da tela Notas do painel #9_0: o analista marca as empresas e executa; a Central emite.
+
+O painel grava o pedido na fila de execuções (config/automacoesExec, tela 'notas'); a rotina lê a fila, passa
+o pedido para cá (python -m app.cli painel-execucao <arquivo.json>) e devolve ao painel o que voltar.
+
+Regras (decididas com a CT Price em 17/12/2026):
+  - sai NA HORA (sem esperar a programação do dia 19) quando não há nada a conferir: já existe NFS-e autorizada
+    para o mesmo emissor e tomador, o serviço é o mesmo e o valor é o mesmo da última nota;
+  - QUALQUER diferença ou problema deixa a nota pendente da aprovação de vocês, com o motivo: primeira nota do
+    tomador, valor diferente do da última nota, serviço a escolher, cadastro incompleto, certificado, travas de
+    produção. Rejeição da Prefeitura/SEFIN também volta para aprovação (ver emission.aplicar_resultado);
+  - o mesmo pedido lido de novo nunca cria outra nota (a nota do painel fica gravada no snapshot do job), e nada é
+    criado se já houver nota do mesmo emissor e tomador na competência (emitida por outro caminho);
+  - NF-e de venda ainda não sai por aqui: fica pendente com o motivo.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import re
+from decimal import Decimal, InvalidOperation
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..models import Certificate, Customer, EmissionJob, FiscalDocument, Issuer, ServiceProfile, utcnow
+from ..security import limpar_documento
+from . import audit
+from .dps import leiaute, validar_snapshot
+from .emission import montar_snapshot, travas, tz
+
+ORIGEM = "painel"
+EMITINDO = {"pendente", "transmitindo", "resultado_incerto", "processando"}
+NA_APROVACAO = {"aguardando_aprovacao", "rascunho", "bloqueado", "rejeitado"}
+
+
+class _Pendente(Exception):
+    """A nota não pôde virar emissão: fica pendente com o motivo (a rotina tenta de novo na próxima leitura)."""
+
+
+def _brl(v) -> str:
+    s = f"{Decimal(v):,.2f}"
+    return "R$ " + s.replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _documento_tomador(n: dict) -> str | None:
+    t = str(n.get("tomadores") or n.get("tomador") or "")
+    m = re.search(r"(?:CNPJ|CPF)\s*:?\s*([\d./-]{11,18})", t, re.I)
+    if m:
+        return limpar_documento(m.group(1)) or None
+    d = limpar_documento(str(n.get("tomador_cnpj") or ""))
+    return d or None
+
+
+def _cnae(n: dict) -> str | None:
+    m = re.search(r"CNAE\s*:?\s*([\d./-]{7,12})", str(n.get("descricao") or ""), re.I)
+    d = limpar_documento(m.group(1)) if m else ""
+    return d if len(d) == 7 else None
+
+
+def _competencia(comp: str) -> dt.date:
+    try:
+        a, m = str(comp).split("-")[:2]
+        return dt.date(int(a), int(m), 1)
+    except (ValueError, TypeError):
+        raise _Pendente(f"competência inválida no pedido ({comp})") from None
+
+
+def _valor(v) -> Decimal:
+    try:
+        d = Decimal(str(v)).quantize(Decimal("0.01"))
+    except (InvalidOperation, ValueError):
+        raise _Pendente(f"valor inválido no painel ({v})") from None
+    if d <= 0:
+        raise _Pendente("valor zerado no painel")
+    return d
+
+
+def _job_da_nota(db: Session, tenant_id, nota_id: str, comp: dt.date) -> EmissionJob | None:
+    """O job que este pedido já criou para a nota (o mais recente), em qualquer situação."""
+    jobs = [j for j in db.scalars(select(EmissionJob).where(EmissionJob.tenant_id == tenant_id,
+                                                            EmissionJob.origem == ORIGEM,
+                                                            EmissionJob.competencia == comp))
+            if ((j.snapshot or {}).get("painel") or {}).get("nota") == nota_id]
+    return max(jobs, key=lambda j: j.created_at) if jobs else None
+
+
+def _outro_job(db: Session, issuer: Issuer, cust: Customer, comp: dt.date) -> EmissionJob | None:
+    """Nota do mesmo emissor e tomador na competência, criada por outro caminho (avulsa, programação)."""
+    return db.scalar(select(EmissionJob).where(EmissionJob.tenant_id == issuer.tenant_id,
+                                               EmissionJob.issuer_id == issuer.id, EmissionJob.customer_id == cust.id,
+                                               EmissionJob.modelo == "NFSE", EmissionJob.competencia == comp,
+                                               EmissionJob.origem != ORIGEM, EmissionJob.status != "cancelado")
+                     .order_by(EmissionJob.created_at.desc()).limit(1))
+
+
+def _ultima_autorizada(db: Session, issuer: Issuer, cust: Customer, comp: dt.date) -> EmissionJob | None:
+    return db.scalar(select(EmissionJob).where(EmissionJob.tenant_id == issuer.tenant_id,
+                                               EmissionJob.issuer_id == issuer.id, EmissionJob.customer_id == cust.id,
+                                               EmissionJob.modelo == "NFSE", EmissionJob.status == "autorizado",
+                                               EmissionJob.competencia < comp)
+                     .order_by(EmissionJob.competencia.desc(), EmissionJob.created_at.desc()).limit(1))
+
+
+def _servico(db: Session, issuer: Issuer, ultima: EmissionJob | None, cnae: str | None):
+    """(serviço, aviso para aprovação ou None, precisa_escolher). Sem chute: o que não é certo vai para vocês."""
+    from .atividades import servicos_do_cnae
+    ativos = list(db.scalars(select(ServiceProfile).where(ServiceProfile.issuer_id == issuer.id,
+                                                          ServiceProfile.ativo.is_(True)).order_by(ServiceProfile.nome)))
+    if not ativos:
+        raise _Pendente("o emissor não tem serviço prestado cadastrado (Cadastros › Emissores › Serviços prestados)")
+    if ultima is not None:
+        sid = ((ultima.snapshot or {}).get("service") or {}).get("id")
+        s = next((x for x in ativos if str(x.id) == sid), None)
+        if s is not None:
+            return s, None, False
+    if len(ativos) == 1:
+        return ativos[0], f"primeira nota deste tomador: confira o serviço ({ativos[0].nome})", False
+    sugeridos = [x["codigo"] for x in servicos_do_cnae(cnae)[0]] if cnae else []
+    achados = [x for x in ativos if x.codigo_trib_nacional in sugeridos]
+    if len(achados) == 1:
+        return achados[0], (f"primeira nota deste tomador: serviço sugerido pelo CNAE {cnae} ({achados[0].nome}). "
+                            "Confira; se não for este, use Trocar serviço"), False
+    escolha = achados[0] if achados else ativos[0]
+    return escolha, (f"escolha o serviço da nota (o emissor tem {len(ativos)} serviços"
+                     + (f" e o CNAE {cnae} não aponta um só" if cnae else "") + "): use Trocar serviço"), True
+
+
+def _certificado_ok(db: Session, issuer: Issuer) -> str | None:
+    if issuer.ambiente == "simulado":
+        return None
+    c = db.scalar(select(Certificate).where(Certificate.issuer_id == issuer.id, Certificate.ativo.is_(True))
+                  .order_by(Certificate.not_after.desc()).limit(1))
+    if c is None:
+        return "Certificado: emissor sem certificado A1 ativo"
+    if c.not_after <= utcnow():
+        return f"Certificado: vencido em {c.not_after.astimezone(tz()):%d/%m/%Y}"
+    return None
+
+
+def _criar(db: Session, ctx, pedido: dict, n: dict, comp: dt.date) -> EmissionJob:
+    cnpj = limpar_documento(str(n.get("cnpj") or ""))
+    issuer = db.scalar(select(Issuer).where(Issuer.tenant_id == ctx.tenant_id, Issuer.cnpj == cnpj)) if cnpj else None
+    if issuer is None:
+        raise _Pendente(f"emissor {cnpj or '(sem CNPJ)'} não cadastrado na Central")
+    if not issuer.ativo:
+        raise _Pendente("emissor inativo na Central")
+    doc = _documento_tomador(n)
+    if not doc:
+        raise _Pendente("o painel não traz o CNPJ/CPF do tomador")
+    cust = db.scalar(select(Customer).where(Customer.tenant_id == ctx.tenant_id, Customer.issuer_id == issuer.id,
+                                            Customer.documento == doc))
+    if cust is None:
+        from ..api.automacao import executar_um
+        r = executar_um(db, ctx, "cliente.salvar", {"cnpj_emissor": issuer.cnpj, "cpf_cnpj": doc}, aplicar=True)
+        if not r.get("ok"):
+            db.rollback()
+            raise _Pendente(f"tomador {doc} não cadastrado e o cadastro pela Receita falhou: {r.get('erro')}")
+        cust = db.get(Customer, r.get("id")) if r.get("id") else db.scalar(
+            select(Customer).where(Customer.issuer_id == issuer.id, Customer.documento == doc))
+        if cust is None:
+            raise _Pendente(f"tomador {doc} não cadastrado")
+    hoje = utcnow().astimezone(tz()).date()
+    if comp > hoje.replace(day=1):
+        raise _Pendente(f"competência {comp:%m/%Y} ainda não começou")
+    valor = _valor(n.get("valor"))
+    outro = _outro_job(db, issuer, cust, comp)  # outro caminho (avulsa/programação), nunca outra nota do painel
+    if outro is not None:
+        return outro  # já existe nota deste emissor/tomador na competência: acompanha essa, não cria outra
+    ultima = _ultima_autorizada(db, issuer, cust, comp)
+    serv, aviso, escolher = _servico(db, issuer, ultima, _cnae(n))
+    desc_extra = (ultima.snapshot or {}).get("descricao_extra") if ultima else None
+    snap = montar_snapshot(issuer, cust, serv, valor, comp, hoje, desc_extra)
+    snap["painel"] = {"pedido": str(pedido.get("id") or ""), "nota": str(n.get("id") or ""), "por": pedido.get("por")}
+    motivos: list[str] = []
+    if aviso:
+        motivos.append(aviso)
+    if ultima is not None and Decimal(ultima.valor) != valor:
+        motivos.append(f"valor diferente da última nota ({_brl(ultima.valor)} em {ultima.competencia:%m/%Y} → "
+                       f"{_brl(valor)})")
+    job = EmissionJob(tenant_id=ctx.tenant_id, issuer_id=issuer.id, customer_id=cust.id, origem=ORIGEM,
+                      competencia=comp, ambiente=issuer.ambiente, status="aguardando_aprovacao", agendado_para=utcnow(),
+                      snapshot=snap, valor=valor, criado_por=ctx.user.id)
+    db.add(job)
+    db.flush()
+    erros = validar_snapshot(snap, leiaute_dps=leiaute(issuer.ambiente))
+    bloqueio = ("Cadastro incompleto: " + "; ".join(erros)) if erros else _certificado_ok(db, issuer)
+    if not bloqueio:
+        job.aprovado_por = ctx.user.id  # só para conferir as travas; se algo pedir aprovação, é desfeito abaixo
+        bloqueio = travas(job, issuer, None)
+    if bloqueio or escolher:
+        job.status = "bloqueado"
+        job.status_motivo = ("Painel: " + "; ".join([bloqueio] if bloqueio else []) +
+                             ("; " if bloqueio and motivos else "") + "; ".join(motivos))[:600]
+        job.aprovado_por = None
+    elif motivos:
+        job.status, job.status_motivo, job.aprovado_por = "aguardando_aprovacao", ("Painel: " + "; ".join(motivos))[:600], None
+    else:  # mesma nota do mês anterior: sai na hora, aprovada pela execução do analista no painel
+        job.status, job.status_motivo = "pendente", "Painel: executada pelo analista; mesma nota da competência anterior"
+        job.aprovado_em = utcnow()
+        job.next_attempt_at = utcnow()
+    audit.registrar(db, "job.painel", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="emission_job",
+                    entidade_id=job.id, detalhes={"pedido": snap["painel"]["pedido"], "nota": snap["painel"]["nota"],
+                                                  "status": job.status, "motivo": job.status_motivo})
+    return job
+
+
+def _situacao(db: Session, job: EmissionJob) -> dict:
+    out = {"job": str(job.id), "status_central": job.status}
+    if job.status == "autorizado":
+        doc = db.get(FiscalDocument, job.document_id) if job.document_id else None
+        out.update(st="emitida", numero=(doc.numero_nfse if doc else None), chave=(doc.chave_acesso if doc else None))
+    elif job.status in EMITINDO:
+        out.update(st="emitindo")
+    elif job.status == "cancelado":
+        out.update(st="descartada", motivo=job.status_motivo)
+    else:
+        out.update(st="aprovacao", motivo=job.status_motivo)
+    return out
+
+
+def processar_pedido(db: Session, ctx, pedido: dict) -> dict:
+    """Cria (uma vez) a emissão de cada nota do pedido e devolve a situação de cada uma.
+
+    Idempotente: ler o mesmo pedido de novo só atualiza a situação."""
+    res: dict[str, dict] = {}
+    for n in pedido.get("notas") or []:
+        nid = str(n.get("id") or "")
+        base = {"empresa": n.get("empresa") or n.get("prestador") or n.get("cnpj"), "valor": n.get("valor")}
+        try:
+            if n.get("tipo") != "servicos":
+                raise _Pendente("NF-e de venda ainda não sai automaticamente pelo painel: emita pela Central")
+            comp = _competencia(pedido.get("comp"))
+            job = _job_da_nota(db, ctx.tenant_id, nid, comp) or _criar(db, ctx, pedido, n, comp)
+            db.commit()
+            res[nid] = base | _situacao(db, job)
+        except _Pendente as e:
+            db.rollback()
+            res[nid] = base | {"st": "pendente", "motivo": str(e)}
+    return res
+
+
+# ------------------------------------------------------------------ devolução ao painel
+ROTULO = {"emitida": "emitida", "emitindo": "em emissão", "aprovacao": "aguardando aprovação na Central",
+          "pendente": "pendente", "descartada": "descartada na Central"}
+
+
+def _texto(r: dict) -> str:
+    v = f" ({_brl(r['valor'])})" if r.get("valor") not in (None, "") else ""
+    if r["st"] == "emitida":
+        return f"{r['empresa']}: NFS-e nº {r.get('numero') or '?'} emitida{v}"
+    if r["st"] == "emitindo":
+        return f"{r['empresa']}: enviada para emissão{v}"
+    return f"{r['empresa']}: {ROTULO[r['st']]}{v}" + (f" — {r['motivo']}" if r.get("motivo") else "")
+
+
+def _agora_painel() -> str:
+    return utcnow().astimezone(tz()).strftime("%d/%m/%Y, %H:%M")
+
+
+def atualizar_pedido(pedido: dict, res: dict[str, dict]) -> dict:
+    """O pedido como deve ficar no painel: situação, resultado, passos novos e o resultado de cada nota."""
+    novo = dict(pedido)
+    passos = list(pedido.get("passos") or [])
+    ja = {p.get("txt") for p in passos}
+    em = _agora_painel()
+    if "Central recebeu o pedido" not in ja:
+        passos.append({"em": em, "txt": "Central recebeu o pedido"})
+    for r in res.values():
+        t = _texto(r)
+        if t not in ja:
+            passos.append({"em": em, "txt": t})
+            ja.add(t)
+    sts = [r["st"] for r in res.values()]
+    emitidas = sts.count("emitida")
+    partes = [f"{emitidas} emitida(s)"] if emitidas else []
+    for st in ("emitindo", "aprovacao", "pendente", "descartada"):
+        if sts.count(st):
+            partes.append(f"{sts.count(st)} {ROTULO[st]}")
+    if not sts:
+        status = "erro"
+        partes = ["pedido sem notas"]
+    elif all(s in ("emitida", "descartada") for s in sts):
+        status = "executado"
+    elif "emitindo" in sts:
+        status = "executando"
+    else:
+        status = "erro"  # precisa de alguém: a rotina continua acompanhando até sair
+    detalhes = [_texto(r) for r in res.values() if r["st"] in ("aprovacao", "pendente")]
+    novo.update(status=status, passos=passos,
+                resultado="; ".join(partes) + (". " + " | ".join(detalhes) if detalhes else ""),
+                resultados={k: {c: v for c, v in r.items() if c in ("st", "numero", "chave", "motivo")} | {"em": em}
+                            for k, r in res.items()})
+    return novo
+
+
+def acompanhar(db: Session, ctx, fila: list[dict], *, dias: int = 45) -> list[dict]:
+    """Recebe a lista da fila do painel; devolve só os pedidos de notas que mudaram, já no formato do painel."""
+    limite = (utcnow() - dt.timedelta(days=dias)).timestamp() * 1000
+    mudados = []
+    for p in fila or []:
+        if p.get("tela") != "notas" or p.get("status") not in ("na-fila", "executando", "erro"):
+            continue
+        if not p.get("notas") or (p.get("t") or 0) < limite:
+            continue
+        novo = atualizar_pedido(p, processar_pedido(db, ctx, p))
+        if (novo["status"], novo["resultado"], novo["passos"]) != (p.get("status"), p.get("resultado"), p.get("passos")) \
+                or {k: {c: v for c, v in r.items() if c != "em"} for k, r in novo["resultados"].items()} != \
+                {k: {c: v for c, v in r.items() if c != "em"} for k, r in (p.get("resultados") or {}).items()}:
+            mudados.append(novo)
+    return mudados

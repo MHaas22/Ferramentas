@@ -10,6 +10,8 @@ python -m app.cli catalogo               → sincroniza a matriz de capacidades
 python -m app.cli saude                  → healthcheck do worker (código de saída)
 python -m app.cli painel-notas ARQ.json  → revisão diária do painel de Notas Fiscais (retrato, alertas e cadastro
                                            automático de emissor e tomador; --sem-cadastro só grava o retrato)
+python -m app.cli painel-execucao ARQ.json → fila de execuções do painel #9_0 (tela Notas): emite as notas marcadas
+                                           e devolve os pedidos que mudaram, para gravar de volta no painel
 """
 from __future__ import annotations
 
@@ -194,9 +196,31 @@ def painel_notas():
     print(json.dumps(r, ensure_ascii=False, indent=1, default=str))
 
 
+def painel_execucao():
+    """Fila de execuções do painel #9_0 (config/automacoesExec): emite as notas marcadas pelo analista e devolve,
+    em JSON, só os pedidos de notas que mudaram, já no formato do painel (a rotina grava de volta)."""
+    import json
+
+    from .services import execucao_painel as ep
+    from .services import painel_notas as pn
+    if len(sys.argv) < 3:
+        sys.exit("uso: python -m app.cli painel-execucao <arquivo.json>  (o documento config/automacoesExec ou a lista)")
+    with open(sys.argv[2], encoding="utf-8-sig") as f:
+        conteudo = json.load(f)
+    fila = conteudo.get("lista") if isinstance(conteudo, dict) else conteudo
+    with session_scope() as db:
+        try:
+            ctx = pn.contexto_automacao(db)
+        except pn.RevisaoRecusada as e:
+            sys.exit(f"Execução recusada: {e}")
+        mudados = ep.acompanhar(db, ctx, fila or [])
+    print(json.dumps({"atualizar": mudados}, ensure_ascii=False, default=str))
+
+
 if __name__ == "__main__":
     cmds = {"gerar-chave": gerar_chave, "bootstrap": bootstrap, "demo": demo, "ciclo": ciclo, "saude": saude, "verificar-hashes": verificar_hashes,
-            "registrar-xsd": registrar_xsd, "catalogo": sincronizar_catalogo, "painel-notas": painel_notas}
+            "registrar-xsd": registrar_xsd, "catalogo": sincronizar_catalogo, "painel-notas": painel_notas,
+            "painel-execucao": painel_execucao}
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:
         sys.exit(__doc__)
     cmds[sys.argv[1]]()
