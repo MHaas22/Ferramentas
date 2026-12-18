@@ -1,0 +1,135 @@
+"""Conector da Central (OAuth + MCP) para o painel #9_0 — dados FICTÍCIOS, ambiente simulado."""
+from __future__ import annotations
+
+import base64
+import hashlib
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+from sqlalchemy import func, select
+
+from app.api import conector
+from app.models import EmissionJob
+
+from .conftest import criar_cenario, criar_usuario
+from .test_execucao_painel import EMISSOR, _pedido
+
+REDIRECT = "https://claude.ai/api/mcp/auth_callback"
+VERIFIER = "v" * 64
+CHALLENGE = base64.urlsafe_b64encode(hashlib.sha256(VERIFIER.encode()).digest()).rstrip(b"=").decode()
+
+
+@pytest.fixture(autouse=True)
+def _sem_espera(monkeypatch):
+    monkeypatch.setattr(conector, "ESPERA_EMISSAO_S", 0)
+
+
+def _cliente(client) -> str:
+    r = client.post("/oauth/register", json={"client_name": "Claude", "redirect_uris": [REDIRECT]})
+    assert r.status_code == 201, r.text
+    return r.json()["client_id"]
+
+
+def _autorizar(client, cid, email="fiscal@teste.com", senha="SenhaForte#2026", **extra):
+    form = {"client_id": cid, "redirect_uri": REDIRECT, "state": "xyz", "code_challenge": CHALLENGE,
+            "code_challenge_method": "S256", "email": email, "senha": senha} | extra
+    return client.post("/oauth/authorize", data=form, follow_redirects=False)
+
+
+def _tokens(client, db, role="fiscal"):
+    cen = criar_cenario(db, "Empresa A", EMISSOR)
+    criar_usuario(db, cen["tenant"].id, email="fiscal@teste.com", role=role)
+    cid = _cliente(client)
+    r = _autorizar(client, cid)
+    assert r.status_code == 302, r.text
+    q = parse_qs(urlparse(r.headers["location"]).query)
+    assert q["state"] == ["xyz"]
+    t = client.post("/oauth/token", data={"grant_type": "authorization_code", "code": q["code"][0],
+                                          "client_id": cid, "redirect_uri": REDIRECT, "code_verifier": VERIFIER})
+    assert t.status_code == 200, t.text
+    return cen, cid, q["code"][0], t.json()
+
+
+def _rpc(client, tok, metodo, params=None, mid=1):
+    return client.post("/mcp", headers={"Authorization": f"Bearer {tok}"},
+                       json={"jsonrpc": "2.0", "id": mid, "method": metodo, "params": params or {}})
+
+
+def test_metadados_e_401_apontam_para_o_oauth(client):
+    assert client.get("/.well-known/oauth-protected-resource").json()["resource"].endswith("/mcp")
+    m = client.get("/.well-known/oauth-authorization-server").json()
+    assert m["code_challenge_methods_supported"] == ["S256"] and m["registration_endpoint"].endswith("/oauth/register")
+    r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert r.status_code == 401 and "resource_metadata=" in r.headers["www-authenticate"]
+    assert client.get("/mcp").status_code == 405
+
+
+def test_cadastro_so_aceita_retorno_do_claude(client):
+    r = client.post("/oauth/register", json={"redirect_uris": ["https://evil.example.com/cb"]})
+    assert r.status_code == 400 and r.json()["error"] == "invalid_redirect_uri"
+    assert client.post("/oauth/register", json={"redirect_uris": ["http://claude.ai/cb"]}).status_code == 400
+
+
+def test_login_errado_pkce_errado_e_codigo_de_uso_unico(client, db):
+    cen = criar_cenario(db, "Empresa A", EMISSOR)
+    criar_usuario(db, cen["tenant"].id, email="fiscal@teste.com", role="fiscal")
+    cid = _cliente(client)
+    assert client.get("/oauth/authorize", params={"client_id": cid, "redirect_uri": REDIRECT, "response_type": "code",
+                                                  "code_challenge": CHALLENGE}).status_code == 200
+    assert client.get("/oauth/authorize", params={"client_id": cid, "redirect_uri": "https://claude.ai/outro",
+                                                  "code_challenge": CHALLENGE}).status_code == 400
+    r = _autorizar(client, cid, senha="errada-errada")
+    assert r.status_code == 200 and "inválidos" in r.text
+    code = parse_qs(urlparse(_autorizar(client, cid).headers["location"]).query)["code"][0]
+    base = {"grant_type": "authorization_code", "code": code, "client_id": cid, "redirect_uri": REDIRECT}
+    assert client.post("/oauth/token", data=base | {"code_verifier": "x" * 64}).status_code == 400
+    assert client.post("/oauth/token", data=base | {"code_verifier": VERIFIER}).status_code == 200
+    assert client.post("/oauth/token", data=base | {"code_verifier": VERIFIER}).status_code == 400  # uso único
+
+
+def test_perfil_consulta_nao_conecta(client, db):
+    cen = criar_cenario(db, "Empresa A", EMISSOR)
+    criar_usuario(db, cen["tenant"].id, email="leitor@teste.com", role="consulta")
+    r = _autorizar(client, _cliente(client), email="leitor@teste.com")
+    assert r.status_code == 200 and "perfil fiscal/admin" in r.text
+
+
+def test_mcp_emite_pedido_do_painel_sem_duplicar_e_consulta(client, db):
+    _, cid, _, tk = _tokens(client, db)
+    ini = _rpc(client, tk["access_token"], "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                                          "clientInfo": {"name": "t", "version": "1"}}).json()
+    assert ini["result"]["protocolVersion"] == "2025-06-18" and "tools" in ini["result"]["capabilities"]
+    assert client.post("/mcp", headers={"Authorization": f"Bearer {tk['access_token']}"},
+                       json={"jsonrpc": "2.0", "method": "notifications/initialized"}).status_code == 202
+    nomes = {t["name"] for t in _rpc(client, tk["access_token"], "tools/list").json()["result"]["tools"]}
+    assert nomes == {"emitir_notas_painel", "situacao_pedido_painel"}
+
+    p = _pedido()
+    r = _rpc(client, tk["access_token"], "tools/call", {"name": "emitir_notas_painel", "arguments": {"pedido": p}}).json()
+    out = r["result"]["structuredContent"]["pedido"]
+    assert r["result"]["isError"] is False and out["id"] == p["id"]
+    assert any(x["txt"] == "Central recebeu o pedido" for x in out["passos"])
+    assert out["resultados"]["pd-nf-teste1"]["st"] in ("emitindo", "aprovacao")
+    job = db.scalar(select(EmissionJob))
+    assert job.origem == "painel" and job.snapshot["painel"]["pedido"] == p["id"]
+
+    # clicar de novo não emite outra nota; a consulta não cria nada
+    _rpc(client, tk["access_token"], "tools/call", {"name": "emitir_notas_painel", "arguments": {"pedido": p}})
+    s = _rpc(client, tk["access_token"], "tools/call", {"name": "situacao_pedido_painel",
+                                                        "arguments": {"pedido": _pedido("outro", id="pd-nf-nova")}}).json()
+    assert s["result"]["structuredContent"]["pedido"]["resultados"]["pd-nf-nova"]["st"] == "pendente"
+    assert db.scalar(select(func.count()).select_from(EmissionJob)) == 1
+
+    ruim = _rpc(client, tk["access_token"], "tools/call", {"name": "emitir_notas_painel", "arguments": {}}).json()
+    assert ruim["result"]["isError"] is True
+
+
+def test_renovacao_rotativa_e_token_antigo_recusado(client, db):
+    _, cid, _, tk = _tokens(client, db)
+    r = client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": tk["refresh_token"],
+                                          "client_id": cid})
+    assert r.status_code == 200
+    novo = r.json()
+    assert _rpc(client, novo["access_token"], "ping").json()["result"] == {}
+    assert client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": tk["refresh_token"],
+                                             "client_id": cid}).status_code == 400

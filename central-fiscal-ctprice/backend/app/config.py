@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     cookie_secure: bool = True
     cookie_samesite: str = "strict"
     allowed_origins: str = "http://localhost:5173"
+    # Endereço público da Central (https://...), usado pelo conector (OAuth + MCP) do painel #9_0
+    public_url: str = ""
+    # Hosts aceitos como redirect_uri do OAuth do conector (cadastro dinâmico de clientes)
+    conector_redirect_hosts: str = "claude.ai,claude.com"
 
     # Armazenamento privado de XML/PDF
     storage_dir: Path = Path("./storage")
