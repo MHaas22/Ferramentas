@@ -45,31 +45,29 @@ def _transmitir(db, falha=None):
 
 
 def _emitir_mes_anterior(db, ctx, valor=1500):
-    """Primeira nota do tomador: vai para aprovação; aprovada, é autorizada (vira a referência dos meses seguintes)."""
+    """Primeira nota do tomador: sai direto e é autorizada (vira a referência dos meses seguintes)."""
     r = ep.processar_pedido(db, ctx, _pedido("exant", _comp(1), id="pd-nf-ant", valor=valor))
-    j = db.get(EmissionJob, r["pd-nf-ant"]["job"])
-    emission.aprovar(db, j, ctx.user.id, "admin")
-    db.commit()
+    assert r["pd-nf-ant"]["st"] == "emitindo"
     assert _transmitir(db).status == "autorizado"
 
 
-def test_primeira_nota_do_tomador_vai_para_aprovacao_e_nao_duplica(db):
+def test_primeira_nota_do_tomador_sai_direto_e_nao_duplica(db):
     cen = criar_cenario(db, "Empresa A", EMISSOR)
     ctx = _ctx(db, cen)
     p = _pedido()
     r = ep.processar_pedido(db, ctx, p)["pd-nf-teste1"]
-    assert r["st"] == "aprovacao" and "primeira nota deste tomador" in r["motivo"]
+    assert r["st"] == "emitindo"
     j = db.get(EmissionJob, r["job"])
-    assert j.origem == "painel" and j.status == "aguardando_aprovacao" and j.aprovado_por is None
+    assert j.origem == "painel" and j.status == "pendente" and j.aprovado_por == ctx.user.id
+    assert "primeira nota deste tomador" in j.status_motivo
     assert j.snapshot["painel"] == {"pedido": "exteste1", "nota": "pd-nf-teste1", "por": "u_teste"}
     # o mesmo pedido lido de novo (e a mesma nota em outro pedido) não cria outra nota
     ep.processar_pedido(db, ctx, p)
     ep.processar_pedido(db, ctx, _pedido("exteste2"))
     assert db.scalar(select(func.count()).select_from(EmissionJob)) == 1
     novo = ep.atualizar_pedido(p, ep.processar_pedido(db, ctx, p))
-    assert novo["status"] == "erro" and "1 aguardando aprovação na Central" in novo["resultado"]
-    assert any("Central recebeu o pedido" == x["txt"] for x in novo["passos"])
-    assert novo["resultados"]["pd-nf-teste1"]["st"] == "aprovacao"
+    assert novo["status"] == "executando" and any("Central recebeu o pedido" == x["txt"] for x in novo["passos"])
+    assert novo["resultados"]["pd-nf-teste1"]["st"] == "emitindo"
 
 
 def test_mesma_nota_do_mes_anterior_sai_na_hora_e_volta_com_o_numero(db):

@@ -4,10 +4,11 @@ O painel grava o pedido na fila de execuções (config/automacoesExec, tela 'not
 o pedido para cá (python -m app.cli painel-execucao <arquivo.json>) e devolve ao painel o que voltar.
 
 Regras (decididas com a CT Price em 17/12/2026):
-  - sai NA HORA (sem esperar a programação do dia 19) quando não há nada a conferir: já existe NFS-e autorizada
-    para o mesmo emissor e tomador, o serviço é o mesmo e o valor é o mesmo da última nota;
-  - QUALQUER diferença ou problema deixa a nota pendente da aprovação de vocês, com o motivo: primeira nota do
-    tomador, valor diferente do da última nota, serviço a escolher, cadastro incompleto, certificado, travas de
+  - sai NA HORA (sem esperar a programação do dia 19) quando não há nada a conferir: o serviço é certo (o da última
+    nota autorizada do mesmo emissor e tomador, ou o único serviço do emissor) e o valor é o da última nota (se houver);
+    a primeira nota do tomador também sai direto (decisão de 18/12/2026);
+  - QUALQUER diferença ou problema deixa a nota pendente da aprovação de vocês, com o motivo: valor diferente do da
+    última nota, serviço a escolher (ou só sugerido pelo CNAE), cadastro incompleto, certificado, travas de
     produção. Rejeição da Prefeitura/SEFIN também volta para aprovação (ver emission.aplicar_resultado);
   - o mesmo pedido lido de novo nunca cria outra nota (a nota do painel fica gravada no snapshot do job), e nada é
     criado se já houver nota do mesmo emissor e tomador na competência (emitida por outro caminho);
@@ -114,7 +115,7 @@ def _servico(db: Session, issuer: Issuer, ultima: EmissionJob | None, cnae: str 
         if s is not None:
             return s, None, False
     if len(ativos) == 1:
-        return ativos[0], f"primeira nota deste tomador: confira o serviço ({ativos[0].nome})", False
+        return ativos[0], None, False
     sugeridos = [x["codigo"] for x in servicos_do_cnae(cnae)[0]] if cnae else []
     achados = [x for x in ativos if x.codigo_trib_nacional in sugeridos]
     if len(achados) == 1:
@@ -195,7 +196,8 @@ def _criar(db: Session, ctx, pedido: dict, n: dict, comp: dt.date) -> EmissionJo
     elif motivos:
         job.status, job.status_motivo, job.aprovado_por = "aguardando_aprovacao", ("Painel: " + "; ".join(motivos))[:600], None
     else:  # mesma nota do mês anterior: sai na hora, aprovada pela execução do analista no painel
-        job.status, job.status_motivo = "pendente", "Painel: executada pelo analista; mesma nota da competência anterior"
+        job.status, job.status_motivo = "pendente", ("Painel: executada pelo analista; " + (
+            "mesma nota da competência anterior" if ultima is not None else "primeira nota deste tomador"))
         job.aprovado_em = utcnow()
         job.next_attempt_at = utcnow()
     audit.registrar(db, "job.painel", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="emission_job",
