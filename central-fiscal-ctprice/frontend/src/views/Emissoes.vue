@@ -27,12 +27,16 @@ const GRUPOS = [
   { id: 'autorizado', rotulo: 'Autorizadas' },
   { id: 'cancelado', rotulo: 'Canceladas' },
 ]
-const filtro = reactive({ status: 'aguardando_aprovacao,rascunho', issuer_id: '', competencia: '', q: '', email: '' })
-// botão dos alertas do Painel: /emissoes?status=...&email=falhou abre a fila já filtrada
-watch(() => [route.query.status, route.query.email], ([s, e]) => {
+const filtro = reactive({ status: 'aguardando_aprovacao,rascunho', issuer_id: '', competencia: '', q: '', email: '', emitida_de: '', emitida_ate: '' })
+const hojeIso = () => new Date().toLocaleDateString('sv-SE') // AAAA-MM-DD no fuso local
+// botão dos alertas do Painel: /emissoes?status=...&email=falhou abre a fila já filtrada;
+// card "Hoje": /emissoes?status=autorizado&emitida=hoje abre as notas emitidas no dia
+watch(() => [route.query.status, route.query.email, route.query.emitida], ([s, e, em]) => {
   if (typeof s === 'string') filtro.status = s
   filtro.email = e === 'falhou' ? 'falhou' : ''
+  if (em === 'hoje') { filtro.emitida_de = hojeIso(); filtro.emitida_ate = hojeIso() }
 }, { immediate: true })
+function limparEmissao() { filtro.emitida_de = ''; filtro.emitida_ate = '' }
 const jobs = ref<any[]>([]), total = ref(0)
 const sel = ref<Set<string>>(new Set())
 async function carregar() {
@@ -210,18 +214,26 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
           <option v-for="e in emissores" :key="e.id" :value="e.id">{{ e.razao_social }}</option></select></div>
         <div class="ct-field"><label>Competência</label><input v-model="filtro.competencia" class="ct-input" type="month"></div>
         <div class="ct-field"><label>Tomador</label><div class="ct-search"><input v-model="filtro.q" class="ct-input" placeholder="Nome do tomador"><Icon nome="busca" /></div></div>
+        <div class="ct-field"><label>Emitida de</label><input v-model="filtro.emitida_de" class="ct-input" type="date" :max="filtro.emitida_ate || undefined"></div>
+        <div class="ct-field"><label>Emitida até</label><input v-model="filtro.emitida_ate" class="ct-input" type="date" :min="filtro.emitida_de || undefined">
+          <div class="mt-1"><button type="button" class="ct-btn sm" @click="filtro.emitida_de = hojeIso(); filtro.emitida_ate = hojeIso()">Hoje</button>
+            <button v-if="filtro.emitida_de || filtro.emitida_ate" type="button" class="ct-btn sm ml-2" @click="limparEmissao">Limpar datas</button></div></div>
       </div>
       <div class="ct-table-wrap">
         <table class="ct-table">
           <thead><tr>
             <th><input v-if="aprovaveis.length && pode.aprovar()" type="checkbox" aria-label="Selecionar todas"
                        :checked="aprovaveis.every(j => sel.has(j.id))" @change="sel = ($event.target as HTMLInputElement).checked ? new Set(aprovaveis.map(j => j.id)) : new Set()"></th>
-            <th>Agendada</th><th>Tomador</th><th>Competência</th><th class="n">Valor</th><th>Origem</th><th>Ambiente</th><th>Situação</th><th></th></tr></thead>
+            <th>Agendada</th><th>Tomador</th><th>Nota</th><th>Competência</th><th class="n">Valor</th><th>Origem</th><th>Ambiente</th><th>Situação</th><th></th></tr></thead>
           <tbody>
             <tr v-for="j in jobs" :key="j.id">
               <td><input v-if="j.status === 'aguardando_aprovacao' && pode.aprovar()" type="checkbox" :checked="sel.has(j.id)" @change="alternarSel(j.id)"></td>
               <td>{{ dataHoraBR(j.agendado_para) }}<span v-if="j.atrasado" class="ct-chip st st-aviso ml-1">atrasada</span></td>
               <td><b>{{ j.tomador }}</b><br><small class="mono" style="color:var(--ct-muted)">{{ documentoBR(j.tomador_documento) }}</small></td>
+              <td><template v-if="j.documento?.numero_nfse || j.dfe?.numero">
+                  <b class="mono">Nº {{ j.documento?.numero_nfse || j.dfe?.numero }}</b><br>
+                  <small style="color:var(--ct-muted)">{{ dataHoraBR(j.documento?.autorizado_em || j.dfe?.autorizado_em) }}</small></template>
+                <span v-else style="color:var(--ct-muted)">—</span></td>
               <td>{{ competenciaBR(j.competencia) }}</td>
               <td class="n">{{ brl(j.valor) }}</td>
               <td>{{ j.origem }}</td>
@@ -229,7 +241,7 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
               <td><StatusChip :status="j.status" /><div v-if="j.status_motivo" class="text-xs mt-1" style="color:var(--ct-muted);max-width:280px">{{ j.status_motivo }}</div></td>
               <td class="acoes"><button class="ct-btn sm" @click="abrir(j)"><Icon nome="olho" />Abrir</button></td>
             </tr>
-            <tr v-if="!jobs.length"><td colspan="9" class="vazio">Nenhuma emissão neste filtro.</td></tr>
+            <tr v-if="!jobs.length"><td colspan="10" class="vazio">Nenhuma emissão neste filtro.</td></tr>
           </tbody>
         </table>
       </div>

@@ -8,7 +8,7 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
@@ -36,7 +36,8 @@ def _job_out(db: Session, j: EmissionJob, completo: bool = False) -> dict:
         from ..models_fiscal import DfeDocument
         dd = db.get(DfeDocument, j.document_id)
         d["dfe"] = {"id": str(dd.id), "status": dd.status, "chave": dd.chave, "numero": dd.numero,
-                    "modelo": dd.modelo, "status_motivo": dd.status_motivo} if dd else None
+                    "modelo": dd.modelo, "status_motivo": dd.status_motivo,
+                    "autorizado_em": dd.autorizado_em.isoformat() if dd.autorizado_em else None} if dd else None
     elif j.document_id:
         doc = db.get(FiscalDocument, j.document_id)
         d["documento"] = to_dict(doc, exclude=("xml_dps_path", "xml_nfse_path", "danfse_path")) | {
@@ -50,7 +51,8 @@ def _job_out(db: Session, j: EmissionJob, completo: bool = False) -> dict:
 
 @router.get("/emissoes")
 def listar(status: str | None = None, issuer_id: uuid.UUID | None = None, competencia: dt.date | None = None,
-           q: str | None = None, email: str | None = None, limit: int = Query(200, le=1000), offset: int = 0,
+           q: str | None = None, email: str | None = None,
+           emitida_de: dt.date | None = None, emitida_ate: dt.date | None = None, limit: int = Query(200, le=1000), offset: int = 0,
            ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
     st = select(EmissionJob).where(EmissionJob.tenant_id == ctx.tenant_id)
     if status:
@@ -62,6 +64,17 @@ def listar(status: str | None = None, issuer_id: uuid.UUID | None = None, compet
         st = st.where(EmissionJob.issuer_id == issuer_id)
     if competencia:
         st = st.where(EmissionJob.competencia == competencia.replace(day=1))
+    if emitida_de or emitida_ate:  # data de autorização da nota (dia local), ex.: card "Hoje" do Painel
+        from ..models_fiscal import DfeDocument
+        ini = dt.datetime.combine(emitida_de, dt.time.min, tzinfo=tz()) if emitida_de else None
+        fim = dt.datetime.combine(emitida_ate + dt.timedelta(days=1), dt.time.min, tzinfo=tz()) if emitida_ate else None
+
+        def _faixa(col):
+            return [col.is_not(None)] + ([col >= ini] if ini else []) + ([col < fim] if fim else [])
+        nfse = select(FiscalDocument.id).where(FiscalDocument.tenant_id == ctx.tenant_id, *_faixa(FiscalDocument.autorizado_em))
+        dfe = select(DfeDocument.id).where(DfeDocument.tenant_id == ctx.tenant_id, *_faixa(DfeDocument.autorizado_em))
+        st = st.where(or_(and_(EmissionJob.modelo == "NFSE", EmissionJob.document_id.in_(nfse)),
+                          and_(EmissionJob.modelo != "NFSE", EmissionJob.document_id.in_(dfe))))
     if q:
         st = st.where(EmissionJob.snapshot["customer"]["razao_social"].astext.ilike(f"%{q}%"))
     total = db.scalar(select(func.count()).select_from(st.subquery()))

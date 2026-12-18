@@ -85,11 +85,12 @@ const problemas = computed(() => n('rejeitado') + n('bloqueado') + n('resultado_
     </article>
 
     <!-- Hoje -->
-    <article class="tile largo">
+    <router-link class="tile largo clicavel" to="/emissoes?status=autorizado&emitida=hoje">
       <span class="rot">Hoje</span>
       <b class="valor">{{ d.emitidas_hoje }} emitida(s) · {{ n('pendente') + n('transmitindo') }} na fila</b>
       <span class="status" :class="d.worker_ativo ? 'ok' : 'erro'">{{ d.worker_ativo ? 'Worker ativo' : 'Worker sem sinal' }}</span>
-    </article>
+      <span class="acao">Ver as notas emitidas →</span>
+    </router-link>
 
     <router-link class="tile clicavel" to="/emissoes?status=aguardando_aprovacao,rascunho">
       <span class="rot">Para aprovar</span>

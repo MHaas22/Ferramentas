@@ -65,3 +65,29 @@ def test_dashboard_traz_notas_por_dia_e_mes_anterior(client, db, cenario):
     assert [x["dia"] for x in d["notas_por_dia"]] == list(range(1, hoje.day + 1))
     assert d["notas_por_dia"][-1]["qtd"] == 1 and d["notas_por_dia"][-1]["valor"] == "250.00"
     assert d["emitidas_hoje"] == 1
+
+
+def test_lista_de_emitidas_filtra_pela_data_de_emissao(client, db, cenario):
+    """Card "Hoje" do Painel: abre a lista das notas emitidas, filtrável pelo dia da autorização."""
+    from app.services import emission
+    from app.services.emission import tz
+    t, i = cenario["tenant"].id, cenario["issuer"]
+    criar_usuario(db, t)
+    h = login(client, tenant_id=t)
+    hoje = utcnow().astimezone(tz()).date()
+    corpo = {"issuer_id": str(i.id), "customer_id": str(cenario["customer"].id),
+             "service_profile_id": str(cenario["service"].id), "valor": "250.00", "competencia": hoje.replace(day=1).isoformat()}
+    j = client.post("/api/emissoes/avulsa", headers=h, json=corpo).json()
+    client.post(f"/api/emissoes/{j['id']}/enviar-para-aprovacao", headers=h)
+    client.post(f"/api/emissoes/{j['id']}/aprovar", headers=h)
+    assert emission.processar_um(db).status == "autorizado"
+    rascunho = client.post("/api/emissoes/avulsa", headers=h, json=corpo).json()  # não emitida: fica fora
+
+    def ids(qs):
+        return [x["id"] for x in client.get(f"/api/emissoes?{qs}", headers=h).json()["itens"]]
+    assert ids(f"emitida_de={hoje}&emitida_ate={hoje}") == [j["id"]]
+    assert ids(f"status=autorizado&emitida_de={hoje}") == [j["id"]]
+    assert ids(f"emitida_ate={hoje - dt.timedelta(days=1)}") == []
+    assert ids(f"emitida_de={hoje + dt.timedelta(days=1)}") == []
+    assert rascunho["id"] in ids("")
+    assert client.get("/api/dashboard", headers=h).json()["emitidas_hoje"] == 1
