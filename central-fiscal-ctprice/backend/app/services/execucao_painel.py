@@ -239,6 +239,23 @@ def processar_pedido(db: Session, ctx, pedido: dict) -> dict:
     return res
 
 
+
+def consultar_pedido(db: Session, ctx, pedido: dict) -> dict:
+    """Só consulta (não cria nada): a situação, na Central, de cada nota do pedido."""
+    res: dict[str, dict] = {}
+    for n in pedido.get("notas") or []:
+        nid = str(n.get("id") or "")
+        base = {"empresa": n.get("empresa") or n.get("prestador") or n.get("cnpj"), "valor": n.get("valor")}
+        try:
+            job = _job_da_nota(db, ctx.tenant_id, nid, _competencia(pedido.get("comp")))
+        except _Pendente as e:
+            res[nid] = base | {"st": "pendente", "motivo": str(e)}
+            continue
+        res[nid] = base | (_situacao(db, job) if job else
+                           {"st": "pendente", "motivo": "a Central ainda não recebeu esta nota: execute de novo"})
+    return res
+
+
 # ------------------------------------------------------------------ devolução ao painel
 ROTULO = {"emitida": "emitida", "emitindo": "em emissão", "aprovacao": "aguardando aprovação na Central",
           "pendente": "pendente", "descartada": "descartada na Central"}

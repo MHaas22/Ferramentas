@@ -595,6 +595,46 @@ class AutomationKey(TimestampMixin, Base):
     ultimo_uso_em: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class OAuthClient(Base):
+    """Cliente OAuth do conector (cadastro dinâmico, RFC 7591): por exemplo o conector da Central no Claude."""
+    __tablename__ = "oauth_clients"
+    id: Mapped[uuid.UUID] = PK()
+    client_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    nome: Mapped[str | None] = mapped_column(String(200))
+    redirect_uris: Mapped[list] = mapped_column(JSONType, nullable=False)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class OAuthCode(Base):
+    """Código de autorização (uso único, 5 min, PKCE S256)."""
+    __tablename__ = "oauth_codes"
+    id: Mapped[uuid.UUID] = PK()
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    client_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    redirect_uri: Mapped[str] = mapped_column(Text, nullable=False)
+    code_challenge: Mapped[str] = mapped_column(String(128), nullable=False)
+    expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    usado: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+
+class OAuthToken(Base):
+    """Acesso do conector: token de 1 h e renovação de 30 dias (só os hashes ficam gravados)."""
+    __tablename__ = "oauth_tokens"
+    id: Mapped[uuid.UUID] = PK()
+    access_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    refresh_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    client_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    refresh_expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revogado: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    ultimo_uso_em: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class AutomationLog(Base):
     __tablename__ = "automation_logs"
     __table_args__ = (Index("ix_automation_logs_tenant_data", "tenant_id", "created_at"),)
