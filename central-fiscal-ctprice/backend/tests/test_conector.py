@@ -87,6 +87,13 @@ def test_login_errado_pkce_errado_e_codigo_de_uso_unico(client, db):
     assert client.post("/oauth/token", data=base | {"code_verifier": VERIFIER}).status_code == 400  # uso único
 
 
+def test_tela_de_login_deixa_o_navegador_voltar_ao_claude(client):
+    cid = _cliente(client)
+    r = _autorizar(client, cid, email="ninguem@teste.com")  # volta para a tela, com o mesmo cabeçalho
+    acao = next(d for d in r.headers["content-security-policy"].split(";") if d.strip().startswith("form-action")).split()
+    assert "'self'" in acao and "https://claude.ai" in acao and "https://claude.com" in acao
+
+
 def test_perfil_consulta_nao_conecta(client, db):
     cen = criar_cenario(db, "Empresa A", EMISSOR)
     criar_usuario(db, cen["tenant"].id, email="leitor@teste.com", role="consulta")
