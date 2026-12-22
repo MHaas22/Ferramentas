@@ -33,7 +33,7 @@ from sqlalchemy.orm import Session
 from ..config import get_settings
 from ..db import get_db
 from ..deps import HIERARQUIA, Ctx, rate_limit
-from ..models import Membership, OAuthClient, OAuthCode, OAuthToken, Tenant, User, utcnow
+from ..models import AuditLog, Membership, OAuthClient, OAuthCode, OAuthToken, Tenant, User, utcnow
 from ..permissoes import permitido
 from ..security import consteq, decrypt, new_token, token_hash, verify_password
 from ..services import audit
@@ -358,7 +358,9 @@ def _chamar(db: Session, ctx: Ctx, nome: str, args: dict, espera_s: float) -> di
     p = _pedido(args)
     if nome == "situacao_pedido_painel":
         return ep.atualizar_pedido(p, ep.consultar_pedido(db, ctx, p))
-    res = ep.processar_pedido(db, ctx, p)
+    visto = db.scalar(select(AuditLog.id).where(AuditLog.tenant_id == ctx.tenant_id, AuditLog.acao == "conector.pedido",
+                                                AuditLog.detalhes["pedido"].as_string() == str(p["id"])).limit(1))
+    res = ep.processar_pedido(db, ctx, p, clique_novo=visto is None)
     audit.registrar(db, "conector.pedido", tenant_id=ctx.tenant_id, user_id=ctx.user.id, ip=ctx.ip,
                     detalhes={"pedido": p.get("id"), "notas": len(p["notas"]),
                               "situacao": {k: v.get("st") for k, v in res.items()}})

@@ -140,3 +140,21 @@ def test_renovacao_rotativa_e_token_antigo_recusado(client, db):
     assert _rpc(client, novo["access_token"], "ping").json()["result"] == {}
     assert client.post("/oauth/token", data={"grant_type": "refresh_token", "refresh_token": tk["refresh_token"],
                                              "client_id": cid}).status_code == 400
+
+
+def test_novo_clique_recria_nota_descartada_e_pedido_ja_visto_nao(client, db):
+    from app.services import emission
+    _, _, _, tk = _tokens(client, db)
+
+    def clicar(pid):
+        r = _rpc(client, tk["access_token"], "tools/call",
+                 {"name": "emitir_notas_painel", "arguments": {"pedido": _pedido(pid)}}).json()
+        return r["result"]["structuredContent"]["pedido"]["resultados"]["pd-nf-teste1"]["st"]
+
+    clicar("ex1")
+    clicar("ex2")  # visto enquanto a nota existia
+    emission.descartar(db, db.scalar(select(EmissionJob)))
+    db.commit()
+    assert clicar("ex1") == "descartada" and clicar("ex2") == "descartada"
+    assert clicar("ex3") in ("emitindo", "aprovacao")
+    assert db.scalar(select(func.count()).select_from(EmissionJob)) == 2

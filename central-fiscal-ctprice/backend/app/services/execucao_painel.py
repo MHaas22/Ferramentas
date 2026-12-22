@@ -12,6 +12,8 @@ Regras (decididas com a CT Price em 17/12/2026):
     produção. Rejeição da Prefeitura/SEFIN também volta para aprovação (ver emission.aplicar_resultado);
   - o mesmo pedido lido de novo nunca cria outra nota (a nota do painel fica gravada no snapshot do job), e nada é
     criado se já houver nota do mesmo emissor e tomador na competência (emitida por outro caminho);
+  - nota DESCARTADA na Central (nunca transmitida) volta a ser criada só quando o analista clica de novo, isto é, com
+    um pedido novo pelo conector; reler um pedido antigo nunca a recria (decisão de 22/12/2026);
   - NF-e de venda ainda não sai por aqui: fica pendente com o motivo.
 """
 from __future__ import annotations
@@ -27,7 +29,7 @@ from ..models import Certificate, Customer, EmissionJob, FiscalDocument, Issuer,
 from ..security import limpar_documento
 from . import audit
 from .dps import leiaute, validar_snapshot
-from .emission import montar_snapshot, travas, tz
+from .emission import DESCARTADO, montar_snapshot, travas, tz
 
 ORIGEM = "painel"
 EMITINDO = {"pendente", "transmitindo", "resultado_incerto", "processando"}
@@ -220,10 +222,17 @@ def _situacao(db: Session, job: EmissionJob) -> dict:
     return out
 
 
-def processar_pedido(db: Session, ctx, pedido: dict) -> dict:
+def _recriar(job: EmissionJob | None, pedido: dict) -> bool:
+    """Nota descartada (nunca virou NFS-e) por outro pedido. NFS-e cancelada por evento fiscal não entra aqui."""
+    return (job is not None and job.status == "cancelado" and job.status_motivo == DESCARTADO
+            and ((job.snapshot or {}).get("painel") or {}).get("pedido") != str(pedido.get("id") or ""))
+
+
+def processar_pedido(db: Session, ctx, pedido: dict, *, clique_novo: bool = False) -> dict:
     """Cria (uma vez) a emissão de cada nota do pedido e devolve a situação de cada uma.
 
-    Idempotente: ler o mesmo pedido de novo só atualiza a situação."""
+    Idempotente: ler o mesmo pedido de novo só atualiza a situação. `clique_novo` = pedido que a Central nunca viu,
+    vindo do clique do analista: só ele recria a nota que tinha sido descartada."""
     res: dict[str, dict] = {}
     for n in pedido.get("notas") or []:
         nid = str(n.get("id") or "")
@@ -232,7 +241,9 @@ def processar_pedido(db: Session, ctx, pedido: dict) -> dict:
             if n.get("tipo") != "servicos":
                 raise _Pendente("NF-e de venda ainda não sai automaticamente pelo painel: emita pela Central")
             comp = _competencia(pedido.get("comp"))
-            job = _job_da_nota(db, ctx.tenant_id, nid, comp) or _criar(db, ctx, pedido, n, comp)
+            job = _job_da_nota(db, ctx.tenant_id, nid, comp)
+            if job is None or (clique_novo and _recriar(job, pedido)):
+                job = _criar(db, ctx, pedido, n, comp)
             db.commit()
             res[nid] = base | _situacao(db, job)
         except _Pendente as e:

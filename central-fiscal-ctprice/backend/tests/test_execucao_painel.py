@@ -140,3 +140,27 @@ def test_venda_emissor_desconhecido_e_nota_ja_feita_por_outro_caminho(db):
     db.commit()
     r = ep.processar_pedido(db, ctx, _pedido())["pd-nf-teste1"]
     assert r["job"] == str(av.id) and db.scalar(select(func.count()).select_from(EmissionJob)) == 1
+
+
+def test_nota_descartada_so_volta_com_clique_novo(db):
+    ctx = _ctx(db, criar_cenario(db, "Empresa A", EMISSOR))
+    j1 = ep.processar_pedido(db, ctx, _pedido("ex1"), clique_novo=True)["pd-nf-teste1"]["job"]
+    emission.descartar(db, db.get(EmissionJob, j1))
+    db.commit()
+    # o mesmo pedido, ou qualquer pedido só relido pela rotina, não recria
+    assert ep.processar_pedido(db, ctx, _pedido("ex1"), clique_novo=True)["pd-nf-teste1"]["st"] == "descartada"
+    assert ep.processar_pedido(db, ctx, _pedido("ex2"))["pd-nf-teste1"]["st"] == "descartada"
+    ep.acompanhar(db, ctx, [_pedido("ex2")])
+    assert db.scalar(select(func.count()).select_from(EmissionJob)) == 1
+    r = ep.processar_pedido(db, ctx, _pedido("ex2"), clique_novo=True)["pd-nf-teste1"]
+    assert r["st"] == "emitindo" and r["job"] != j1
+    assert _transmitir(db).status == "autorizado"
+    # já emitida: outro clique só devolve a situação
+    r3 = ep.processar_pedido(db, ctx, _pedido("ex3"), clique_novo=True)["pd-nf-teste1"]
+    assert r3["st"] == "emitida" and r3["job"] == r["job"]
+    # NFS-e cancelada por evento fiscal não é descarte: não recria
+    j = db.get(EmissionJob, r["job"])
+    j.status, j.status_motivo = "cancelado", None
+    db.commit()
+    ep.processar_pedido(db, ctx, _pedido("ex4"), clique_novo=True)
+    assert db.scalar(select(func.count()).select_from(EmissionJob)) == 2
