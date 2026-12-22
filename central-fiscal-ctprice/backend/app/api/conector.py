@@ -21,6 +21,7 @@ import datetime as dt
 import hashlib
 import html
 import json
+import re
 import time
 from urllib.parse import urlencode, urlparse
 
@@ -33,11 +34,13 @@ from sqlalchemy.orm import Session
 from ..config import get_settings
 from ..db import get_db
 from ..deps import HIERARQUIA, Ctx, rate_limit
-from ..models import AuditLog, Membership, OAuthClient, OAuthCode, OAuthToken, Tenant, User, utcnow
+from ..models import AuditLog, FiscalDocument, Membership, OAuthClient, OAuthCode, OAuthToken, Tenant, User, utcnow
 from ..permissoes import permitido
 from ..security import consteq, decrypt, new_token, token_hash, verify_password
-from ..services import audit
+from ..fiscal import danfse
+from ..services import audit, storage
 from ..services import execucao_painel as ep
+from ..services.emission import DanfseIndisponivel, obter_danfse
 
 router = APIRouter(tags=["conector"])
 
@@ -352,6 +355,14 @@ FERRAMENTAS = [
                                               "description": "ids das notas do pedido de que o analista desistiu"}},
                      "required": ["pedido", "notas"]},
      "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False}},
+    {"name": "ver_nota_painel", "title": "Ver a nota fiscal emitida",
+     "description": ("Só consulta: a NFS-e emitida, pela chave de acesso. Devolve número, situação e as páginas do "
+                     "DANFSe em imagem PNG (base64), para mostrar no painel. O documento continua guardado na Central."),
+     "inputSchema": {"type": "object",
+                     "properties": {"chave": {"type": "string", "pattern": "^[0-9]{50}$",
+                                              "description": "chave de acesso da NFS-e (50 dígitos)"}},
+                     "required": ["chave"]},
+     "annotations": {"readOnlyHint": True, "openWorldHint": False}},
 ]
 
 
@@ -362,6 +373,28 @@ def _pedido(args: dict) -> dict:
     if len(p["notas"]) > 200:
         raise ValueError("no máximo 200 notas por pedido")
     return p
+
+
+def _ver_nota(db: Session, ctx: Ctx, args: dict) -> dict:
+    """A nota da empresa do usuário, em imagem. Mesma permissão do download na Central; fica na auditoria."""
+    chave = args.get("chave")
+    if not isinstance(chave, str) or not re.fullmatch(r"[0-9]{50}", chave):
+        raise ValueError("informe a chave de acesso da NFS-e (50 dígitos)")
+    doc = db.scalar(select(FiscalDocument).where(FiscalDocument.tenant_id == ctx.tenant_id,
+                                                 FiscalDocument.chave_acesso == chave,
+                                                 FiscalDocument.status.in_(("autorizado", "cancelado"))))
+    if doc is None:
+        raise ValueError("esta nota não está na Central Fiscal")
+    try:
+        paginas = danfse.imagens(storage.read(obter_danfse(db, doc)))
+    except DanfseIndisponivel as e:
+        raise ValueError(f"o PDF desta nota não está disponível: {e}") from None
+    audit.registrar(db, "documento.visto_no_painel", tenant_id=ctx.tenant_id, user_id=ctx.user.id, ip=ctx.ip,
+                    entidade="fiscal_document", entidade_id=doc.id)
+    out = {"numero": doc.numero_nfse, "chave": chave, "situacao": doc.status,
+           "paginas": [base64.b64encode(p).decode() for p in paginas]}
+    db.commit()
+    return out
 
 
 def _chamar(db: Session, ctx: Ctx, nome: str, args: dict, espera_s: float) -> dict:
@@ -417,6 +450,9 @@ def _mensagem(db: Session, ctx: Ctx, msg: dict) -> dict | None:
         if nome not in {f["name"] for f in FERRAMENTAS}:
             return _resposta(mid, erro=(-32602, f"ferramenta desconhecida: {nome}"))
         try:
+            if nome == "ver_nota_painel":  # só no texto: repetir a imagem no structuredContent dobraria a resposta
+                nota = _ver_nota(db, ctx, params.get("arguments") or {})
+                return _resposta(mid, {"content": [{"type": "text", "text": json.dumps({"nota": nota})}], "isError": False})
             out = _chamar(db, ctx, nome, params.get("arguments") or {}, ESPERA_EMISSAO_S)
         except ValueError as e:
             db.rollback()

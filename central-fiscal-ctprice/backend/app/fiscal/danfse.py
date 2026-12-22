@@ -279,6 +279,21 @@ def _qr_png(url: str) -> ImageReader:
 
 
 # ------------------------------------------------------------------ geração
+def imagens(pdf: bytes, dpi: int = 130) -> list[bytes]:
+    """As páginas do DANFSe em PNG, para telas que não abrem PDF (o painel roda isolado dentro do Claude)."""
+    import pypdfium2
+    saida = []
+    doc = pypdfium2.PdfDocument(pdf)
+    try:
+        for pagina in doc:
+            b = io.BytesIO()
+            pagina.render(scale=dpi / 72).to_pil().convert("RGB").quantize(32).save(b, "PNG", optimize=True)
+            saida.append(b.getvalue())
+    finally:
+        doc.close()
+    return saida
+
+
 def gerar(xml_nfse: bytes, *, municipios: dict[str, str] | None = None, cancelada: bool = False,
           substituida: bool = False, simulado: bool = False) -> bytes:
     """PDF do DANFSe (NT 008/2026 v1.02) a partir do XML da NFS-e autorizada.
