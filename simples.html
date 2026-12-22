@@ -348,6 +348,7 @@
 
     // ---------- Classificação ----------
     // Recebe a resposta da API e devolve um resultado padronizado.
+    const FIM_PRAZO_OPCAO = "2026-10-31";                      // opção pelo regime regular para 2027 foi até 30/10/2026
     const SIMPLES_CODES = ["SIMPLES_NACIONAL", "SIMPLES_NACIONAL_HYBRID", "SIMPLES_NACIONAL_SIMEI"];
     const today = () => new Date().toISOString().slice(0, 10);
 
@@ -424,6 +425,13 @@
       const ibs = regularStatus(reg, "IBS"), cbs = regularStatus(reg, "CBS");
       const ativos = [["IBS", ibs], ["CBS", cbs]].filter(([, st]) => st.ativo);
       if (!ativos.length) {
+        // Dado anterior ao fim do prazo de opção pelo regime regular (30/10/2026) não garante que seja Puro.
+        const dataDado = (d.atualizado || "").slice(0, 10);
+        if (dataDado && dataDado < FIM_PRAZO_OPCAO) {
+          res.regime = "Confirmar na Receita";
+          res.detalhe = [`A informação do Simples disponível é de ${formatDate(dataDado)}, anterior ao fim do prazo de opção pelo regime regular de IBS/CBS (30/10/2026). Confira Puro ou Híbrido no botão Consultar na Receita.`, ...notas].join(" ");
+          return res;
+        }
         res.regime = "Puro";
         res.detalhe = ["IBS e CBS recolhidos por dentro do Simples (DAS).",
           (ibs.cancelado || cbs.cancelado) ? "A opção pelo regime regular foi cancelada." : "", ...notas].filter(Boolean).join(" ");
