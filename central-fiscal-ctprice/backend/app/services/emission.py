@@ -9,7 +9,8 @@ Garantias:
   com o XML assinado (hash SHA-256), o MESMO documento é usado em qualquer reenvio.
 - Timeout/queda após POST → resultado_incerto → consulta pelo Id da DPS antes de qualquer
   reenvio; sem certeza → bloqueado para revisão manual. Nunca gera outro número.
-- Rejeição fiscal não é reenviada automaticamente.
+- Rejeição fiscal não é reenviada automaticamente. Única exceção: E0014 (número da DPS já usado por nota emitida fora
+  da Central), em que a numeração é ajustada pelo que a SEFIN informa e a mesma nota segue com o próximo número livre.
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ import datetime as dt
 import logging
 import random
 import socket
+import time
 import uuid
 from collections.abc import Callable
 from decimal import Decimal
@@ -456,6 +458,8 @@ def aplicar_resultado(db: Session, job: EmissionJob, doc: FiscalDocument, res, c
     if codigos & _codigos_duplicidade():
         _marcar_incerto(db, job, doc, "Servidor informou DPS já recebida — consultando situação", agora)
         return
+    if NUMERO_JA_USADO in codigos and _ajustar_numeracao(db, job, doc, client):
+        return
     job.status = doc.status = "rejeitado"
     job.status_motivo = "; ".join(f"{m.get('codigo') or m.get('Codigo')}: {m.get('descricao') or m.get('Descricao')}"
                                   for m in res.mensagens if isinstance(m, dict))[:600] or "Rejeitada"
@@ -465,6 +469,125 @@ def aplicar_resultado(db: Session, job: EmissionJob, doc: FiscalDocument, res, c
     db.commit()
     if job.origem == "painel":
         _rejeitada_volta_para_aprovacao(db, job)
+
+
+# ---- E0014: série e número da DPS já usados (a empresa emitiu fora da Central com a mesma série)
+NUMERO_JA_USADO = "E0014"
+MAX_AJUSTES_NUMERO = 5   # por nota: evita repetir para sempre
+NOTAS_CONFERIDAS = 12    # últimas notas de fora olhadas, para não emitir em duplicidade
+PRAZO_AJUSTE_S = 150     # bem abaixo do lease do worker
+
+
+class _SemCerteza(Exception):
+    """A SEFIN não respondeu o necessário: a rejeição segue o caminho normal (alguém confere)."""
+
+
+def _nota_da_sefin(client, id_dps: str) -> dict | None:
+    """Dados da NFS-e gerada por essa DPS, ou None se o número está livre."""
+    cons = client.consultar_dps(id_dps)
+    if cons.situacao == "nao_encontrada":
+        return None
+    xml = client.obter_nfse(cons.chave_acesso) if cons.situacao == "encontrada" and cons.chave_acesso else None
+    if not xml:
+        raise _SemCerteza(cons.detalhe or "nota não disponível para consulta")
+    dps = etree.fromstring(xml).find(f".//{{{NS}}}infDPS")
+    if dps is None:
+        raise _SemCerteza("NFS-e sem a DPS de origem")
+    return _resumo_dps(dps) | {"chave": cons.chave_acesso, "xml": xml,
+                               "numero": etree.fromstring(xml).findtext(f".//{{{NS}}}nNFSe")}
+
+
+def _resumo_dps(dps) -> dict:
+    toma = dps.find(f"{{{NS}}}toma")
+    doc = next((toma.findtext(f"{{{NS}}}{t}") for t in ("CNPJ", "CPF", "NIF") if toma.findtext(f"{{{NS}}}{t}")),
+               None) if toma is not None else None
+    return {"emissao": dps.findtext(f"{{{NS}}}dhEmi"), "competencia": (dps.findtext(f"{{{NS}}}dCompet") or "")[:7],
+            "valor": Decimal(dps.findtext(f".//{{{NS}}}vServPrest/{{{NS}}}vServ") or "0"), "tomador": doc}
+
+
+def _ultimo_numero_usado(client, prefixo: str, usado: int, prazo: float) -> int:
+    """Último número já usado na série, a partir de um que se sabe usado (saltos crescentes e depois bisseção)."""
+    def livre(n: int) -> bool:
+        if time.monotonic() > prazo:
+            raise _SemCerteza("tempo esgotado procurando o próximo número livre")
+        c = client.consultar_dps(f"{prefixo}{n:015d}")
+        if c.situacao not in ("encontrada", "nao_encontrada"):
+            raise _SemCerteza(c.detalhe or "consulta indisponível")
+        return c.situacao == "nao_encontrada"
+
+    while True:
+        salto = 1
+        while not livre(usado + salto):
+            usado, salto = usado + salto, salto * 2
+        alto = usado + salto
+        while alto - usado > 1:
+            meio = (usado + alto) // 2
+            if livre(meio):
+                alto = meio
+            else:
+                usado = meio
+        # buraco na numeração (número pulado lá fora): se algum dos seguintes já saiu, continua depois dele
+        depois = next((n for n in (usado + 4, usado + 3, usado + 2) if not livre(n)), None)
+        if depois is None:
+            return usado
+        usado = depois
+
+
+def _ajustar_numeracao(db: Session, job: EmissionJob, doc: FiscalDocument, client) -> bool:
+    """O número desta DPS já virou NFS-e. True quando resolvido:
+    - é esta mesma nota (a resposta do envio anterior se perdeu) → autorizada com a chave que a SEFIN tem;
+    - é outra nota → a sequência passa do último número usado e a nota volta para a fila com o número seguinte, já
+      aprovada como estava; se uma das notas de fora é do mesmo tomador e competência, espera a aprovação manual."""
+    ajustes = [d for d in db.scalars(select(FiscalDocument).where(FiscalDocument.job_id == job.id,
+                                                                  FiscalDocument.status == "rejeitado"))
+               if NUMERO_JA_USADO in str((d.ultima_resposta or {}).get("mensagens"))]
+    if len(ajustes) >= MAX_AJUSTES_NUMERO:
+        return False
+    prazo = time.monotonic() + PRAZO_AJUSTE_S
+    prefixo, numero = doc.id_dps[:-15], int(doc.numero_dps)
+    try:
+        nota = _nota_da_sefin(client, doc.id_dps)
+        if nota is None:
+            return False
+        minha = _resumo_dps(etree.fromstring(storage.read(doc.xml_dps_path)).find(f".//{{{NS}}}infDPS"))
+        if all(nota[k] == minha[k] for k in minha):
+            _autorizar(db, job, doc, nota["chave"], nota["xml"], nota["numero"], client)
+            return True
+        ultimo = _ultimo_numero_usado(client, prefixo, numero, prazo)
+        repetida = None
+        for n in range(ultimo, max(0, ultimo - NOTAS_CONFERIDAS), -1):
+            if time.monotonic() > prazo:
+                raise _SemCerteza("tempo esgotado conferindo as notas anteriores")
+            x = nota if n == numero else _nota_da_sefin(client, f"{prefixo}{n:015d}")
+            if x and x["tomador"] == minha["tomador"] and x["competencia"] == minha["competencia"]:
+                repetida = x
+                break
+    except Exception as e:  # noqa: BLE001 — sem certeza, não mexe em nada: a rejeição segue o caminho normal
+        log.warning("Numeração da DPS não ajustada (%s): %s", doc.id_dps, e)
+        return False
+    seq = db.scalar(select(DpsSequence).where(DpsSequence.issuer_id == doc.issuer_id, DpsSequence.ambiente == doc.ambiente,
+                                              DpsSequence.serie == doc.serie).with_for_update()
+                    .execution_options(populate_existing=True))
+    seq.ultimo_numero = max(int(seq.ultimo_numero), ultimo)
+    doc.status, job.document_id = "rejeitado", None  # a DPS recusada fica no histórico
+    job.lease_owner = job.lease_until = None
+    if repetida:
+        valor = f"{repetida['valor']:,.2f}".translate(str.maketrans(",.", ".,"))
+        aviso = (f"ATENÇÃO: já existe NFS-e nº {repetida['numero']} emitida fora da Central para este tomador nesta "
+                 f"competência (R$ {valor}); aprovar gera uma SEGUNDA nota")
+        job.status, job.status_motivo = "aguardando_aprovacao", aviso[:600]
+        job.aprovado_por = job.aprovado_em = None
+        if (job.snapshot or {}).get("painel"):
+            job.snapshot = {**job.snapshot, "painel": {**job.snapshot["painel"], "aviso": aviso}}
+    else:
+        job.status, job.next_attempt_at = "pendente", utcnow()
+        job.status_motivo = (f"O número {numero} da DPS já tinha sido usado fora da Central; numeração ajustada para "
+                             f"continuar do {int(seq.ultimo_numero) + 1}")
+    audit.registrar(db, "dps.numeracao_ajustada", tenant_id=job.tenant_id, entidade="emission_job", entidade_id=job.id,
+                    detalhes={"serie": doc.serie, "numero_recusado": numero, "ultimo_usado": int(seq.ultimo_numero),
+                              "possivel_repetida": repetida["chave"] if repetida else None})
+    db.commit()
+    return True
 
 
 def _rejeitada_volta_para_aprovacao(db: Session, job: EmissionJob) -> None:

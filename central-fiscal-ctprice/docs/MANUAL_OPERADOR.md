@@ -38,7 +38,7 @@ Ative o MFA em **Administração › Minha conta**.
 | Pendente / Transmitindo | Na fila do worker | Aguardar |
 | **Resultado incerto** | Timeout/queda depois do envio | O sistema **consulta a situação pelo Id da DPS** antes de qualquer reenvio. Aguarde |
 | **Bloqueada** | Cadastro incompleto, certificado vencido, trava de ambiente, hash divergente ou consulta sem certeza | Leia o motivo. Corrija o cadastro e **Reprocessar**. Se já existe DPS assinada e o portal confirma que ela **não** foi registrada, o administrador pode **Reenviar a mesma DPS** (nunca gera outro número) |
-| Rejeitada | O Sistema Nacional recusou | Ver código/mensagem. **Não é reenviada automaticamente**. Corrija e crie nova emissão |
+| Rejeitada | O Sistema Nacional recusou | Ver código/mensagem. **Não é reenviada automaticamente**. Corrija e crie nova emissão. Exceção: E0014 (número da DPS já usado fora da Central) é corrigido sozinho; se já houver nota do mesmo tomador na competência, espera aprovação |
 | Autorizada | NFS-e emitida | XML disponível; e-mail enviado ao tomador |
 | Cancelada | Evento de cancelamento registrado, ou descarte local antes de transmitir | — |
 
