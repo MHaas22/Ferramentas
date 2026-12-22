@@ -669,3 +669,79 @@ def test_excluir_programacao_sem_notas_apaga(client, db, cenario):
     assert r.status_code == 200 and r.json()["modo"] == "apagada"
     db.expire_all()
     assert db.get(RecurrenceRule, rid) is None
+
+
+# ------------------------------------------------------------------ E0014: número da DPS já usado fora da Central
+class _SefinE0014(SimuladorSefin):
+    """Responde como a SEFIN real quando série e número já viraram NFS-e."""
+    def enviar_dps(self, xml):
+        r = super().enviar_dps(xml)
+        if any(m.get("codigo") == "SIM-DUP" for m in r.mensagens):
+            r.mensagens = [{"Codigo": "E0014", "Descricao": "Conjunto de Série, Número... já existe em uma NFS-e"}]
+        return r
+
+
+def _e0014(db, ambiente, mat):
+    return _SefinE0014(db)
+
+
+def _notas_de_fora(db, cenario, numeros, competencia="2020-01-01", tomador=None):
+    """NFS-e que a empresa emitiu em outro sistema, com a mesma série."""
+    from app.services.dps import montar_dps, serializar
+    i = cenario["issuer"]
+    snap = emission.montar_snapshot(i, cenario["customer"], cenario["service"], Decimal("77.00"),
+                                    dt.date.fromisoformat(competencia), dt.date.fromisoformat(competencia), None)
+    if tomador:
+        snap["customer"]["documento"] = tomador
+    sim = SimuladorSefin(db)
+    for n in numeros:
+        xml, ident = montar_dps(snap, ambiente=i.ambiente, serie=i.serie_dps, numero=n,
+                                dh_emissao=dt.datetime(2020, 1, 31, 12, tzinfo=dt.timezone.utc))
+        chave = f"{n:050d}"
+        db.add(SimulatedSefinRecord(id_dps=ident, chave_acesso=chave,
+                                    xml_nfse=sim._xml_nfse(chave, str(n), serializar(xml)).decode()))
+    db.commit()
+
+
+@pytest.mark.parametrize("usados,proximo", [([1], 2), ([1, 2, 3, 4], 5), (list(range(1, 24)), 24), ([1, 2, 5], 6)])
+def test_e0014_ajusta_a_numeracao_e_emite_sozinha(db, cenario, usados, proximo):
+    _notas_de_fora(db, cenario, usados)
+    emission.agendar(db, agora=AGORA)
+    j = emission.processar_um(db, _e0014, agora=AGORA)
+    assert j.status == "pendente" and j.document_id is None and f"continuar do {proximo}" in j.status_motivo
+    depois = utcnow() + dt.timedelta(seconds=5)
+    j = emission.processar_um(db, _e0014, agora=max(depois, AGORA))
+    novo = db.get(FiscalDocument, j.document_id)
+    assert j.status == "autorizado" and int(novo.numero_dps) == proximo
+    assert db.scalar(select(func.count()).select_from(FiscalDocument).where(FiscalDocument.status == "rejeitado")) == 1
+
+
+def test_e0014_com_nota_de_fora_do_mesmo_tomador_e_mes_espera_aprovacao(db, cenario):
+    emission.agendar(db, agora=AGORA)
+    comp = _jobs(db)[0].competencia
+    _notas_de_fora(db, cenario, [1, 2], competencia=comp.isoformat())
+    j = emission.processar_um(db, _e0014, agora=AGORA)
+    assert j.status == "aguardando_aprovacao" and "SEGUNDA" in j.status_motivo and "77,00" in j.status_motivo
+    assert j.aprovado_por is None and j.document_id is None
+    assert emission.processar_um(db, _e0014, agora=max(utcnow(), AGORA) + dt.timedelta(minutes=5)) is None
+
+
+def test_e0014_da_propria_nota_recupera_a_chave_sem_emitir_outra(db, cenario):
+    emission.agendar(db, agora=AGORA)
+    j = emission.processar_um(db, fabrica("timeout_apos_autorizar"), agora=AGORA)
+    doc = db.get(FiscalDocument, j.document_id)
+    j.status, doc.status = "pendente", "pendente"
+    db.commit()
+    j = emission.processar_um(db, _e0014, agora=max(utcnow(), AGORA) + dt.timedelta(minutes=5))
+    assert j.status == "autorizado" and j.document_id == doc.id and doc.chave_acesso
+    assert db.scalar(select(func.count()).select_from(SimulatedSefinRecord)) == 1
+
+
+def test_e0014_sem_consulta_disponivel_segue_rejeitada(db, cenario):
+    _notas_de_fora(db, cenario, [1])
+
+    def f(db_, ambiente, mat):
+        return _SefinE0014(db_, falha="consulta_indisponivel")
+    emission.agendar(db, agora=AGORA)
+    j = emission.processar_um(db, f, agora=AGORA)
+    assert j.status == "rejeitado" and "E0014" in j.status_motivo
