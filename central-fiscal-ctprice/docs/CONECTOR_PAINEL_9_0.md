@@ -30,8 +30,9 @@ Emissões. Cada nota fica registrada na Central em nome de quem clicou. O acesso
 |---|---|
 | `emitir_notas_painel` | Recebe `{pedido}` e emite. Repetir o mesmo pedido não emite a nota outra vez. Num pedido novo, a nota descartada é criada de novo; a já emitida ou cancelada na prefeitura fica aguardando aprovação manual. Espera até ~25 s pelo número da NFS-e. |
 | `situacao_pedido_painel` | Só consulta `{pedido}`: atualiza número ou motivo, sem criar nada. |
+| `desistir_notas_painel` | Recebe `{pedido, notas: [ids]}` e desiste das notas indicadas que ainda não foram enviadas à Prefeitura (ficam `descartada`). Se a nota já saiu, nada muda e o `motivo` explica. |
 
-As duas devolvem `{pedido}` atualizado, no mesmo formato da fila `config/automacoesExec`:
+As três devolvem `{pedido}` atualizado, no mesmo formato da fila `config/automacoesExec`:
 
 - `status`:
   - `executado`: tudo emitido;
@@ -48,7 +49,7 @@ As duas devolvem `{pedido}` atualizado, no mesmo formato da fila `config/automac
 
 ```json
 {"mcp": {"servers": [{"server": "Central Fiscal CT Price",
-                       "tools": ["emitir_notas_painel", "situacao_pedido_painel"]}]}}
+                       "tools": ["emitir_notas_painel", "situacao_pedido_painel", "desistir_notas_painel"]}]}}
 ```
 
 O que muda no botão:
@@ -78,6 +79,21 @@ async function enviarParaCentral(pedido) {
 **Atualizar situação:** para pedidos em `executando`, chame `situacao_pedido_painel` com o mesmo pedido ao abrir
 a execução (ou num botão "Atualizar"). Grave a resposta do mesmo jeito.
 
+**Desistir:** nas notas com `st` igual a `aprovacao`, `pendente` ou `emitindo`, mostre um botão **Desistir**. Depois da
+confirmação, chame a Central e grave a resposta do mesmo jeito:
+
+```js
+async function desistirNaCentral(pedido, notaId) {
+  const mcp = await claude.use("mcp");
+  const r = await mcp.callTool("Central Fiscal CT Price", "desistir_notas_painel", {pedido, notas: [notaId]});
+  const novo = r.payload.pedido;
+  await marcar(pedido.id, {status: novo.status, resultado: novo.resultado,
+                           passos: novo.passos, resultados: novo.resultados});
+}
+```
+
+Só interromper o pedido na fila do painel não desiste da nota na Central.
+
 ## Segurança
 
 - O login é o da Central (senha e MFA). O Claude nunca vê a senha, e a Central guarda só o hash dos tokens.
@@ -85,7 +101,7 @@ a execução (ou num botão "Atualizar"). Grave a resposta do mesmo jeito.
 - Usuário inativo ou sem perfil fiscal/admin em Emissões perde o acesso na hora.
 - As travas de produção, as regras de aprovação e a deduplicação são as mesmas da fila
   (`services/execucao_painel.py`).
-- Toda chamada fica na auditoria da Central (`conector.autorizado`, `conector.pedido`, `job.painel`).
+- Toda chamada fica na auditoria da Central (`conector.autorizado`, `conector.pedido`, `job.painel`, `painel.desistencia`).
 
 ## Servidor
 

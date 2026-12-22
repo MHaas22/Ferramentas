@@ -342,6 +342,16 @@ FERRAMENTAS = [
      "description": "Só consulta: a situação, na Central, de cada nota do pedido (número da NFS-e quando emitida).",
      "inputSchema": PEDIDO_SCHEMA,
      "annotations": {"readOnlyHint": True, "openWorldHint": False}},
+    {"name": "desistir_notas_painel", "title": "Desistir de notas do pedido do painel",
+     "description": ("Desiste das notas indicadas em 'notas' (ids do pedido) que ainda não foram enviadas à Prefeitura: "
+                     "são descartadas na Central, sem efeito fiscal. Nota já emitida não é cancelada aqui. Devolve o "
+                     "pedido atualizado."),
+     "inputSchema": {"type": "object",
+                     "properties": {**PEDIDO_SCHEMA["properties"],
+                                    "notas": {"type": "array", "minItems": 1, "items": {"type": "string"},
+                                              "description": "ids das notas do pedido de que o analista desistiu"}},
+                     "required": ["pedido", "notas"]},
+     "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False}},
 ]
 
 
@@ -358,6 +368,12 @@ def _chamar(db: Session, ctx: Ctx, nome: str, args: dict, espera_s: float) -> di
     p = _pedido(args)
     if nome == "situacao_pedido_painel":
         return ep.atualizar_pedido(p, ep.consultar_pedido(db, ctx, p))
+    if nome == "desistir_notas_painel":
+        ids = args.get("notas")
+        do_pedido = {str(n.get("id")) for n in p["notas"] if isinstance(n, dict)}
+        if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i in do_pedido for i in ids):
+            raise ValueError("informe em 'notas' os ids das notas deste pedido de que quer desistir")
+        return ep.atualizar_pedido(p, ep.desistir_notas(db, ctx, p, list(dict.fromkeys(ids))))
     visto = db.scalar(select(AuditLog.id).where(AuditLog.tenant_id == ctx.tenant_id, AuditLog.acao == "conector.pedido",
                                                 AuditLog.detalhes["pedido"].as_string() == str(p["id"])).limit(1))
     res = ep.processar_pedido(db, ctx, p, clique_novo=visto is None)
