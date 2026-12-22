@@ -1,1 +1,4 @@
 __pycache__/
+# Chave do CNPJá e cache da consulta do Simples (só na hospedagem)
+config.php
+cache/

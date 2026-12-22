@@ -1,0 +1,35 @@
+<?php
+/*
+ * Configuração do Radar Simples.
+ *
+ * Na hospedagem, este arquivo deve se chamar config.php e ficar na mesma pasta
+ * que consulta.php. Ele nunca é mostrado a quem acessa a página.
+ */
+return array(
+
+    // Chave de API do CNPJá (cnpja.com → Ajustes → Chaves de API).
+    // Cole a chave entre as aspas, sem espaços e sem a palavra "Bearer".
+    'chave_cnpja' => 'COLE_SUA_CHAVE_AQUI',
+
+    // Idade máxima aceita para a informação do Simples, como '30d' (30 dias) ou '7d'.
+    // Vazio = padrão do CNPJá (45 dias). Valores menores deixam o dado mais atual,
+    // mas gastam mais consultas em tempo real do seu plano.
+    'idade_maxima_regime' => '',
+
+    // Por quantas horas o resultado de um CNPJ fica guardado na hospedagem,
+    // para não gastar outra consulta do plano com o mesmo CNPJ. 0 = não guardar.
+    'cache_horas' => 24,
+
+    // Máximo de consultas por minuto vindas de um mesmo computador. 0 = sem limite.
+    'limite_por_minuto' => 30,
+
+    // Qual versão da API do CNPJá usar: 'auto' (recomendado), 'v2' (atual) ou 'legado'
+    // (contas da versão anterior, legacy.cnpja.com). Em 'auto', a página descobre sozinha.
+    'api' => 'auto',
+
+    // false (recomendado) = modo gratuito: usa só dados que o CNPJá já tem guardados
+    // e os dados abertos da Receita, sem gastar créditos. true = quando o CNPJá não
+    // tiver o dado guardado, busca na hora na Receita e gasta créditos da conta.
+    // (Vale para chaves da versão anterior do CNPJá, legacy.cnpja.com.)
+    'usar_creditos' => false,
+);
