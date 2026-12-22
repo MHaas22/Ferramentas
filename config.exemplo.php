@@ -16,6 +16,9 @@ return array(
     // cota gratuita do mês acaba, para seguir consultando de graça pelo cache.
     'chave_cnpja_legado' => '',
 
+    // Senha para abrir a tela configurar.php e incluir ou trocar a chave pelo navegador.
+    'senha_configuracao' => 'DEFINA_UMA_SENHA',
+
     // Idade máxima aceita para a informação do Simples, como '30d' (30 dias) ou '7d'.
     // Vazio = padrão do CNPJá (45 dias). Valores menores deixam o dado mais atual,
     // mas gastam mais consultas em tempo real do seu plano.

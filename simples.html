@@ -472,6 +472,7 @@
       if (!body.ok) {
         const err = new LookupError(body.erro || `Erro do serviço de consulta (HTTP ${resp.status}).`);
         err.fatal = ["SEM_CONFIG", "SEM_CHAVE", "CHAVE_INVALIDA", "COTA_ESGOTADA", "ORIGEM"].includes(body.codigo);
+        err.codigo = body.codigo;
         throw err;
       }
       const res = classify(cnpj, body.dados || {});
@@ -601,6 +602,11 @@
         renderSingle(result);
       } catch (e) {
         err.textContent = e.message;
+        if (e.codigo === "SEM_CHAVE" || e.codigo === "CHAVE_INVALIDA") {
+          const a = el("a", "", " Configurar a chave agora");
+          a.href = "configurar.php";
+          err.append(a);
+        }
         err.hidden = false;
       } finally {
         btn.disabled = false;

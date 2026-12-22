@@ -34,8 +34,14 @@ if (!is_file($arquivoConfig)) {
 $config = require $arquivoConfig;
 if (!is_array($config)) $config = array();
 $chave = isset($config['chave_cnpja']) ? trim((string)$config['chave_cnpja']) : '';
+// A chave salva pela tela configurar.php tem prioridade sobre a do config.php.
+$arquivoChave = __DIR__ . '/chave-cnpja.php';
+if (is_file($arquivoChave)) {
+    $chaveSalva = include $arquivoChave;
+    if (is_string($chaveSalva) && trim($chaveSalva) !== '') $chave = trim($chaveSalva);
+}
 if ($chave === '' || strpos($chave, 'COLE_SUA_CHAVE') !== false) {
-    erro(503, 'SEM_CHAVE', 'A chave do CNPJá ainda não foi informada no arquivo config.php.');
+    erro(503, 'SEM_CHAVE', 'A chave do CNPJá ainda não foi configurada. Abra configurar.php para incluir a chave.');
 }
 $idadeMaxima    = isset($config['idade_maxima_regime']) ? trim((string)$config['idade_maxima_regime']) : '';
 $usarCreditos   = !empty($config['usar_creditos']);
