@@ -279,3 +279,37 @@ def test_correcao_na_tela_vale_ja_fica_ate_o_painel_ter_e_volta_ao_painel(db, cl
     db.expire_all()
     n = db.get(PainelNota, nid)
     assert n.valor == Decimal("70000.00") and "correcao" not in n.dados
+
+
+def _texto_pdf(pdf: bytes) -> str:
+    import pypdfium2
+    doc = pypdfium2.PdfDocument(pdf)
+    return "\n".join(doc[i].get_textpage().get_text_range() for i in range(len(doc)))
+
+
+def test_relatorio_em_pdf_respeita_o_filtro_da_tela(client, db):
+    t = criar_cenario(db, "Empresa A", EMISSOR)["tenant"].id
+    criar_usuario(db, t)
+    h = login(client, tenant_id=t)
+    pn.sincronizar(db, t, [_nota(1, tomador_cnpj="11444777000161", razao="COMPLETA & CIA <LTDA>"),
+                           _nota(2, OUTRA, razao="FALTA VALOR LTDA", valor=None),
+                           _nota(3, razao="ENCERRADA LTDA", encerrado=True)])
+    db.commit()
+    r = client.get("/api/painel-notas/relatorio.pdf?filtro=painel", headers=h)
+    assert r.status_code == 200 and r.headers["content-type"] == "application/pdf" and r.content.startswith(b"%PDF")
+    txt = _texto_pdf(r.content)
+    assert "Falta no painel" in txt and "FALTA VALOR LTDA" in txt and "CNPJ do tomador e valor mensal" in txt.replace("\r\n", " ")
+    assert "COMPLETA" not in txt and "ENCERRADA" not in txt and "Página 1 de 1" in txt
+    txt = _texto_pdf(client.get("/api/painel-notas/relatorio.pdf?filtro=todas", headers=h).content)
+    assert "COMPLETA & CIA <LTDA>" in txt and "ENCERRADA LTDA" in txt and "R$ 1.500,00" in txt
+    assert "Nenhuma nota neste filtro" in _texto_pdf(
+        client.get("/api/painel-notas/relatorio.pdf?filtro=novidades", headers=h).content)
+    assert client.get("/api/painel-notas/relatorio.pdf?filtro=x", headers=h).status_code == 422
+    assert db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.acao == "painel_notas.relatorio_pdf")) == 3
+
+
+def test_relatorio_em_pdf_so_para_administrador(client, db):
+    t = criar_cenario(db, "Empresa A", EMISSOR)["tenant"].id
+    criar_usuario(db, t, "fiscal@teste.com", role="fiscal")
+    h = login(client, "fiscal@teste.com", tenant_id=t)
+    assert client.get("/api/painel-notas/relatorio.pdf", headers=h).status_code == 403
