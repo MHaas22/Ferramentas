@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import uuid
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..deps import Ctx, tenant_ctx
-from ..services import painel_notas
+from ..models import Tenant
+from ..services import audit, painel_notas, painel_notas_pdf
 
 router = APIRouter(prefix="/api/painel-notas", tags=["painel-notas"])
 
@@ -17,6 +19,18 @@ router = APIRouter(prefix="/api/painel-notas", tags=["painel-notas"])
 @router.get("")
 def listar(ctx: Ctx = Depends(tenant_ctx("admin")), db: Session = Depends(get_db)):
     return painel_notas.lista(db, ctx.tenant_id)
+
+
+@router.get("/relatorio.pdf")
+def relatorio_pdf(filtro: Literal["pendentes", "novidades", "painel", "todas"] = "pendentes",
+                  ctx: Ctx = Depends(tenant_ctx("admin")), db: Session = Depends(get_db)):
+    """O quadro da tela, com o filtro escolhido, em PDF."""
+    pdf = painel_notas_pdf.gerar(painel_notas.lista(db, ctx.tenant_id), filtro, empresa=db.get(Tenant, ctx.tenant_id).nome)
+    audit.registrar(db, "painel_notas.relatorio_pdf", tenant_id=ctx.tenant_id, user_id=ctx.user.id,
+                    detalhes={"filtro": filtro}, ip=ctx.ip)
+    db.commit()
+    return Response(pdf, media_type="application/pdf", headers={
+        "Content-Disposition": f'attachment; filename="painel-notas-{filtro}.pdf"', "Cache-Control": "no-store"})
 
 
 @router.post("/{nid}/revisar")

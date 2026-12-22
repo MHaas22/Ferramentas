@@ -2,7 +2,7 @@
 // Automação: chaves para outro sistema (ou outro Claude) enviar clientes, produtos e programações sem ação humana.
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { api, qs } from '../api'
+import { api, baixar, qs } from '../api'
 import CtCard from '../components/CtCard.vue'
 import Modal from '../components/Modal.vue'
 import Aviso from '../components/Aviso.vue'
@@ -47,6 +47,15 @@ const pn = ref<any>(null), pnFiltro = ref(['novidades', 'painel'].includes(Strin
 async function carregarPainelNotas(rolar = false) {
   try { pn.value = await api.get('/api/painel-notas') } catch { pn.value = null }
   if (rolar) { await nextTick(); document.getElementById('painel-notas')?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }
+}
+// PDF do quadro com o filtro que está na tela
+const pnGerando = ref(false)
+async function pdfPainelNotas() {
+  pnGerando.value = true
+  try {
+    const d = new Date(), dia = [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(x => String(x).padStart(2, '0')).join('-')
+    await baixar('/api/painel-notas/relatorio.pdf' + qs({ filtro: pnFiltro.value }), `painel-notas-${pnFiltro.value}-${dia}.pdf`)
+  } catch (e) { falha(e) } finally { pnGerando.value = false }
 }
 async function revisarNota(n: any) {
   try { await api.post(`/api/painel-notas/${n.id}/revisar`, {}); carregarPainelNotas() } catch (e) { falha(e) }
@@ -236,6 +245,8 @@ const PERFIL: Record<string, string> = { fiscal: 'Fiscal (produção aguarda aut
         <select v-model="pnFiltro" class="ct-input sm mr-2" style="width:auto">
           <option value="pendentes">Novidades e pendências</option><option value="novidades">Só novidades</option><option value="painel">Falta no painel</option><option value="todas">Todas as notas</option>
         </select>
+        <button class="ct-btn sm mr-2" :disabled="pnGerando || !pn?.notas?.length" title="Baixa em PDF as notas do filtro escolhido"
+                @click="pdfPainelNotas"><Icon nome="importar" />{{ pnGerando ? 'Gerando…' : 'Gerar PDF' }}</button>
         <button class="ct-btn sm" @click="carregarPainelNotas()"><Icon nome="busca" />Atualizar</button>
       </template>
       <p v-if="!pn?.notas?.length" class="text-sm" style="color:var(--ct-muted)">A revisão diária ainda não trouxe o painel.</p>
