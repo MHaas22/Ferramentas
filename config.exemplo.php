@@ -7,9 +7,17 @@
  */
 return array(
 
-    // Chave de API do CNPJá (cnpja.com → Ajustes → Chaves de API).
+    // Chave de API da conta do CNPJá na plataforma nova (cnpja.com → Ajustes → Chaves de API).
     // Cole a chave entre as aspas, sem espaços e sem a palavra "Bearer".
+    // No plano Free, traz Puro/Híbrido sem custo até a cota do mês.
     'chave_cnpja' => 'COLE_SUA_CHAVE_AQUI',
+
+    // Opcional: chave da plataforma anterior (legacy.cnpja.com). Só é usada quando a
+    // cota gratuita do mês acaba, para seguir consultando de graça pelo cache.
+    'chave_cnpja_legado' => '',
+
+    // Senha para abrir a tela configurar.php e incluir ou trocar a chave pelo navegador.
+    'senha_configuracao' => 'DEFINA_UMA_SENHA',
 
     // Idade máxima aceita para a informação do Simples, como '30d' (30 dias) ou '7d'.
     // Vazio = padrão do CNPJá (45 dias). Valores menores deixam o dado mais atual,
@@ -25,7 +33,7 @@ return array(
 
     // Qual versão da API do CNPJá usar: 'auto' (recomendado), 'v2' (atual) ou 'legado'
     // (contas da versão anterior, legacy.cnpja.com). Em 'auto', a página descobre sozinha.
-    'api' => 'auto',
+    'api' => 'v2',
 
     // false (recomendado) = modo gratuito: usa só dados que o CNPJá já tem guardados
     // e os dados abertos da Receita, sem gastar créditos. true = quando o CNPJá não

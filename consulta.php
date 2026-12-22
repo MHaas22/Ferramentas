@@ -34,11 +34,21 @@ if (!is_file($arquivoConfig)) {
 $config = require $arquivoConfig;
 if (!is_array($config)) $config = array();
 $chave = isset($config['chave_cnpja']) ? trim((string)$config['chave_cnpja']) : '';
+// A chave salva pela tela configurar.php tem prioridade sobre a do config.php.
+$arquivoChave = __DIR__ . '/chave-cnpja.php';
+if (is_file($arquivoChave)) {
+    $chaveSalva = include $arquivoChave;
+    if (is_string($chaveSalva) && trim($chaveSalva) !== '') $chave = trim($chaveSalva);
+}
 if ($chave === '' || strpos($chave, 'COLE_SUA_CHAVE') !== false) {
-    erro(503, 'SEM_CHAVE', 'A chave do CNPJá ainda não foi informada no arquivo config.php.');
+    erro(503, 'SEM_CHAVE', 'A chave do CNPJá ainda não foi configurada. Abra configurar.php para incluir a chave.');
 }
 $idadeMaxima    = isset($config['idade_maxima_regime']) ? trim((string)$config['idade_maxima_regime']) : '';
 $usarCreditos   = !empty($config['usar_creditos']);
+// Chave opcional da plataforma anterior do CNPJá (legacy.cnpja.com), usada só quando a
+// cota gratuita do mês na nova plataforma acaba: aí a consulta segue grátis pelo cache.
+$chaveLegado    = isset($config['chave_cnpja_legado']) ? trim((string)$config['chave_cnpja_legado']) : '';
+if (strpos($chaveLegado, 'COLE_') !== false) $chaveLegado = '';
 $cacheHoras     = isset($config['cache_horas']) ? max(0, (int)$config['cache_horas']) : 24;
 $limiteMinuto   = isset($config['limite_por_minuto']) ? max(0, (int)$config['limite_por_minuto']) : 30;
 $pastaCache     = __DIR__ . '/cache';
@@ -248,6 +258,10 @@ if ($modoApi === 'auto' || $modoApi === 'v2') {
     list($status, $json) = chamar_api($url, $cabecalhos);
     if ($modoApi === 'auto' && ($status === 401 || $status === 403)) {
         $modoApi = 'legado'; // chave da API anterior: tenta o outro formato
+    } elseif ($status === 402) {
+        // Cota gratuita do mês esgotada na nova plataforma: segue pelo modo gratuito
+        // (cache da plataforma anterior e dados abertos da Receita), sem cobrança.
+        $cotaEsgotada = true;
     } else {
         tratar_erros($status, $json, false);
         $dados = normalizar_v2($cnpj, $json, $status);
@@ -261,9 +275,18 @@ if ($dados === null) {
     // mas não trazem a opção pelo regime regular de IBS/CBS.
     $estrategia = $usarCreditos ? ($dias > 0 ? '&maxAge=' . $dias : '') : '&strategy=CACHE';
 
-    list($stSimples, $jsSimples) = chamar_api($base . '/simples?taxId=' . $cnpj . '&history=true' . $estrategia, $cabecalhos);
+    $cotaEsgotada = !empty($cotaEsgotada);
+    if ($cotaEsgotada) $estrategia = '&strategy=CACHE'; // nunca gasta créditos no plano de reserva
+    $chaveSimples = $cotaEsgotada ? $chaveLegado : $chave;
+    if ($chaveSimples !== '') {
+        $cabSimples = array('Authorization: ' . $chaveSimples, 'Accept: application/json', 'Accept-Language: pt-BR');
+        list($stSimples, $jsSimples) = chamar_api($base . '/simples?taxId=' . $cnpj . '&history=true' . $estrategia, $cabSimples);
+        if ($cotaEsgotada && in_array($stSimples, array(401, 402, 403, 429), true)) { $stSimples = 404; $jsSimples = null; }
+    } else {
+        $stSimples = 404; $jsSimples = null; // sem chave de reserva: só dados abertos
+    }
     if ($stSimples !== 404) tratar_erros($stSimples, $jsSimples, true);
-    if ($temPasta) gravar_arquivo($arquivoModo, $PREFIXO, array('modo' => 'legado', 'chave' => substr(hash('sha256', $chave), 0, 16)));
+    if ($temPasta && !$cotaEsgotada) gravar_arquivo($arquivoModo, $PREFIXO, array('modo' => 'legado', 'chave' => substr(hash('sha256', $chave), 0, 16)));
 
     // Cadastro (nome, situação, cidade): dados abertos da Receita pela BrasilAPI, grátis e
     // sem contar no limite por minuto do CNPJá. Se a BrasilAPI falhar, usa o cache do CNPJá.
@@ -272,7 +295,8 @@ if ($dados === null) {
     $aberto = ($stAberto === 200 && is_array($jsAberto)) ? $jsAberto : null;
     $office = null;
     if (!$aberto && $stAberto !== 404) {
-        list($stOffice, $jsOffice) = chamar_api($base . '/office/' . $cnpj . '?strategy=CACHE', $cabecalhos);
+        if ($chaveSimples !== '') list($stOffice, $jsOffice) = chamar_api($base . '/office/' . $cnpj . '?strategy=CACHE', $cabSimples);
+        else { $stOffice = 0; $jsOffice = null; }
         if ($stOffice === 200 && is_array($jsOffice)) $office = $jsOffice;
     }
     if ($stSimples === 404 && !$office && !$aberto) {
@@ -320,6 +344,7 @@ if ($dados === null) {
         );
         $base_dados['fonte'] = 'dados-abertos';
     }
+    if ($cotaEsgotada) $base_dados['aviso'] = 'A cota gratuita do mês no CNPJá acabou; resultado obtido pelo modo gratuito de reserva.';
     $dados = $base_dados;
 }
 
