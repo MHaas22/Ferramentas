@@ -3,6 +3,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import CtCard from '../components/CtCard.vue'
+import CampoSenha from '../components/CampoSenha.vue'
 import Aviso from '../components/Aviso.vue'
 import Icon from '../components/Icon.vue'
 import Modal from '../components/Modal.vue'
@@ -34,16 +35,17 @@ function resumoAcesso(u: any) {
   if (ids.length === todos.length) return 'Tudo do perfil'
   return ids.length ? ids.map(id => CURTO[id] || id).join(', ') : 'Somente o Painel'
 }
-const edAcesso = reactive({ aberto: false, u: null as any, role: 'fiscal', permissoes: [] as string[] })
+const edAcesso = reactive({ aberto: false, u: null as any, role: 'fiscal', permissoes: [] as string[], ativo: true, nova_senha: '' })
 function abrirAcesso(u: any) {
-  Object.assign(edAcesso, { aberto: true, u, role: u.role,
+  Object.assign(edAcesso, { aberto: true, u, role: u.role, ativo: u.ativo, nova_senha: '',
     permissoes: u.permissoes == null ? todosDoPerfil(u.role) : [...u.permissoes] })
 }
 watch(() => edAcesso.role, (r, antes) => { if (edAcesso.aberto && antes && r !== antes) edAcesso.permissoes = todosDoPerfil(r) })
 async function salvarAcesso() {
   try {
     await api.put(`/api/usuarios/${edAcesso.u.membership_id}`,
-      { role: edAcesso.role, permissoes: edAcesso.role === 'admin' ? null : edAcesso.permissoes })
+      { role: edAcesso.role, permissoes: edAcesso.role === 'admin' ? null : edAcesso.permissoes,
+        ativo: edAcesso.ativo, nova_senha: edAcesso.nova_senha || null })
     avisar('Acesso atualizado. Vale quando o usuário recarregar a página.'); edAcesso.aberto = false; carregar()
   } catch (e) { falha(e) }
 }
@@ -61,8 +63,8 @@ async function carregar() {
 watch([sub, filtroAud], carregar, { immediate: true })
 async function criar() {
   try {
-    await api.post('/api/usuarios', { ...novo, senha_inicial: novo.senha_inicial || null, permissoes: novo.role === 'admin' ? null : novo.permissoes })
-    avisar('Usuário vinculado.'); Object.assign(novo, { email: '', nome: '', role: 'fiscal', senha_inicial: '', permissoes: todosDoPerfil('fiscal') }); carregar()
+    const r = await api.post('/api/usuarios', { ...novo, senha_inicial: novo.senha_inicial || null, permissoes: novo.role === 'admin' ? null : novo.permissoes })
+    avisar(r.reativado ? 'Usuário reativado com a nova senha.' : r.senha_trocada ? 'Usuário vinculado com a nova senha.' : 'Usuário vinculado.'); Object.assign(novo, { email: '', nome: '', role: 'fiscal', senha_inicial: '', permissoes: todosDoPerfil('fiscal') }); carregar()
   }
   catch (e) { falha(e) }
 }
@@ -99,7 +101,7 @@ async function ativarMfa() {
           <div class="ct-field"><label>E-mail</label><input v-model="novo.email" class="ct-input" type="email" required></div>
           <div class="ct-field"><label>Nome</label><input v-model="novo.nome" class="ct-input" required></div>
           <div class="ct-field"><label>Perfil</label><select v-model="novo.role" class="ct-select"><option value="admin">Administrador</option><option value="fiscal">Fiscal</option><option value="consulta">Consulta</option></select></div>
-          <div class="ct-field"><label>Senha inicial (novos usuários)</label><input v-model="novo.senha_inicial" class="ct-input" type="password" minlength="10" autocomplete="new-password"></div>
+          <div class="ct-field"><label>Senha inicial (novo usuário ou reativação)</label><CampoSenha v-model="novo.senha_inicial" minlength="10" autocomplete="new-password" /><span class="ajuda">Mínimo de 10 caracteres. Se o e-mail já teve acesso, esta passa a ser a senha dele.</span></div>
           <fieldset v-if="novo.role !== 'admin'" class="ct-field permissoes">
             <legend>O que será liberado ({{ ROTULO_PERFIL[novo.role] }})</legend>
             <label v-for="m in modsDoPerfil(novo.role)" :key="m.id" class="ct-check"><input v-model="novo.permissoes" type="checkbox" :value="m.id"> {{ m.rotulo }}</label>
@@ -114,11 +116,11 @@ async function ativarMfa() {
       <div class="ct-table-wrap"><table class="ct-table">
         <thead><tr><th>Usuário</th><th>Perfil e acesso</th><th>MFA</th><th></th></tr></thead>
         <tbody><tr v-for="u in usuarios" :key="u.membership_id">
-          <td><b>{{ u.nome }}</b><br><small style="color:var(--ct-muted)">{{ u.email }}</small></td>
+          <td><b>{{ u.nome }}</b> <span v-if="!u.ativo" class="ct-chip st st-aviso">inativo</span><br><small style="color:var(--ct-muted)">{{ u.email }}</small></td>
           <td><b>{{ ROTULO_PERFIL[u.role] }}</b><br><small style="color:var(--ct-muted)">{{ resumoAcesso(u) }}</small></td>
           <td><span class="ct-chip st" :class="u.mfa ? 'st-ok' : 'st-aviso'">{{ u.mfa ? 'ativo' : 'não' }}</span></td>
           <td class="acoes"><template v-if="u.user_id !== sessao.usuario?.id">
-            <button class="icone-btn" title="Perfil e o que está liberado" @click="abrirAcesso(u)"><Icon nome="cadeado" /></button>
+            <button class="icone-btn" title="Perfil, acesso, senha e situação" @click="abrirAcesso(u)"><Icon nome="cadeado" /></button>
             <button class="icone-btn ml-1" title="Remover acesso" @click="remover(u)"><Icon nome="x" /></button></template></td>
         </tr></tbody>
       </table></div>
@@ -169,8 +171,8 @@ async function ativarMfa() {
     <CtCard titulo="Trocar senha" sub="Mínimo de 10 caracteres." icone="cadeado">
       <form @submit.prevent="trocarSenha">
         <div class="ct-fields" style="grid-template-columns:1fr">
-          <div class="ct-field"><label>Senha atual</label><input v-model="senha.atual" class="ct-input" type="password" autocomplete="current-password" required></div>
-          <div class="ct-field"><label>Nova senha</label><input v-model="senha.nova" class="ct-input" type="password" minlength="10" autocomplete="new-password" required></div>
+          <div class="ct-field"><label>Senha atual</label><CampoSenha v-model="senha.atual" autocomplete="current-password" required /></div>
+          <div class="ct-field"><label>Nova senha</label><CampoSenha v-model="senha.nova" minlength="10" autocomplete="new-password" required /></div>
         </div>
         <div class="ct-actions"><button class="ct-btn ct-btn--primary">Alterar senha</button></div>
       </form>
@@ -196,6 +198,9 @@ async function ativarMfa() {
         <label v-for="m in modsDoPerfil(edAcesso.role)" :key="m.id" class="ct-check"><input v-model="edAcesso.permissoes" type="checkbox" :value="m.id"> {{ m.rotulo }}</label>
       </fieldset>
       <Aviso v-else>Administrador tem acesso a tudo, inclusive usuários, certificados e produção.</Aviso>
+      <div class="ct-field"><label>Nova senha (deixe em branco para manter)</label><CampoSenha v-model="edAcesso.nova_senha" minlength="10" autocomplete="new-password" />
+        <span class="ajuda">Mínimo de 10 caracteres. Trocar a senha encerra os acessos abertos deste usuário, inclusive o conector do Claude.</span></div>
+      <label class="ct-check"><input v-model="edAcesso.ativo" type="checkbox"> Usuário ativo (pode entrar na Central)</label>
     </div>
     <div class="ct-actions"><button class="ct-btn" @click="edAcesso.aberto = false">Cancelar</button><button class="ct-btn ct-btn--primary" @click="salvarAcesso"><Icon nome="check" />Salvar</button></div>
   </Modal>
