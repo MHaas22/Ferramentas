@@ -28,7 +28,7 @@ Emissões. Cada nota fica registrada na Central em nome de quem clicou. O acesso
 
 | Ferramenta | O que faz |
 |---|---|
-| `emitir_notas_painel` | Recebe `{pedido}` e emite. Clicar de novo não emite a mesma nota outra vez. Espera até ~25 s pelo número da NFS-e. |
+| `emitir_notas_painel` | Recebe `{pedido}` e emite. Repetir o mesmo pedido não emite a nota outra vez. Num pedido novo, a nota descartada é criada de novo; a já emitida ou cancelada na prefeitura fica aguardando aprovação manual. Espera até ~25 s pelo número da NFS-e. |
 | `situacao_pedido_painel` | Só consulta `{pedido}`: atualiza número ou motivo, sem criar nada. |
 
 As duas devolvem `{pedido}` atualizado, no mesmo formato da fila `config/automacoesExec`:

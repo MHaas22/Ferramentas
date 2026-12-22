@@ -14,6 +14,8 @@ Regras (decididas com a CT Price em 17/12/2026):
     criado se já houver nota do mesmo emissor e tomador na competência (emitida por outro caminho);
   - nota DESCARTADA na Central (nunca transmitida) volta a ser criada só quando o analista clica de novo, isto é, com
     um pedido novo pelo conector; reler um pedido antigo nunca a recria (decisão de 22/12/2026);
+  - nota JÁ EMITIDA ou CANCELADA na prefeitura, pedida de novo por um clique novo, vira outra emissão que nunca sai
+    sozinha: espera a aprovação manual, com o número da NFS-e anterior no motivo (decisão de 22/12/2026);
   - NF-e de venda ainda não sai por aqui: fica pendente com o motivo.
 """
 from __future__ import annotations
@@ -78,13 +80,20 @@ def _valor(v) -> Decimal:
     return d
 
 
-def _job_da_nota(db: Session, tenant_id, nota_id: str, comp: dt.date) -> EmissionJob | None:
-    """O job que este pedido já criou para a nota (o mais recente), em qualquer situação."""
+def _descartada(job: EmissionJob) -> bool:
+    """Descarte local (nunca virou NFS-e); NFS-e cancelada por evento fiscal não entra aqui."""
+    return job.status == "cancelado" and job.status_motivo == DESCARTADO
+
+
+def _job_da_nota(db: Session, tenant_id, nota_id: str, comp: dt.date, pedido_id: str) -> EmissionJob | None:
+    """O job da nota na competência: o criado por este pedido; senão o mais recente, com os descartados por último
+    (descartar a segunda via não pode esconder a NFS-e que já saiu)."""
     jobs = [j for j in db.scalars(select(EmissionJob).where(EmissionJob.tenant_id == tenant_id,
                                                             EmissionJob.origem == ORIGEM,
                                                             EmissionJob.competencia == comp))
             if ((j.snapshot or {}).get("painel") or {}).get("nota") == nota_id]
-    return max(jobs, key=lambda j: j.created_at) if jobs else None
+    deste = [j for j in jobs if j.snapshot["painel"].get("pedido") == pedido_id]
+    return max(deste or jobs, key=lambda j: (not _descartada(j), j.created_at), default=None)
 
 
 def _outro_job(db: Session, issuer: Issuer, cust: Customer, comp: dt.date) -> EmissionJob | None:
@@ -94,6 +103,25 @@ def _outro_job(db: Session, issuer: Issuer, cust: Customer, comp: dt.date) -> Em
                                                EmissionJob.modelo == "NFSE", EmissionJob.competencia == comp,
                                                EmissionJob.origem != ORIGEM, EmissionJob.status != "cancelado")
                      .order_by(EmissionJob.created_at.desc()).limit(1))
+
+
+def _cancelada_outro_caminho(db: Session, issuer: Issuer, cust: Customer, comp: dt.date) -> EmissionJob | None:
+    """NFS-e do mesmo emissor e tomador na competência, emitida por outro caminho e cancelada na prefeitura."""
+    jobs = db.scalars(select(EmissionJob).where(EmissionJob.tenant_id == issuer.tenant_id,
+                                                EmissionJob.issuer_id == issuer.id, EmissionJob.customer_id == cust.id,
+                                                EmissionJob.modelo == "NFSE", EmissionJob.competencia == comp,
+                                                EmissionJob.origem != ORIGEM, EmissionJob.status == "cancelado",
+                                                EmissionJob.document_id.is_not(None))
+                      .order_by(EmissionJob.created_at.desc()))
+    return next((j for j in jobs if not _descartada(j)), None)
+
+
+def _aviso_repetida(db: Session, job: EmissionJob) -> str:
+    doc = db.get(FiscalDocument, job.document_id) if job.document_id else None
+    num = f" nº {doc.numero_nfse}" if doc and doc.numero_nfse else ""
+    if job.status == "autorizado":
+        return f"ATENÇÃO: esta nota já foi emitida nesta competência (NFS-e{num}); aprovar gera uma SEGUNDA nota"
+    return f"ATENÇÃO: a NFS-e{num} desta competência foi cancelada na prefeitura; aprove só se for para emitir outra"
 
 
 def _ultima_autorizada(db: Session, issuer: Issuer, cust: Customer, comp: dt.date) -> EmissionJob | None:
@@ -140,7 +168,8 @@ def _certificado_ok(db: Session, issuer: Issuer) -> str | None:
     return None
 
 
-def _criar(db: Session, ctx, pedido: dict, n: dict, comp: dt.date) -> EmissionJob:
+def _criar(db: Session, ctx, pedido: dict, n: dict, comp: dt.date, anterior: EmissionJob | None = None) -> EmissionJob:
+    """`anterior` = NFS-e já emitida ou cancelada desta mesma nota do painel: a nova só sai com aprovação manual."""
     cnpj = limpar_documento(str(n.get("cnpj") or ""))
     issuer = db.scalar(select(Issuer).where(Issuer.tenant_id == ctx.tenant_id, Issuer.cnpj == cnpj)) if cnpj else None
     if issuer is None:
@@ -175,6 +204,10 @@ def _criar(db: Session, ctx, pedido: dict, n: dict, comp: dt.date) -> EmissionJo
     snap = montar_snapshot(issuer, cust, serv, valor, comp, hoje, desc_extra)
     snap["painel"] = {"pedido": str(pedido.get("id") or ""), "nota": str(n.get("id") or ""), "por": pedido.get("por")}
     motivos: list[str] = []
+    anterior = anterior or _cancelada_outro_caminho(db, issuer, cust, comp)
+    if anterior is not None:
+        snap["painel"]["aviso"] = _aviso_repetida(db, anterior)  # no snapshot: continua à vista se o serviço for trocado
+        motivos.append(snap["painel"]["aviso"])
     if aviso:
         motivos.append(aviso)
     if ultima is not None and Decimal(ultima.valor) != valor:
@@ -222,17 +255,16 @@ def _situacao(db: Session, job: EmissionJob) -> dict:
     return out
 
 
-def _recriar(job: EmissionJob | None, pedido: dict) -> bool:
-    """Nota descartada (nunca virou NFS-e) por outro pedido. NFS-e cancelada por evento fiscal não entra aqui."""
-    return (job is not None and job.status == "cancelado" and job.status_motivo == DESCARTADO
-            and ((job.snapshot or {}).get("painel") or {}).get("pedido") != str(pedido.get("id") or ""))
+def _recriar(job: EmissionJob, pedido: dict) -> bool:
+    """Nota encerrada (descartada, emitida ou cancelada na prefeitura) por outro pedido: o clique novo cria outra."""
+    return job.status in ("autorizado", "cancelado") and job.snapshot["painel"].get("pedido") != str(pedido.get("id") or "")
 
 
 def processar_pedido(db: Session, ctx, pedido: dict, *, clique_novo: bool = False) -> dict:
     """Cria (uma vez) a emissão de cada nota do pedido e devolve a situação de cada uma.
 
     Idempotente: ler o mesmo pedido de novo só atualiza a situação. `clique_novo` = pedido que a Central nunca viu,
-    vindo do clique do analista: só ele recria a nota que tinha sido descartada."""
+    vindo do clique do analista: só ele cria de novo a nota descartada (sai normalmente) ou a já emitida/cancelada (só com aprovação manual)."""
     res: dict[str, dict] = {}
     for n in pedido.get("notas") or []:
         nid = str(n.get("id") or "")
@@ -241,9 +273,9 @@ def processar_pedido(db: Session, ctx, pedido: dict, *, clique_novo: bool = Fals
             if n.get("tipo") != "servicos":
                 raise _Pendente("NF-e de venda ainda não sai automaticamente pelo painel: emita pela Central")
             comp = _competencia(pedido.get("comp"))
-            job = _job_da_nota(db, ctx.tenant_id, nid, comp)
+            job = _job_da_nota(db, ctx.tenant_id, nid, comp, str(pedido.get("id") or ""))
             if job is None or (clique_novo and _recriar(job, pedido)):
-                job = _criar(db, ctx, pedido, n, comp)
+                job = _criar(db, ctx, pedido, n, comp, job if job is not None and not _descartada(job) else None)
             db.commit()
             res[nid] = base | _situacao(db, job)
         except _Pendente as e:
@@ -260,7 +292,7 @@ def consultar_pedido(db: Session, ctx, pedido: dict) -> dict:
         nid = str(n.get("id") or "")
         base = {"empresa": n.get("empresa") or n.get("prestador") or n.get("cnpj"), "valor": n.get("valor")}
         try:
-            job = _job_da_nota(db, ctx.tenant_id, nid, _competencia(pedido.get("comp")))
+            job = _job_da_nota(db, ctx.tenant_id, nid, _competencia(pedido.get("comp")), str(pedido.get("id") or ""))
         except _Pendente as e:
             res[nid] = base | {"st": "pendente", "motivo": str(e)}
             continue

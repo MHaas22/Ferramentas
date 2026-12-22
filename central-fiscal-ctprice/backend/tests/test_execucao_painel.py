@@ -155,12 +155,54 @@ def test_nota_descartada_so_volta_com_clique_novo(db):
     r = ep.processar_pedido(db, ctx, _pedido("ex2"), clique_novo=True)["pd-nf-teste1"]
     assert r["st"] == "emitindo" and r["job"] != j1
     assert _transmitir(db).status == "autorizado"
-    # já emitida: outro clique só devolve a situação
-    r3 = ep.processar_pedido(db, ctx, _pedido("ex3"), clique_novo=True)["pd-nf-teste1"]
-    assert r3["st"] == "emitida" and r3["job"] == r["job"]
-    # NFS-e cancelada por evento fiscal não é descarte: não recria
-    j = db.get(EmissionJob, r["job"])
-    j.status, j.status_motivo = "cancelado", None
+
+
+def test_ja_emitida_ou_cancelada_pedida_de_novo_espera_aprovacao_manual(db):
+    cen = criar_cenario(db, "Empresa A", EMISSOR)
+    ctx = _ctx(db, cen)
+
+    def clicar(pid):
+        return ep.processar_pedido(db, ctx, _pedido(pid), clique_novo=True)["pd-nf-teste1"]
+
+    j1 = db.get(EmissionJob, clicar("ex1")["job"])
+    assert _transmitir(db).status == "autorizado"
+    num = db.get(FiscalDocument, j1.document_id).numero_nfse
+    # já emitida: o clique novo cria a segunda, parada na aprovação e com o número da primeira
+    r = clicar("ex2")
+    j2 = db.get(EmissionJob, r["job"])
+    assert r["st"] == "aprovacao" and j2.id != j1.id and j2.status == "aguardando_aprovacao" and not j2.aprovado_por
+    assert str(num) in j2.status_motivo and "SEGUNDA" in j2.status_motivo
+    assert _transmitir(db) is None  # o worker não envia nada sozinho
+    # clicar mais uma vez acompanha a que já espera; o pedido original continua mostrando a nota emitida
+    assert clicar("ex3")["job"] == str(j2.id)
+    assert ep.consultar_pedido(db, ctx, _pedido("ex1"))["pd-nf-teste1"]["st"] == "emitida"
+    # trocar o serviço não apaga o aviso
+    emission.trocar_servico(db, j2, cen["service"].id)
     db.commit()
-    ep.processar_pedido(db, ctx, _pedido("ex4"), clique_novo=True)
-    assert db.scalar(select(func.count()).select_from(EmissionJob)) == 2
+    assert "SEGUNDA" in j2.status_motivo and j2.status == "aguardando_aprovacao"
+    j2.status = "bloqueado"
+    emission.reprocessar(db, j2)
+    db.commit()
+    assert "SEGUNDA" in j2.status_motivo and j2.status == "aguardando_aprovacao"
+    # descartar a segunda não abre caminho para emitir direto
+    emission.descartar(db, j2)
+    db.commit()
+    assert clicar("ex4")["st"] == "aprovacao"
+    j4 = db.scalar(select(EmissionJob).order_by(EmissionJob.created_at.desc()).limit(1))
+    emission.descartar(db, j4)
+    # cancelada na prefeitura (evento fiscal): também espera aprovação
+    j1.status, j1.status_motivo = "cancelado", None
+    db.commit()
+    r = clicar("ex5")
+    assert r["st"] == "aprovacao" and "cancelada na prefeitura" in r["motivo"]
+    assert _transmitir(db) is None
+
+
+def test_cancelada_por_outro_caminho_tambem_espera_aprovacao(db):
+    ctx = _ctx(db, criar_cenario(db, "Empresa A", EMISSOR))
+    j = db.get(EmissionJob, ep.processar_pedido(db, ctx, _pedido("ex1"))["pd-nf-teste1"]["job"])
+    assert _transmitir(db).status == "autorizado"
+    j.origem, j.status = "avulsa", "cancelado"
+    db.commit()
+    r = ep.processar_pedido(db, ctx, _pedido("ex2"), clique_novo=True)["pd-nf-teste1"]
+    assert r["st"] == "aprovacao" and "cancelada na prefeitura" in r["motivo"]

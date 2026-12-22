@@ -907,7 +907,15 @@ def reprocessar(db: Session, job: EmissionJob) -> dict:
                              + "; ".join(f"{p['mensagem']} (em {p['onde_rotulo']})" for p in pend))[:600]
     else:
         job.status, job.status_motivo = "aguardando_aprovacao", "Reprocessado — confira e aprove"
+    _manter_aviso(job)
     return {"correcoes": correcoes, "pendencias": pend}
+
+
+def _manter_aviso(job: EmissionJob) -> None:
+    """Segunda via pedida pelo painel: o aviso de nota já emitida/cancelada não some ao reprocessar ou trocar o serviço."""
+    aviso = ((job.snapshot or {}).get("painel") or {}).get("aviso")
+    if aviso:
+        job.status_motivo = "; ".join(x for x in (aviso, job.status_motivo) if x)[:600]
 
 
 def trocar_servico(db: Session, job: EmissionJob, service_id) -> None:
@@ -937,6 +945,7 @@ def trocar_servico(db: Session, job: EmissionJob, service_id) -> None:
                              + "; ".join(f"{p['mensagem']} (em {p['onde_rotulo']})" for p in pend))[:600]
     else:
         job.status, job.status_motivo = "aguardando_aprovacao", f"Serviço trocado para {serv.nome}: confira e aprove"[:600]
+    _manter_aviso(job)
 
 
 def _reprocessar_dfe(db: Session, job: EmissionJob) -> dict:
