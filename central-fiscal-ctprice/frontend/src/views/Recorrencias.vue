@@ -8,7 +8,7 @@ import Aviso from '../components/Aviso.vue'
 import Icon from '../components/Icon.vue'
 import StatusChip from '../components/StatusChip.vue'
 import { useEmissores } from '../comum'
-import { MEIOS_PAG, brl, competenciaBR, dataBR, paraDecimal } from '../format'
+import { MEIOS_PAG, brl, competenciaBR, dataBR, lerNumero, paraDecimal } from '../format'
 import { avisar, falha, moduloDfe, pode } from '../store'
 
 const route = useRoute()
@@ -45,17 +45,18 @@ watch(() => form.issuer_id, v => { if (aberto.value) carregarRefs(v).catch(falha
 watch(() => [form.modelo, form.issuer_id], () => { carregarDocsModelo() })
 const ehDfe = computed(() => form.modelo && form.modelo !== 'NFSE')
 const ehMercadoria = computed(() => MERCADORIA.includes(form.modelo))
-function novoItem() { return { product_id: '', quantidade: '1', valor_unitario: '' } }
+function novoItem() { return { product_id: '', quantidade: '1', valor_unitario: '', desconto: '' } }
 const docBase = ref('')
 async function usarDocumento() {
   if (!docBase.value) return
   try {
     const m = await api.get(`/api/recorrencias/modelo-de-documento/${docBase.value}`)
     const d = m.dados_dfe
+    form.dfeBase = d
     form.customer_id = m.customer_id || form.customer_id
     if (MERCADORIA.includes(form.modelo)) {
       form.itens = (d.itens || []).map((i: any) => ({ product_id: i.product_id, quantidade: fmtNum(i.quantidade),
-        valor_unitario: fmtNum(i.valor_unitario) }))
+        valor_unitario: fmtNum(i.valor_unitario), desconto: descontoTxt(i.desconto) }))
       Object.assign(form.pag, d.pagamento || { meio: '01' })
       form.natureza_operacao = d.natureza_operacao || form.natureza_operacao
       form.info_adicional = d.info_adicional || ''
@@ -65,17 +66,19 @@ async function usarDocumento() {
     avisar('Conteúdo copiado do documento. Confira e salve.')
   } catch (e) { falha(e) }
 }
-function fmtNum(v: any) { return v == null || v === '' ? '' : Number(v).toLocaleString('pt-BR', { maximumFractionDigits: 4 }) }
+function fmtNum(v: any) { return v == null || v === '' ? '' : Number(v).toLocaleString('pt-BR', { maximumFractionDigits: 10 }) }
+const descontoTxt = (v: any) => (Number(v || 0) ? fmtNum(v) : '')
 function dadosDfe() {
   const info = form.info_adicional || undefined
   if (!MERCADORIA.includes(form.modelo)) return { transporte: form.transporte, info_adicional: info }
-  const itens = form.itens.filter((i: any) => i.product_id).map((i: any) => {
-    const q = paraDecimal(i.quantidade), vu = i.valor_unitario ? paraDecimal(i.valor_unitario) : null
-    if (!q) throw new Error('Quantidade inválida em um dos itens')
-    if (i.valor_unitario && !vu) throw new Error('Valor unitário inválido em um dos itens')
-    return { product_id: i.product_id, quantidade: q, ...(vu ? { valor_unitario: vu } : {}) }
+  const itens = form.itens.filter((i: any) => i.product_id).map((i: any, n: number) => {
+    const q = lerNumero(i.quantidade, `Item ${n + 1}: quantidade`, 4), vu = lerNumero(i.valor_unitario, `Item ${n + 1}: valor unitário`)
+    const desc = lerNumero(i.desconto, `Item ${n + 1}: desconto`, 2)
+    if (!q) throw new Error(`Item ${n + 1}: informe a quantidade`)
+    return { product_id: i.product_id, quantidade: q, ...(vu ? { valor_unitario: vu } : {}), ...(desc ? { desconto: desc } : {}) }
   })
-  return { itens, pagamento: { meio: form.pag.meio, ...(form.pag.descricao ? { descricao: form.pag.descricao } : {}) },
+  // dfeBase: o que a tela não mostra (operação, finalidade, consumidor final, presença) continua como estava
+  return { ...form.dfeBase, itens, pagamento: { meio: form.pag.meio, ...(form.pag.descricao ? { descricao: form.pag.descricao } : {}) },
     natureza_operacao: form.natureza_operacao || undefined, info_adicional: info }
 }
 function editar(r?: any) {
@@ -83,14 +86,14 @@ function editar(r?: any) {
   docBase.value = ''
   Object.assign(form, {
     id: '', modelo: 'NFSE', issuer_id: filtro.issuer_id || emissores.value[0]?.id || '', customer_id: '', service_profile_id: '', external_id: '',
-    itens: [novoItem()], pag: { meio: '01', descricao: '' }, natureza_operacao: 'VENDA DE MERCADORIA', info_adicional: '', transporte: null,
+    dfeBase: d, itens: [novoItem()], pag: { meio: '01', descricao: '' }, natureza_operacao: 'VENDA DE MERCADORIA', info_adicional: '', transporte: null,
     descricao_complementar: '', valor: '', dia: 10, hora: '08:00', competencia_ref: 'atual', data_inicio: '', data_fim: '',
     status: 'ativa', modo: 'aprovacao', politica_dia_nao_util: 'emitir', politica_atraso: 'aprovacao', enviar_email: true,
   }, r ? { ...r, hora: r.hora.slice(0, 5), valor: Number(r.valor).toLocaleString('pt-BR', { minimumFractionDigits: 2 }),
             data_fim: r.data_fim || '', descricao_complementar: r.descricao_complementar || '',
             customer_id: r.customer_id || '', service_profile_id: r.service_profile_id || '',
             itens: d.itens?.length ? d.itens.map((i: any) => ({ product_id: i.product_id, quantidade: fmtNum(i.quantidade),
-              valor_unitario: fmtNum(i.valor_unitario) })) : [novoItem()],
+              valor_unitario: fmtNum(i.valor_unitario), desconto: descontoTxt(i.desconto) })) : [novoItem()],
             pag: { meio: d.pagamento?.meio || '01', descricao: d.pagamento?.descricao || '' },
             natureza_operacao: d.natureza_operacao || 'VENDA DE MERCADORIA', info_adicional: d.info_adicional || '',
             transporte: d.transporte || null } : {})
@@ -325,8 +328,9 @@ const POL: Record<string, string> = { emitir: 'Emite mesmo sem expediente', ante
           <div class="ct-field span-2"><label>Produto</label><select v-model="it.product_id" class="ct-select"><option value="">Selecione…</option>
             <option v-for="p in produtos" :key="p.id" :value="p.id">{{ p.codigo }} · {{ p.descricao }}{{ p.valor_unitario ? ' · ' + brl(p.valor_unitario) : '' }}</option></select></div>
           <div class="ct-field"><label>Quantidade</label><input v-model="it.quantidade" class="ct-input num" inputmode="decimal"></div>
-          <div class="ct-field"><label>Valor unitário (vazio = do produto)</label>
-            <div style="display:flex;gap:.5rem"><input v-model="it.valor_unitario" class="ct-input num" inputmode="decimal" placeholder="do cadastro">
+          <div class="ct-field"><label>Valor unitário (vazio = do produto)</label><input v-model="it.valor_unitario" class="ct-input num" inputmode="decimal" placeholder="do cadastro"></div>
+          <div class="ct-field"><label>Desconto do item</label>
+            <div style="display:flex;gap:.5rem"><input v-model="it.desconto" class="ct-input num" inputmode="decimal" placeholder="0,00">
               <button type="button" class="icone-btn" title="Remover item" :disabled="form.itens.length === 1" @click="form.itens.splice(n, 1)"><Icon nome="x" /></button></div></div>
         </div>
         <button type="button" class="ct-btn sm" @click="form.itens.push(novoItem())"><Icon nome="mais" />Item</button>

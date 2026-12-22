@@ -34,6 +34,8 @@ from ..models import (
 from ..models_fiscal import Product
 from ..security import hash_password, limpar_documento, new_token, token_hash
 from ..services import audit
+from ..services.numeros import NumeroAmbiguo, ler_numero, texto_numero
+from ..services.scheduling import valor_vigente
 from .common import to_dict
 
 log = logging.getLogger(__name__)
@@ -400,10 +402,10 @@ def executar_um(db: Session, ctx: Ctx, acao: str, dados: dict, *, aplicar: bool)
                 "enviar para emitir uma nota: GET /api/automacao/v1/requisitos", "avisos": [], "correcoes": [],
                 "orientacao": orientacao("ação desconhecida")}
     avisos: list[str] = []
-    dados = normalizar(acao, dados or {}, correcoes)
-    base = {"acao": acao, "_dados": dados}
+    base = {"acao": acao, "_dados": dados if isinstance(dados, dict) else {}}
     extra: dict = {}
     try:
+        dados = base["_dados"] = normalizar(acao, dados or {}, correcoes)
         fn = {"empresa.analisar": _empresa_analisar, "cliente.salvar": _cliente_salvar, "produto.salvar": _produto_salvar,
               "programacao.salvar": _programacao_salvar, "programacao.status": _programacao_status,
               "consultar.emissores": _consultar_emissores, "consultar.programacoes": _consultar_programacoes,
@@ -484,16 +486,16 @@ def _sem_acento(s: str) -> str:
 
 
 def _numero_br(v, campo: str, correcoes: list[str]):
-    """'R$ 1.500,00' -> '1500.00'. Só mexe quando o formato é inequívoco."""
+    """'R$ 1.500,00' -> '1500.00'. Só mexe quando o formato é inequívoco; '1.500' é recusado (mil ou um e meio?)."""
     if not isinstance(v, str):
         return v
-    s = v.strip().replace("R$", "").replace(" ", "")
-    if "," in s:
-        s = s.replace(".", "").replace(",", ".")
     try:
-        Decimal(s)
-    except InvalidOperation:
+        d = ler_numero(v)
+    except NumeroAmbiguo as e:
+        raise Falha(f"{campo}: {e}") from None
+    if d is None:
         return v
+    s = texto_numero(d)
     if s != v:
         correcoes.append(f"{campo}: '{v}' convertido para {s}")
     return s
@@ -774,7 +776,7 @@ def _programacao_salvar(db, ctx, d, aplicar, avisos):
         return out
     salvo = editar(r.id, body, ctx, db) if r else criar(body, ctx, db)
     regra = db.get(RecurrenceRule, uuid.UUID(str(salvo["id"])))
-    if novo_valor is not None and novo_valor != regra.valor:
+    if novo_valor is not None:
         _reajustar(db, ctx, regra, novo_valor, d.get("valor_desde"), avisos)
     out.update(id=str(regra.id), producao_autorizada=regra.producao_autorizada, proximas=_proximas(db, regra, em))
     if em.ambiente == "producao" and not regra.producao_autorizada:
@@ -803,8 +805,11 @@ def _reajustar(db, ctx, regra: RecurrenceRule, valor: Decimal, desde, avisos):
         vig = (dt.date.fromisoformat(str(desde)) if desde else _hoje()).replace(day=1)
     except ValueError:
         raise Falha("valor_desde: use AAAA-MM-DD") from None
-    a = db.scalar(select(RecurrenceAdjustment).where(RecurrenceAdjustment.rule_id == regra.id,
-                                                     RecurrenceAdjustment.vigente_desde == vig))
+    reajustes = list(db.scalars(select(RecurrenceAdjustment).where(RecurrenceAdjustment.rule_id == regra.id)))
+    # compara com o que vale hoje (já reajustado), não com o valor original da programação
+    if valor_vigente(regra.valor, [(a.vigente_desde, a.valor) for a in reajustes], vig) == valor:
+        return
+    a = next((x for x in reajustes if x.vigente_desde == vig), None)
     if a:
         a.valor = valor
     else:

@@ -6,7 +6,7 @@ import CtCard from '../../components/CtCard.vue'
 import Aviso from '../../components/Aviso.vue'
 import Icon from '../../components/Icon.vue'
 import { useEmissores } from '../../comum'
-import { AMBIENTE, UFS, brl, paraDecimal } from '../../format'
+import { AMBIENTE, UFS, brl, lerNumero } from '../../format'
 import { avisar, falha } from '../../store'
 
 /* CT-e (57), CT-e OS (67) e MDF-e (58), modal rodoviário. Os campos seguem fiscal/transporte/xml.py. */
@@ -36,7 +36,7 @@ const partes = computed(() => modelo.value === '57'
 
 const so = (t: string) => (t || '').replace(/\D/g, '')
 const chaves = (t: string) => (t || '').split(/[\s,;]+/).map(so).filter(Boolean)
-const dec = (t: string) => paraDecimal(t) ?? (t || '').replace(',', '.')
+const dec = (t: string, campo: string, casas = 2) => lerNumero(t, campo, casas) ?? ''
 const limpaPessoa = (p: any) => ({ ...p, documento: so(p.documento), ie: so(p.ie) || undefined,
   endereco: { ...p.endereco, cep: so(p.endereco.cep) } })
 
@@ -49,22 +49,22 @@ function corpo(): any {
       descarga: [{ cod: md.descarga.cod, nome: md.descarga.nome, ctes: chaves(md.descarga.ctes), nfes: chaves(md.descarga.nfes) }],
       veiculo: { ...md.veiculo, placa: md.veiculo.placa.toUpperCase(), renavam: md.veiculo.renavam || undefined },
       condutores: [{ nome: md.condutor.nome, cpf: so(md.condutor.cpf) }],
-      carga: { valor: dec(md.carga.valor), unid: md.carga.unid, qtd: md.carga.qtd.replace(',', '.') },
+      carga: { valor: dec(md.carga.valor, 'Valor da carga'), unid: md.carga.unid, qtd: dec(md.carga.qtd, 'Quantidade da carga', 4) },
       produto_predominante: { ...md.produto, ncm: so(md.produto.ncm) || undefined },
     }
   }
   const base: any = {
     cfop: so(cte.cfop), natureza: cte.natureza || undefined, mun_ini: { ...cte.mun_ini }, mun_fim: { ...cte.mun_fim },
-    valor_prestacao: dec(cte.valor_prestacao), rntrc: so(cte.rntrc),
-    icms: cte.icms.cst === '00' ? { cst: '00', base: dec(cte.icms.base), aliquota: cte.icms.aliquota.replace(',', '.') } : { cst: cte.icms.cst },
+    valor_prestacao: dec(cte.valor_prestacao, 'Valor da prestação'), rntrc: so(cte.rntrc),
+    icms: cte.icms.cst === '00' ? { cst: '00', base: dec(cte.icms.base, 'Base do ICMS'), aliquota: dec(cte.icms.aliquota, 'Alíquota do ICMS') } : { cst: cte.icms.cst },
   }
   if (modelo.value === '67') {
     return { ...base, tomador: limpaPessoa(cte.tomador), descricao_servico: cte.descricao_servico,
       placa: cte.placa.toUpperCase(), taf: so(cte.taf) || undefined }
   }
   return { ...base, toma: cte.toma, remetente: limpaPessoa(cte.remetente), destinatario: limpaPessoa(cte.destinatario),
-    carga: { valor: dec(cte.carga.valor), produto: cte.carga.produto,
-      quantidades: cte.carga.qtd ? [{ unid: cte.carga.unid, tipo: cte.carga.tipo, qtd: cte.carga.qtd.replace(',', '.') }] : [] },
+    carga: { valor: dec(cte.carga.valor, 'Valor da carga'), produto: cte.carga.produto,
+      quantidades: cte.carga.qtd ? [{ unid: cte.carga.unid, tipo: cte.carga.tipo, qtd: dec(cte.carga.qtd, 'Quantidade da carga', 4) }] : [] },
     nfes: chaves(cte.nfes) }
 }
 

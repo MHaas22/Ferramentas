@@ -7,7 +7,7 @@ import Modal from '../../components/Modal.vue'
 import Aviso from '../../components/Aviso.vue'
 import Icon from '../../components/Icon.vue'
 import { useEmissores } from '../../comum'
-import { brl, dataHoraBR, documentoBR, paraDecimal } from '../../format'
+import { brl, dataHoraBR, documentoBR, lerNumero } from '../../format'
 import { avisar, falha, pode } from '../../store'
 
 const router = useRouter()
@@ -40,9 +40,10 @@ async function manifestar() {
   } catch (e) { falha(e) }
 }
 async function devolver() {
-  const itens = Object.entries(dev.qtd).filter(([, q]) => q).map(([id, q]) => ({ received_item_id: id, quantidade: paraDecimal(q) || q.replace(',', '.') }))
-  if (!itens.length) return falha('Informe a quantidade de ao menos um item')
   try {
+    const itens = Object.entries(dev.qtd).filter(([, q]) => (q || '').trim())
+      .map(([id, q]) => ({ received_item_id: id, quantidade: lerNumero(q, 'Quantidade', 4) }))
+    if (!itens.length) return falha('Informe a quantidade de ao menos um item')
     await api.post(`/api/recebidos/${det.value.id}/devolucao`, { cfop: dev.cfop, natureza: dev.natureza, itens })
     avisar('Espelho de devolução criado como rascunho — exige revisão fiscal.'); det.value = null; router.push('/dfe/documentos')
   } catch (e) { falha(e) }

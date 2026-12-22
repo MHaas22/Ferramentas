@@ -161,17 +161,21 @@ function corpo(customer_id = av.customer_id, valorTxt = av.valor) {
     competencia: av.competencia + '-01', descricao_complementar: av.descricao_complementar || null }
 }
 async function simular() { try { sim.value = await api.post('/api/emissoes/simular', corpo()) } catch (e) { falha(e) } }
+const criando = ref(false)  // o segundo clique, antes de o primeiro terminar, criaria a nota de novo
 async function criarAvulsa() {
+  if (criando.value) return
+  criando.value = true
   try {
     const j = await api.post('/api/emissoes/avulsa', corpo())
     if (j.status === 'rascunho') await api.post(`/api/emissoes/${j.id}/enviar-para-aprovacao`)
     avisar('Emissão criada e enviada para aprovação.'); sim.value = null
     filtro.status = 'aguardando_aprovacao,rascunho'; router.push('/emissoes')
-  } catch (e) { falha(e) }
+  } catch (e) { falha(e) } finally { criando.value = false }
 }
 const envio = reactive({ feito: 0, total: 0 })
 async function criarLote() {
-  if (envio.total) return
+  if (criando.value) return
+  criando.value = true
   try {
     const itens = Object.entries(lote).filter(([, v]) => v.marcado).map(([id, v]) => corpo(id, v.valor || av.valor))
     if (!itens.length) return falha('Marque ao menos um tomador')
@@ -179,7 +183,7 @@ async function criarLote() {
     Object.assign(envio, { feito: 0, total: r.ids.length })
     for (const id of r.ids) { await api.post(`/api/emissoes/${id}/enviar-para-aprovacao`).catch(() => null); envio.feito++ }
     avisar(`${r.criados} emissão(ões) criada(s) e enviadas para aprovação.`); router.push('/emissoes')
-  } catch (e) { falha(e) } finally { Object.assign(envio, { feito: 0, total: 0 }) }
+  } catch (e) { falha(e) } finally { criando.value = false; Object.assign(envio, { feito: 0, total: 0 }) }
 }
 const SITUACAO_EVENTO: Record<string, string> = {
   pendente: 'Aguardando envio', registrado: 'Homologado (NFS-e cancelada)', rejeitado: 'Recusado',
@@ -260,7 +264,7 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
       </div>
       <div v-if="modo === 'avulsa'" class="ct-actions">
         <button class="ct-btn" :disabled="!av.customer_id || !av.service_profile_id" @click="simular"><Icon nome="olho" />Simular e validar</button>
-        <button class="ct-btn ct-btn--primary" :disabled="!sim?.valido" @click="criarAvulsa"><Icon nome="check" />Enviar para aprovação</button>
+        <button class="ct-btn ct-btn--primary" :disabled="!sim?.valido || criando" @click="criarAvulsa"><Icon nome="check" />Enviar para aprovação</button>
       </div>
       <template v-else>
         <div class="ct-table-wrap mb-4"><table class="ct-table">
@@ -270,7 +274,7 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
             <td class="n"><input v-model="lote[c.id].valor" class="ct-input num" style="min-height:38px;max-width:150px" inputmode="decimal" placeholder="0,00"></td></tr>
             <tr v-if="!tomadores.length"><td colspan="4" class="vazio">Nenhum tomador neste emissor.</td></tr></tbody>
         </table></div>
-        <div class="ct-actions"><button class="ct-btn ct-btn--primary" :disabled="!av.service_profile_id || !!envio.total" @click="criarLote"><Icon nome="check" />{{ envio.total ? `Enviando ${envio.feito} de ${envio.total}…` : 'Criar lote e enviar para aprovação' }}</button></div>
+        <div class="ct-actions"><button class="ct-btn ct-btn--primary" :disabled="!av.service_profile_id || criando" @click="criarLote"><Icon nome="check" />{{ envio.total ? `Enviando ${envio.feito} de ${envio.total}…` : 'Criar lote e enviar para aprovação' }}</button></div>
         <progress v-if="envio.total" class="w-full mt-2" :value="envio.feito" :max="envio.total" aria-label="Envio do lote para aprovação"></progress>
       </template>
       <Aviso>A simulação monta a DPS de pré-visualização (número 0, sem assinatura) e não grava nada. Após aprovada, o worker numera, assina, valida e transmite.</Aviso>

@@ -11,7 +11,9 @@ Regras (decididas com a CT Price em 17/12/2026):
     última nota, serviço a escolher (ou só sugerido pelo CNAE), cadastro incompleto, certificado, travas de
     produção. Rejeição da Prefeitura/SEFIN também volta para aprovação (ver emission.aplicar_resultado);
   - o mesmo pedido lido de novo nunca cria outra nota (a nota do painel fica gravada no snapshot do job), e nada é
-    criado se já houver nota do mesmo emissor e tomador na competência (emitida por outro caminho);
+    criado se já houver nota do mesmo emissor e tomador na competência (emitida por outro caminho): o pedido passa a
+    acompanhar essa nota, que só se descarta na Central;
+  - pedido novo com valor ou tomador corrigido substitui a nota que ainda não foi transmitida;
   - nota DESCARTADA na Central (nunca transmitida) volta a ser criada só quando o analista clica de novo, isto é, com
     um pedido novo pelo conector; reler um pedido antigo nunca a recria (decisão de 22/12/2026);
   - nota JÁ EMITIDA ou CANCELADA na prefeitura, pedida de novo por um clique novo, vira outra emissão que nunca sai
@@ -24,6 +26,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import uuid
 from decimal import Decimal, InvalidOperation
 
 from sqlalchemy import select
@@ -33,9 +36,10 @@ from ..models import AuditLog, Certificate, Customer, EmissionJob, FiscalDocumen
 from ..security import limpar_documento
 from . import audit
 from .dps import leiaute, validar_snapshot
-from .emission import DESCARTADO, AcaoInvalida, descartar, montar_snapshot, travas, tz
+from .emission import DESCARTADO, AcaoInvalida, descartar, montar_snapshot, travar_competencia, travas, tz
 
 ORIGEM = "painel"
+ACOMPANHA = "painel.acompanha"  # auditoria: pedido do painel que acompanha nota criada por outro caminho
 EMITINDO = {"pendente", "transmitindo", "resultado_incerto", "processando"}
 NA_APROVACAO = {"aguardando_aprovacao", "rascunho", "bloqueado", "rejeitado"}
 
@@ -87,15 +91,57 @@ def _descartada(job: EmissionJob) -> bool:
     return job.status == "cancelado" and job.status_motivo == DESCARTADO
 
 
-def _job_da_nota(db: Session, tenant_id, nota_id: str, comp: dt.date, pedido_id: str) -> EmissionJob | None:
-    """O job da nota na competência: o criado por este pedido; senão o mais recente, com os descartados por último
-    (descartar a segunda via não pode esconder a NFS-e que já saiu)."""
+def _ordem(j: EmissionJob):
+    return (not _descartada(j), j.created_at)
+
+
+def _job_da_nota(db: Session, tenant_id, n: dict, comp: dt.date, pedido_id: str) -> tuple[EmissionJob | None, bool]:
+    """(job da nota na competência, se é deste pedido): o criado por este pedido; senão o de outro caminho que ele
+    acompanha; senão o mais recente, com os descartados por último (descartar a segunda via não pode esconder a
+    NFS-e que já saiu); senão a nota viva do mesmo emissor e tomador, criada por outro caminho."""
+    nota_id = str(n.get("id") or "")
     jobs = [j for j in db.scalars(select(EmissionJob).where(EmissionJob.tenant_id == tenant_id,
                                                             EmissionJob.origem == ORIGEM,
                                                             EmissionJob.competencia == comp))
             if ((j.snapshot or {}).get("painel") or {}).get("nota") == nota_id]
     deste = [j for j in jobs if j.snapshot["painel"].get("pedido") == pedido_id]
-    return max(deste or jobs, key=lambda j: (not _descartada(j), j.created_at), default=None)
+    if deste:
+        return max(deste, key=_ordem), True
+    regs = db.scalars(select(AuditLog).where(AuditLog.tenant_id == tenant_id, AuditLog.acao == ACOMPANHA,
+                                             AuditLog.detalhes["nota"].as_string() == nota_id,
+                                             AuditLog.detalhes["comp"].as_string() == f"{comp:%Y-%m}"))
+    seguidos = [(r.detalhes["pedido"], db.get(EmissionJob, uuid.UUID(r.entidade_id))) for r in regs]
+    meus = [j for p, j in seguidos if p == pedido_id and j is not None]
+    if meus and not _descartada(max(meus, key=_ordem)):
+        return max(meus, key=_ordem), True
+    todos = jobs + [j for _, j in seguidos if j is not None]
+    if meus or not todos:
+        outro = _outro_do_cadastro(db, tenant_id, n, comp)
+        if outro is not None:
+            return outro, bool(meus)
+    if meus:
+        return max(meus, key=_ordem), True
+    return max(todos, key=_ordem, default=None), False
+
+
+def _outro_do_cadastro(db: Session, tenant_id, n: dict, comp: dt.date) -> EmissionJob | None:
+    """_outro_job a partir do CNPJ do emissor e do documento do tomador que vieram do painel (não cadastra nada)."""
+    cnpj, doc = limpar_documento(str(n.get("cnpj") or "")), _documento_tomador(n)
+    issuer = db.scalar(select(Issuer).where(Issuer.tenant_id == tenant_id, Issuer.cnpj == cnpj)) if cnpj else None
+    cust = db.scalar(select(Customer).where(Customer.tenant_id == tenant_id, Customer.issuer_id == issuer.id,
+                                            Customer.documento == doc)) if issuer and doc else None
+    return _outro_job(db, issuer, cust, comp) if cust else None
+
+
+def _acompanhar_outro(db: Session, ctx, job: EmissionJob, nota_id: str, comp: dt.date, pedido_id: str) -> None:
+    """Grava (uma vez) que o pedido acompanha a nota de outro caminho: se ela for descartada na Central, reler o
+    pedido não pode criar outra."""
+    det = {"pedido": pedido_id, "nota": nota_id, "comp": f"{comp:%Y-%m}"}
+    ja = db.scalars(select(AuditLog).where(AuditLog.tenant_id == ctx.tenant_id, AuditLog.acao == ACOMPANHA,
+                                           AuditLog.entidade_id == str(job.id)))
+    if not any(r.detalhes == det for r in ja):
+        audit.registrar(db, ACOMPANHA, tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="emission_job",
+                        entidade_id=job.id, detalhes=det)
 
 
 def _outro_job(db: Session, issuer: Issuer, cust: Customer, comp: dt.date) -> EmissionJob | None:
@@ -103,6 +149,7 @@ def _outro_job(db: Session, issuer: Issuer, cust: Customer, comp: dt.date) -> Em
     return db.scalar(select(EmissionJob).where(EmissionJob.tenant_id == issuer.tenant_id,
                                                EmissionJob.issuer_id == issuer.id, EmissionJob.customer_id == cust.id,
                                                EmissionJob.modelo == "NFSE", EmissionJob.competencia == comp,
+                                               EmissionJob.ambiente == issuer.ambiente,
                                                EmissionJob.origem != ORIGEM, EmissionJob.status != "cancelado")
                      .order_by(EmissionJob.created_at.desc()).limit(1))
 
@@ -112,6 +159,7 @@ def _cancelada_outro_caminho(db: Session, issuer: Issuer, cust: Customer, comp: 
     jobs = db.scalars(select(EmissionJob).where(EmissionJob.tenant_id == issuer.tenant_id,
                                                 EmissionJob.issuer_id == issuer.id, EmissionJob.customer_id == cust.id,
                                                 EmissionJob.modelo == "NFSE", EmissionJob.competencia == comp,
+                                                EmissionJob.ambiente == issuer.ambiente,
                                                 EmissionJob.origem != ORIGEM, EmissionJob.status == "cancelado",
                                                 EmissionJob.document_id.is_not(None))
                       .order_by(EmissionJob.created_at.desc()))
@@ -170,8 +218,8 @@ def _certificado_ok(db: Session, issuer: Issuer) -> str | None:
     return None
 
 
-def _criar(db: Session, ctx, pedido: dict, n: dict, comp: dt.date, anterior: EmissionJob | None = None) -> EmissionJob:
-    """`anterior` = NFS-e já emitida ou cancelada desta mesma nota do painel: a nova só sai com aprovação manual."""
+def _cadastros(db: Session, ctx, n: dict) -> tuple[Issuer, Customer]:
+    """Emissor e tomador da nota; o tomador que falta é cadastrado pela Receita (com commit)."""
     cnpj = limpar_documento(str(n.get("cnpj") or ""))
     issuer = db.scalar(select(Issuer).where(Issuer.tenant_id == ctx.tenant_id, Issuer.cnpj == cnpj)) if cnpj else None
     if issuer is None:
@@ -193,6 +241,12 @@ def _criar(db: Session, ctx, pedido: dict, n: dict, comp: dt.date, anterior: Emi
             select(Customer).where(Customer.issuer_id == issuer.id, Customer.documento == doc))
         if cust is None:
             raise _Pendente(f"tomador {doc} não cadastrado")
+    return issuer, cust
+
+
+def _criar(db: Session, ctx, pedido: dict, n: dict, comp: dt.date, issuer: Issuer, cust: Customer,
+           anterior: EmissionJob | None = None) -> EmissionJob:
+    """`anterior` = NFS-e já emitida ou cancelada desta mesma nota do painel: a nova só sai com aprovação manual."""
     hoje = utcnow().astimezone(tz()).date()
     if comp > hoje.replace(day=1):
         raise _Pendente(f"competência {comp:%m/%Y} ainda não começou")
@@ -244,7 +298,7 @@ def _criar(db: Session, ctx, pedido: dict, n: dict, comp: dt.date, anterior: Emi
 
 
 def _situacao(db: Session, job: EmissionJob) -> dict:
-    out = {"job": str(job.id), "status_central": job.status}
+    out = {"job": str(job.id), "status_central": job.status, "valor": job.valor}  # o valor que vale é o da Central
     if job.status == "autorizado":
         doc = db.get(FiscalDocument, job.document_id) if job.document_id else None
         out.update(st="emitida", numero=(doc.numero_nfse if doc else None), chave=(doc.chave_acesso if doc else None))
@@ -255,6 +309,30 @@ def _situacao(db: Session, job: EmissionJob) -> dict:
         out.update(st="descartada", motivo=_motivo_desistencia(por) if por else job.status_motivo)
     else:
         out.update(st="aprovacao", motivo=job.status_motivo)
+    return out
+
+
+def _diferencas(job: EmissionJob, n: dict) -> list[str]:
+    """O que mudou no painel (valor, tomador) em relação à nota que está na Central."""
+    difs = []
+    try:
+        valor = _valor(n.get("valor"))
+        if valor != Decimal(job.valor):
+            difs.append(f"valor no painel {_brl(valor)}, na Central {_brl(job.valor)}")
+    except _Pendente:
+        pass
+    doc, atual = _documento_tomador(n), ((job.snapshot or {}).get("customer") or {}).get("documento")
+    if doc and atual and doc != atual and all(x.isdigit() and len(x) in (11, 14) for x in (doc, atual)):
+        difs.append(f"tomador no painel {doc}, na Central {atual}")
+    return difs
+
+
+def _situacao_no_painel(db: Session, job: EmissionJob, n: dict) -> dict:
+    """Situação do job, avisando quando a nota do painel ficou diferente da que está na Central."""
+    out = _situacao(db, job)
+    difs = _diferencas(job, n) if out["st"] != "descartada" else []
+    if difs:
+        out["motivo"] = "; ".join(x for x in (out.get("motivo"), "ATENÇÃO: " + "; ".join(difs)) if x)
     return out
 
 
@@ -273,13 +351,20 @@ def desistir_notas(db: Session, ctx, pedido: dict, ids: list[str]) -> dict:
     """Desiste das notas indicadas que ainda não foram transmitidas; devolve a situação de todas as do pedido."""
     recusas: dict[str, str] = {}
     por = (ctx.user.nome or "").strip()
+    notas = {str(n.get("id") or ""): n for n in pedido.get("notas") or []}
     for nid in ids:
         try:
-            job = _job_da_nota(db, ctx.tenant_id, nid, _competencia(pedido.get("comp")), str(pedido.get("id") or ""))
+            job, _ = _job_da_nota(db, ctx.tenant_id, notas.get(nid) or {"id": nid}, _competencia(pedido.get("comp")),
+                                  str(pedido.get("id") or ""))
         except _Pendente:
             job = None
         if job is not None:
             db.refresh(job, with_for_update=True)  # o worker pode estar pegando a nota agora
+            if job.origem != ORIGEM and job.status not in ("cancelado", "autorizado"):
+                db.rollback()
+                recusas[nid] = ("esta nota não foi criada pelo painel (avulsa ou programação) e continua valendo: "
+                                "para desistir, descarte-a na Central")
+                continue
             if job.status != "cancelado":
                 try:
                     descartar(db, job)
@@ -300,16 +385,55 @@ def desistir_notas(db: Session, ctx, pedido: dict, ids: list[str]) -> dict:
     return res
 
 
-def _recriar(job: EmissionJob, pedido: dict) -> bool:
-    """Nota encerrada (descartada, emitida ou cancelada na prefeitura) por outro pedido: o clique novo cria outra."""
-    return job.status in ("autorizado", "cancelado") and job.snapshot["painel"].get("pedido") != str(pedido.get("id") or "")
+def _substituivel(job: EmissionJob, n: dict) -> bool:
+    """Nota do painel ainda não transmitida, com valor ou tomador já corrigido no painel."""
+    return job.origem == ORIGEM and (job.status in NA_APROVACAO or job.status == "pendente") and bool(_diferencas(job, n))
+
+
+def _precisa_criar(job: EmissionJob | None, deste: bool, n: dict, clique_novo: bool) -> bool:
+    """Sem nota ainda; ou clique novo sobre nota de outro pedido, já encerrada (descartada, emitida ou cancelada na
+    prefeitura) ou ainda não transmitida e com dados corrigidos."""
+    if job is None:
+        return True
+    return clique_novo and not deste and (job.status in ("autorizado", "cancelado") or _substituivel(job, n))
+
+
+def _nota_do_pedido(db: Session, ctx, pedido: dict, n: dict, comp: dt.date, clique_novo: bool) -> EmissionJob:
+    """A emissão da nota: a que já existe ou uma nova, criada uma vez só mesmo com pedidos simultâneos."""
+    pid, nid = str(pedido.get("id") or ""), str(n.get("id") or "")
+    job, deste = _job_da_nota(db, ctx.tenant_id, n, comp, pid)
+    if _precisa_criar(job, deste, n, clique_novo):
+        issuer, cust = _cadastros(db, ctx, n)
+        travar_competencia(db, issuer.id, cust.id, comp)
+        db.expire_all()  # outro pedido pode ter criado a nota enquanto este esperava a trava
+        job, deste = _job_da_nota(db, ctx.tenant_id, n, comp, pid)
+        if _precisa_criar(job, deste, n, clique_novo):
+            if job is not None and _substituivel(job, n):
+                db.refresh(job, with_for_update=True)  # o worker pode estar pegando a nota agora
+                difs = _diferencas(job, n)
+                try:
+                    descartar(db, job)
+                except AcaoInvalida:  # já está sendo transmitida: fica a que está, com o aviso da diferença
+                    return job
+                audit.registrar(db, "painel.substituida", tenant_id=ctx.tenant_id, user_id=ctx.user.id, ip=ctx.ip,
+                                entidade="emission_job", entidade_id=job.id,
+                                detalhes={"pedido": pid, "nota": nid, "diferencas": difs})
+                db.flush()
+                job, _ = _job_da_nota(db, ctx.tenant_id, n, comp, pid)
+            job = _criar(db, ctx, pedido, n, comp, issuer, cust,
+                         job if job is not None and not _descartada(job) else None)
+    if job.origem != ORIGEM:
+        _acompanhar_outro(db, ctx, job, nid, comp, pid)
+    return job
 
 
 def processar_pedido(db: Session, ctx, pedido: dict, *, clique_novo: bool = False) -> dict:
     """Cria (uma vez) a emissão de cada nota do pedido e devolve a situação de cada uma.
 
     Idempotente: ler o mesmo pedido de novo só atualiza a situação. `clique_novo` = pedido que a Central nunca viu,
-    vindo do clique do analista: só ele cria de novo a nota descartada (sai normalmente) ou a já emitida/cancelada (só com aprovação manual)."""
+    vindo do clique do analista: só ele cria de novo a nota
+    descartada (sai normalmente) ou a já emitida/cancelada (só com aprovação manual), e só ele troca a que ainda não
+    foi transmitida quando o valor ou o tomador foi corrigido."""
     res: dict[str, dict] = {}
     desistidas = _desistencias(db, ctx.tenant_id, pedido)
     for n in pedido.get("notas") or []:
@@ -322,16 +446,13 @@ def processar_pedido(db: Session, ctx, pedido: dict, *, clique_novo: bool = Fals
             if n.get("tipo") != "servicos":
                 raise _Pendente("NF-e de venda ainda não sai automaticamente pelo painel: emita pela Central")
             comp = _competencia(pedido.get("comp"))
-            job = _job_da_nota(db, ctx.tenant_id, nid, comp, str(pedido.get("id") or ""))
-            if job is None or (clique_novo and _recriar(job, pedido)):
-                job = _criar(db, ctx, pedido, n, comp, job if job is not None and not _descartada(job) else None)
+            job = _nota_do_pedido(db, ctx, pedido, n, comp, clique_novo)
             db.commit()
-            res[nid] = base | _situacao(db, job)
+            res[nid] = base | _situacao_no_painel(db, job, n)
         except _Pendente as e:
             db.rollback()
             res[nid] = base | {"st": "pendente", "motivo": str(e)}
     return res
-
 
 
 def consultar_pedido(db: Session, ctx, pedido: dict) -> dict:
@@ -342,14 +463,14 @@ def consultar_pedido(db: Session, ctx, pedido: dict) -> dict:
         nid = str(n.get("id") or "")
         base = {"empresa": n.get("empresa") or n.get("prestador") or n.get("cnpj"), "valor": n.get("valor")}
         try:
-            job = _job_da_nota(db, ctx.tenant_id, nid, _competencia(pedido.get("comp")), str(pedido.get("id") or ""))
+            job, _ = _job_da_nota(db, ctx.tenant_id, n, _competencia(pedido.get("comp")), str(pedido.get("id") or ""))
         except _Pendente as e:
             res[nid] = base | {"st": "pendente", "motivo": str(e)}
             continue
         if job is None and nid in desistidas:
             res[nid] = base | {"st": "descartada", "motivo": _motivo_desistencia(desistidas[nid])}
             continue
-        res[nid] = base | (_situacao(db, job) if job else
+        res[nid] = base | (_situacao_no_painel(db, job, n) if job else
                            {"st": "pendente", "motivo": "a Central ainda não recebeu esta nota: execute de novo"})
     return res
 

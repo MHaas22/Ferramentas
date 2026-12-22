@@ -12,6 +12,26 @@ export function paraDecimal(txt: string): string | null {
   return `${i}.${(d + '00').slice(0, 2)}`
 }
 
+/** Quantidade, preço ou alíquota com até `casas` decimais. "1.500" é recusado: pode ser mil e quinhentos ou um e meio. */
+export function paraNumero(txt: string, casas = 10): string | null {
+  const real = /R\$/.test(txt || '')
+  let s = (txt || '').replace(/R\$|\s/g, '')
+  if (s.includes(',')) {
+    if (!/^(\d+|\d{1,3}(\.\d{3})+),\d+$/.test(s)) return null
+    s = s.replace(/\./g, '').replace(',', '.')
+  } else if (/^[1-9]\d{0,2}\.\d{3}$/.test(s) && !real) return null
+  else if (/^[1-9]\d{0,2}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '')
+  return /^\d+(\.\d+)?$/.test(s) && (s.split('.')[1] || '').length <= casas ? s : null
+}
+
+/** Como paraNumero, mas explica o erro. Campo vazio devolve null, para a tela decidir se é obrigatório. */
+export function lerNumero(txt: string, campo: string, casas = 10): string | null {
+  if (!(txt || '').trim()) return null
+  const v = paraNumero(txt, casas)
+  if (v === null) throw new Error(`${campo}: "${txt}" não é um número válido. Use 1500 ou 1.500,00 para mil e quinhentos e 1,5 para um e meio.`)
+  return v
+}
+
 export const dataBR = (iso?: string | null) => {
   if (!iso) return '—'
   const d = iso.length <= 10 ? new Date(iso + 'T12:00:00') : new Date(iso)

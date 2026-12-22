@@ -6,7 +6,7 @@ import CtCard from '../../components/CtCard.vue'
 import Aviso from '../../components/Aviso.vue'
 import Icon from '../../components/Icon.vue'
 import { useEmissores } from '../../comum'
-import { AMBIENTE, MEIOS_PAG, brl, paraDecimal } from '../../format'
+import { AMBIENTE, MEIOS_PAG, brl, lerNumero, paraDecimal, paraNumero } from '../../format'
 import { avisar, falha } from '../../store'
 
 const router = useRouter()
@@ -30,7 +30,8 @@ watch(() => f.modelo, m => { if (m === '65') { f.ind_final = '1'; f.finalidade =
 const emissor = computed(() => emissores.value.find(e => e.id === f.issuer_id))
 const prod = (id: string) => produtos.value.find(p => p.id === id)
 const subtotal = computed(() => itens.value.reduce((s, i) => {
-  const q = Number(paraDecimal(i.quantidade) || 0), v = Number(paraDecimal(i.valor_unitario) || prod(i.product_id)?.valor_unitario || 0)
+  const q = Number(paraNumero(i.quantidade) || 0)
+  const v = Number(i.valor_unitario ? paraNumero(i.valor_unitario) || 0 : prod(i.product_id)?.valor_unitario || 0)
   return s + q * v - Number(paraDecimal(i.desconto) || 0)
 }, 0))
 
@@ -38,11 +39,13 @@ async function criar() {
   try {
     const corpo = {
       ...f, customer_id: f.customer_id || null, info_adicional: f.info_adicional || null,
-      itens: itens.value.filter(i => i.product_id).map(i => ({
-        product_id: i.product_id, quantidade: paraDecimal(i.quantidade) || i.quantidade.replace(',', '.'),
-        valor_unitario: i.valor_unitario ? paraDecimal(i.valor_unitario) : null, desconto: paraDecimal(i.desconto) || '0' })),
+      itens: itens.value.filter(i => i.product_id).map((i, n) => ({
+        product_id: i.product_id, quantidade: lerNumero(i.quantidade, `Item ${n + 1}: quantidade`, 4),
+        valor_unitario: lerNumero(i.valor_unitario, `Item ${n + 1}: valor unitário`),
+        desconto: lerNumero(i.desconto, `Item ${n + 1}: desconto`, 2) || '0' })),
       pagamentos: pags.value.map(p => ({ meio: p.meio, valor: p.meio === '90' ? '0' : paraDecimal(p.valor) })),
     }
+    if (corpo.itens.some((i: any) => !i.quantidade)) return falha('Informe a quantidade de cada item')
     if (corpo.pagamentos.some((p: any) => p.valor === null)) return falha('Informe o valor de cada pagamento')
     res.value = await api.post('/api/dfe', corpo)
     avisar(res.value.status_motivo ? 'Rascunho criado com pendências de cálculo.' : 'Rascunho criado e tributos calculados.', res.value.status_motivo ? 'erro' : 'ok')
