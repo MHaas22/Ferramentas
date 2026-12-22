@@ -134,6 +134,14 @@ def _empresas(db: Session, user: User) -> list[tuple[Tenant, Membership]]:
             if HIERARQUIA[m.role] >= HIERARQUIA["fiscal"] and permitido(m.role, m.permissoes, "POST", "/api/emissoes")]
 
 
+def _form_action() -> str:
+    """O navegador aplica o form-action também ao 302 que segue o POST: sem os hosts de retorno (os mesmos aceitos no
+    cadastro), o login é aceito mas a volta ao Claude é bloqueada em silêncio."""
+    hosts = [h.strip().lower() for h in get_settings().conector_redirect_hosts.split(",") if h.strip()]
+    return " ".join(["'self'"] + [o for h in hosts for o in (
+        ("http://localhost:*", "http://127.0.0.1:*") if h == "localhost" else (f"https://{h}", f"https://*.{h}"))])
+
+
 def _pagina(p: dict, erro: str | None = None, email: str = "", empresas: list | None = None) -> HTMLResponse:
     esc = lambda v: html.escape(str(v or ""), quote=True)  # noqa: E731
     ocultos = "".join(f'<input type="hidden" name="{k}" value="{esc(p.get(k))}">' for k in CAMPOS_AUTH)
@@ -159,7 +167,8 @@ font-size:15px;font-weight:600;cursor:pointer}}.erro{{background:#fdecec;color:#
 {sel}<button type="submit">Entrar e autorizar</button></form></body></html>"""
     return HTMLResponse(corpo, status_code=200,
                         headers={"Cache-Control": "no-store", "Content-Security-Policy":
-                                 "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"})
+                                 f"default-src 'none'; style-src 'unsafe-inline'; form-action {_form_action()}; "
+                                 "frame-ancestors 'none'"})
 
 
 @router.get("/oauth/authorize", include_in_schema=False)
