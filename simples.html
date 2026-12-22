@@ -474,7 +474,9 @@
         err.fatal = ["SEM_CONFIG", "SEM_CHAVE", "CHAVE_INVALIDA", "COTA_ESGOTADA", "ORIGEM"].includes(body.codigo);
         throw err;
       }
-      return classify(cnpj, body.dados || {});
+      const res = classify(cnpj, body.dados || {});
+      if (body.dados && body.dados.aviso) res.detalhe = `${res.detalhe} ${body.dados.aviso}`;
+      return res;
     }
     // Consulta com cache e novas tentativas quando o limite é atingido.
     async function lookup(cnpj, onWait) {
