@@ -15,7 +15,7 @@ from decimal import Decimal
 
 from sqlalchemy import (
     Boolean, CheckConstraint, Date, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, LargeBinary,
-    Numeric, String, Text, UniqueConstraint, func,
+    Numeric, String, Text, UniqueConstraint, func, text,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -376,7 +376,9 @@ class DfeEvent(TimestampMixin, Base):
     __tablename__ = "dfe_events"
     __table_args__ = (
         ForeignKeyConstraint(["tenant_id", "document_id"], ["dfe_documents.tenant_id", "dfe_documents.id"], ondelete="RESTRICT"),
-        UniqueConstraint("document_id", "tipo_evento", "n_seq", name="uq_dfe_evento"),
+        # evento recusado não ocupa a sequência: o pedido corrigido usa o mesmo número
+        Index("uq_dfe_evento", "document_id", "tipo_evento", "n_seq", unique=True,
+              postgresql_where=text("status <> 'rejeitado'")),
         CheckConstraint("status IN ('pendente','registrado','rejeitado','resultado_incerto')", name="ck_dfe_ev_status"),
     )
     id: Mapped[uuid.UUID] = PK()
@@ -391,6 +393,7 @@ class DfeEvent(TimestampMixin, Base):
     xmotivo: Mapped[str | None] = mapped_column(String(400))
     xml_path: Mapped[str | None] = mapped_column(String(400))
     xml_ret_path: Mapped[str | None] = mapped_column(String(400))
+    envios: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")  # vezes transmitido
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
 
 
@@ -415,6 +418,7 @@ class Inutilizacao(TimestampMixin, Base):
     cstat: Mapped[str | None] = mapped_column(String(4))
     xmotivo: Mapped[str | None] = mapped_column(String(400))
     xml_path: Mapped[str | None] = mapped_column(String(400))
+    envios: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")  # vezes transmitido
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
 
 
@@ -492,6 +496,7 @@ class Manifestacao(TimestampMixin, Base):
     xmotivo: Mapped[str | None] = mapped_column(String(400))
     xml_path: Mapped[str | None] = mapped_column(String(400))
     xml_ret_path: Mapped[str | None] = mapped_column(String(400))
+    envios: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")  # vezes transmitido
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
 
 

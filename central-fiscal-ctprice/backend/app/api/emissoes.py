@@ -281,9 +281,19 @@ def cancelar_nfse(jid: uuid.UUID, body: CancelIn, ctx: Ctx = Depends(tenant_ctx(
         raise HTTPException(409, "Somente NFS-e autorizada pode ser cancelada por evento")
     if j.ambiente == "producao" and ctx.role != "admin":
         raise HTTPException(403, "Cancelamento em produção exige administrador")
-    if db.scalar(select(FiscalEvent.id).where(FiscalEvent.document_id == doc.id, FiscalEvent.tipo == "cancelamento",
-                                              FiscalEvent.status.in_(("pendente", "registrado", "resultado_incerto")))):
-        raise HTTPException(409, "Já existe pedido de cancelamento para esta NFS-e")
+    aberto = db.scalar(select(FiscalEvent).where(
+        FiscalEvent.document_id == doc.id, FiscalEvent.tipo == "cancelamento",
+        FiscalEvent.status.in_(("pendente", "registrado", "resultado_incerto"))).with_for_update())
+    if aberto is not None:
+        from ..services.emission import evento_esgotado
+        if not evento_esgotado(aberto):
+            raise HTTPException(409, "Já existe pedido de cancelamento para esta NFS-e")
+        # ficou sem resposta: reenvia o MESMO pedido assinado (nunca um segundo pedido para a mesma nota)
+        aberto.status, aberto.resposta = "pendente", {"reaberto": True}
+        audit.registrar(db, "nfse.cancelamento_reenviado", tenant_id=ctx.tenant_id, user_id=ctx.user.id,
+                        entidade="fiscal_document", entidade_id=doc.id)
+        db.commit()
+        return to_dict(aberto)
     ev = FiscalEvent(tenant_id=ctx.tenant_id, document_id=doc.id, tipo="cancelamento", codigo_evento="101101",
                      codigo_motivo=body.codigo_motivo, motivo=body.motivo, created_by=ctx.user.id)
     db.add(ev)

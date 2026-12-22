@@ -159,11 +159,10 @@ def _icms(parent, t: dict):
             _e(x, "modBC", ic.get("mod_bc", "3"))
             _o(x, "pRedBC", vun(ic["p_red_bc"]) if ic.get("p_red_bc") else None)
             _e(x, "vBC", m2(ic["v_bc"]))
-            _e(x, "pICMS", vun(ic["p_icms"]))
-            _e(x, "vICMSOp", m2(ic["v_icms_op"]))
-            _e(x, "pDif", vun(ic["p_dif"]))
-            _e(x, "vICMSDif", m2(ic["v_icms_dif"]))
-            _e(x, "vICMS", m2(ic["v_icms"]))
+            # no diferimento todos os campos são opcionais: vai o que a nota (ou a de origem, na devolução) tem
+            for tag, k, fmt in (("pICMS", "p_icms", vun), ("vICMSOp", "v_icms_op", m2), ("pDif", "p_dif", vun),
+                                ("vICMSDif", "v_icms_dif", m2), ("vICMS", "v_icms", m2)):
+                _o(x, tag, fmt(ic[k]) if ic.get(k) is not None else None)
     elif cst == "70":
         _proprio(x, ic, red_obrig=True)
         _st(x, ic)

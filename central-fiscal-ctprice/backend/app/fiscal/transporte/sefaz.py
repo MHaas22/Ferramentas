@@ -28,7 +28,7 @@ from ...models_fiscal import SimSefazRecord
 from ...services.dps import parse_seguro
 from .. import chave as chv
 from ..dsig import DS, AssinaturaInvalida, verificar
-from ..sefaz import FalhaTransitoriaSefaz, Retorno
+from ..sefaz import PARADO, FalhaTransitoriaSefaz, Retorno, _ca_bundle, sem_resposta
 from .xml import NS, NS_CTE, NS_MDFE, VERSAO_CTE, VERSAO_MDFE
 
 RAIZ = {"57": "CTe", "67": "CTeOS", "58": "MDFe"}
@@ -218,7 +218,7 @@ class TransporteSoap:
             fd = os.open(kp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "wb") as f:
                 f.write(self._key)
-            r = requests.post(self.ws[servico], data=dados, cert=(str(cp), str(kp)), timeout=timeout, verify=True,
+            r = requests.post(self.ws[servico], data=dados, cert=(str(cp), str(kp)), timeout=timeout, verify=_ca_bundle(),
                               headers={"Content-Type": "application/soap+xml; charset=utf-8"})
         r.raise_for_status()
         res = parse_seguro(r.content).find(f".//{{{SOAP12}}}Body")
@@ -230,17 +230,20 @@ class TransporteSoap:
             ret = self._post(SERVICOS[self.modelo]["autorizar"], xml_doc, compactar=True)
         except requests.ConnectTimeout as e:
             raise FalhaTransitoriaSefaz(str(e)[:200]) from e
-        except (requests.Timeout, requests.ConnectionError, requests.HTTPError) as e:
+        except (requests.RequestException, etree.XMLSyntaxError, ValueError) as e:  # inclui resposta que não é XML
             return Retorno("incerto", xmotivo=str(e)[:200])
         ns = self.ns
         prot = ret.find(f".//{{{ns}}}{PROT[self.modelo]}")
         if prot is None:
-            return Retorno("rejeitado", ret.findtext(f".//{{{ns}}}cStat"), ret.findtext(f".//{{{ns}}}xMotivo"))
+            cs, xm = ret.findtext(f".//{{{ns}}}cStat"), ret.findtext(f".//{{{ns}}}xMotivo")
+            if cs in PARADO:
+                raise FalhaTransitoriaSefaz(f"{cs} {xm}")
+            return Retorno("incerto" if sem_resposta(cs) or cs in ("100", "104") else "rejeitado", cs, xm)
         cs, xm = prot.findtext(f".//{{{ns}}}cStat"), prot.findtext(f".//{{{ns}}}xMotivo")
         if cs in ("100", "150"):
             return Retorno("autorizado", cs, xm, protocolo=prot.findtext(f".//{{{ns}}}nProt"),
                            xml_ret=etree.tostring(prot))
-        return Retorno("rejeitado", cs, xm)
+        return Retorno("incerto" if sem_resposta(cs) else "rejeitado", cs, xm)
 
     def ret_autorizacao(self, recibo: str) -> Retorno:
         return Retorno("erro", xmotivo="Envio síncrono: não há consulta de recibo para este modelo")
@@ -262,7 +265,7 @@ class TransporteSoap:
                            xml_ret=etree.tostring(prot) if prot is not None else None)
         if cs in ("101", "151"):
             return Retorno("cancelado", cs, xm)
-        return Retorno("rejeitado", cs, xm)
+        return Retorno("erro" if sem_resposta(cs) else "rejeitado", cs, xm)
 
     def evento(self, xml_evento: bytes) -> Retorno:
         ns = self.ns
@@ -274,7 +277,7 @@ class TransporteSoap:
         if cs in ("134", "135", "136"):
             return Retorno("registrado", cs, ret.findtext(f".//{{{ns}}}xMotivo"),
                            protocolo=ret.findtext(f".//{{{ns}}}nProt"), xml_ret=etree.tostring(ret))
-        return Retorno("rejeitado", cs, ret.findtext(f".//{{{ns}}}xMotivo"))
+        return Retorno("incerto" if sem_resposta(cs) else "rejeitado", cs, ret.findtext(f".//{{{ns}}}xMotivo"))
 
     def inutilizar(self, xml_inut: bytes) -> Retorno:
         return Retorno("rejeitado", None, "Inutilização não existe para este modelo")

@@ -95,7 +95,7 @@ class Settings(BaseSettings):
     scheduler_interval_s: int = 60
     worker_lease_s: int = 300
     tolerancia_atraso_min: int = 360  # após isso, a emissão é considerada atrasada
-    max_tentativas_transitorias: int = 6
+    max_tentativas_transitorias: int = 12  # com a espera crescente (até 1 h), cerca de 7 horas fora do ar
     max_consultas_incerto: int = 3
     alerta_certificado_dias: int = 30
 

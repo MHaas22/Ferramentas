@@ -40,13 +40,15 @@ def _icms_de(det) -> tuple[dict, list[str]]:
     out = {}
     if "CSOSN" in d:
         out["csosn"] = d["CSOSN"]
-        if d["CSOSN"] == "101":
+        if d["CSOSN"] in ("101", "201") or (d["CSOSN"] == "900" and "pCredSN" in d):
             out.update(p_cred_sn=d.get("pCredSN", "0"), v_cred=d.get("vCredICMSSN", "0"))
     else:
         out["cst"] = d.get("CST")
+    if out.get("cst") or out["csosn"] in ("201", "202", "203", "900"):
         for k_xml, k in (("modBC", "mod_bc"), ("vBC", "v_bc"), ("pICMS", "p_icms"), ("vICMS", "v_icms"),
                          ("pRedBC", "p_red_bc"), ("pFCP", "p_fcp"), ("vFCP", "v_fcp"), ("modBCST", "mod_bc_st"),
-                         ("pMVAST", "p_mva_st"), ("vBCST", "v_bc_st"), ("pICMSST", "p_icms_st"), ("vICMSST", "v_icms_st")):
+                         ("vICMSOp", "v_icms_op"), ("pDif", "p_dif"), ("vICMSDif", "v_icms_dif"),
+                         ("pRedBCST", "p_red_bc_st"), ("pMVAST", "p_mva_st"), ("vBCST", "v_bc_st"), ("pICMSST", "p_icms_st"), ("vICMSST", "v_icms_st")):
             if k_xml in d:
                 out[k] = d[k_xml]
     return out, []
@@ -147,6 +149,14 @@ def importar_xml(db: Session, tenant_id, issuer: Issuer, data: bytes, *, origem:
     return rd
 
 
+def _icms_dos_itens(recebido: ReceivedDocument) -> dict[int, dict]:
+    """ICMS de cada item lido de novo do XML guardado: nota importada antes de um campo ser lido também sai completa."""
+    if not storage.exists(recebido.xml_path):
+        return {}
+    raiz = parse_seguro(storage.read(recebido.xml_path))
+    return {int(det.get("nItem")): _icms_de(det)[0] for det in raiz.iter(f"{N}det")}
+
+
 def saldo(db: Session, item: ReceivedItem) -> Decimal:
     usado = db.scalar(select(func.coalesce(func.sum(DocumentItem.quantidade), 0))
                       .join(DfeDocument, DfeDocument.id == DocumentItem.document_id)
@@ -186,6 +196,7 @@ def gerar_devolucao(db: Session, tenant_id, user_id, recebido: ReceivedDocument,
     db.add(doc)
     db.flush()
     db.add(DocumentReference(tenant_id=tenant_id, document_id=doc.id, chave=recebido.chave, received_document_id=recebido.id))
+    icms_xml = _icms_dos_itens(recebido)
     for n, sel in enumerate(itens, start=1):
         ri = db.scalar(select(ReceivedItem).where(ReceivedItem.id == sel["received_item_id"],
                                                   ReceivedItem.received_document_id == recebido.id).with_for_update())
@@ -199,8 +210,8 @@ def gerar_devolucao(db: Session, tenant_id, user_id, recebido: ReceivedDocument,
         v_prod = r2(q * Decimal(ri.valor_unitario))
         desc = r2(Decimal(ri.desconto) * f)
         trib = {"origem": ri.origem, "v_prod": str(v_prod), "v_desc": str(desc)}
-        ic = dict(ri.impostos.get("icms") or {})
-        for k in ("v_bc", "v_icms", "v_fcp", "v_bc_st", "v_icms_st", "v_cred"):
+        ic = dict(icms_xml.get(ri.n_item) or ri.impostos.get("icms") or {})
+        for k in ("v_bc", "v_icms", "v_icms_op", "v_icms_dif", "v_fcp", "v_bc_st", "v_icms_st", "v_cred"):
             if k in ic:
                 ic[k] = str(r2(Decimal(ic[k]) * f))
         trib["icms"] = ic
@@ -219,7 +230,7 @@ def gerar_devolucao(db: Session, tenant_id, user_id, recebido: ReceivedDocument,
                             ncm=ri.ncm, cest=ri.cest, origem=ri.origem, cfop=cfop, unidade=ri.unidade, quantidade=q,
                             valor_unitario=ri.valor_unitario, valor_bruto=v_prod, desconto=desc, tributos=trib,
                             trilha=trilha, origem_item_recebido_id=ri.id))
-    db.flush()
+        db.flush()  # o mesmo item escolhido duas vezes já conta no saldo da segunda
     from .dfe import itens_de
     from .motor import totalizar
     its = itens_de(db, doc)

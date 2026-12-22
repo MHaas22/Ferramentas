@@ -41,11 +41,37 @@ def heartbeat(db, papel: str, info: dict):
     db.commit()
 
 
+def _passo(db, out: dict, nome: str, fn):
+    """Uma etapa do ciclo. Erro nela é registrado e as etapas seguintes continuam."""
+    try:
+        return fn()
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        out["erros"] += 1
+        log.exception("Erro na etapa %s (o ciclo continua)", nome)
+        return None
+
+
+def _fila(db, out: dict, chave: str, fn, limite: int) -> None:
+    """Processa a fila item a item; um item com erro não segura os próximos (para depois de 3 erros)."""
+    antes = out["erros"]
+    for _ in range(limite):
+        erros = out["erros"]
+        item = _passo(db, out, chave, fn)
+        if out["erros"] > erros:
+            if out["erros"] - antes >= 3:
+                break
+            continue
+        if not item:
+            break
+        out[chave] = out.get(chave, 0) + 1
+
+
 def ciclo(client_factory=None, transporte=None, dfe_factory=None) -> dict:
     """Um ciclo completo. Exposto para testes."""
     out = {"agendados": 0, "processados": 0, "consultas": 0, "eventos": 0, "emails": 0, "recuperados": 0,
            "dfe_processados": 0, "dfe_retornos": 0, "dfe_consultas": 0, "dfe_eventos": 0, "dfe_inutilizacoes": 0,
-           "distribuidos": 0, "pausa_geral": False}
+           "distribuidos": 0, "erros": 0, "pausa_geral": False}
     db = SessionLocal()
     try:
         if dfe.pausa_geral(db):
@@ -53,30 +79,22 @@ def ciclo(client_factory=None, transporte=None, dfe_factory=None) -> dict:
             heartbeat(db, "worker", out)
             return out
         # trava consultiva: apenas um agendador por vez (os demais só processam a fila)
-        if db.execute(text("select pg_try_advisory_xact_lock(724501)")).scalar():
-            out["agendados"] = len(emission.agendar(db))
-        else:
+        def agendar():
+            if db.execute(text("select pg_try_advisory_xact_lock(724501)")).scalar():
+                return len(emission.agendar(db))
             db.rollback()
-        out["recuperados"] = emission.recuperar_leases(db)
-        for _ in range(50):
-            if not emission.processar_um(db, client_factory):
-                break
-            out["processados"] += 1
-        for _ in range(20):
-            if not emission.resolver_incerto(db, client_factory):
-                break
-            out["consultas"] += 1
-        for _ in range(20):
-            if not emission.processar_evento(db, client_factory):
-                break
-            out["eventos"] += 1
+            return 0
+        out["agendados"] = _passo(db, out, "agendados", agendar) or 0
+        out["recuperados"] = _passo(db, out, "recuperados", lambda: emission.recuperar_leases(db)) or 0
+        _fila(db, out, "processados", lambda: emission.processar_um(db, client_factory), 50)
+        _fila(db, out, "consultas", lambda: emission.resolver_incerto(db, client_factory), 20)
+        _fila(db, out, "eventos", lambda: emission.processar_evento(db, client_factory), 20)
+        out["xml_recuperados"] = _passo(db, out, "xml_recuperados",
+                                        lambda: emission.buscar_xml_pendente(db, client_factory)) or 0
         # ---------------- DF-e (NF-e / NFC-e / CT-e / MDF-e) — só com MODULOS_DFE_HABILITADOS=true
         if get_settings().modulos_dfe_habilitados:
             _ciclo_dfe(db, dfe_factory, out)
-        for _ in range(50):
-            if not email_svc.processar_um(db, transporte):
-                break
-            out["emails"] += 1
+        _fila(db, out, "emails", lambda: email_svc.processar_um(db, transporte), 50)
         heartbeat(db, "worker", out)
     finally:
         db.close()
@@ -84,28 +102,15 @@ def ciclo(client_factory=None, transporte=None, dfe_factory=None) -> dict:
 
 
 def _ciclo_dfe(db, dfe_factory, out: dict) -> None:
-    out["recuperados"] += dfe.recuperar_leases(db)
-    for chave_out, fn in (("dfe_processados", dfe.processar_um), ("dfe_retornos", dfe.reconciliar_um),
-                          ("dfe_consultas", dfe.resolver_incerto_um)):
-        for _ in range(50):
-            if not fn(db, dfe_factory):
-                break
-            out[chave_out] += 1
-    for _ in range(20):
-        if not dfe.processar_evento_um(db, dfe_factory):
-            break
-        out["dfe_eventos"] += 1
-    for _ in range(20):
-        if not dfe.processar_manifestacao_um(db, dfe_factory):
-            break
-        out["dfe_manifestacoes"] = out.get("dfe_manifestacoes", 0) + 1
-    for _ in range(10):
-        if not dfe.processar_inutilizacao_um(db, dfe_factory):
-            break
-        out["dfe_inutilizacoes"] += 1
-    out["distribuidos"] = dfe.distribuir(db, dfe_factory)
     from .services import programacao_dfe
-    out["programacoes_dfe"] = programacao_dfe.sincronizar(db)
+    out["recuperados"] += _passo(db, out, "dfe_recuperados", lambda: dfe.recuperar_leases(db)) or 0
+    for chave, fn, limite in (("dfe_processados", dfe.processar_um, 50), ("dfe_retornos", dfe.reconciliar_um, 50),
+                              ("dfe_consultas", dfe.resolver_incerto_um, 50), ("dfe_eventos", dfe.processar_evento_um, 20),
+                              ("dfe_manifestacoes", dfe.processar_manifestacao_um, 20),
+                              ("dfe_inutilizacoes", dfe.processar_inutilizacao_um, 10)):
+        _fila(db, out, chave, lambda fn=fn: fn(db, dfe_factory), limite)
+    out["distribuidos"] = _passo(db, out, "distribuidos", lambda: dfe.distribuir(db, dfe_factory)) or 0
+    out["programacoes_dfe"] = _passo(db, out, "programacoes_dfe", lambda: programacao_dfe.sincronizar(db)) or 0
 
 
 def main():

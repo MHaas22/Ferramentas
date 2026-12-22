@@ -168,6 +168,8 @@ def sincronizar(db: Session) -> int:
     q = select(EmissionJob, DfeDocument).join(DfeDocument, DfeDocument.id == EmissionJob.document_id).where(
         EmissionJob.modelo != "NFSE",
         or_(EmissionJob.status == "transmitindo",
+            # documento bloqueado que foi reenviado, ou descartado em Documentos, depois de o job parar
+            and_(EmissionJob.status.in_(("bloqueado", "rejeitado")), DfeDocument.status != EmissionJob.status),
             and_(EmissionJob.status == "autorizado", DfeDocument.status == "cancelado")))
     for job, doc in db.execute(q).all():
         novo = ESPELHO.get(doc.status)
@@ -186,6 +188,25 @@ def sincronizar(db: Session) -> int:
     if n:
         db.commit()
     return n
+
+
+def liberar_documento(db: Session, job: EmissionJob) -> bool:
+    """Solta do job o documento que comprovadamente não virou nota, para a competência poder sair de novo.
+    Recusado, denegado ou descartado fica no histórico; bloqueado que nunca foi enviado é descartado."""
+    doc = db.scalar(select(DfeDocument).where(DfeDocument.id == job.document_id).with_for_update()
+                    .execution_options(populate_existing=True))
+    if doc is not None:
+        if doc.status == "bloqueado" and not doc.transmitido_em:
+            doc.status, doc.status_motivo = "descartado", "Substituído: a emissão da programação foi reprocessada"
+        if doc.status not in ("rejeitado", "denegado", "descartado"):
+            return False
+    job.document_id = None
+    return True
+
+
+def descartado(db: Session, job: EmissionJob) -> bool:
+    doc = documento(db, job)
+    return doc is not None and doc.status == "descartado"
 
 
 def documento(db: Session, job: EmissionJob) -> DfeDocument | None:

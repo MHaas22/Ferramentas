@@ -417,6 +417,8 @@ class FiscalDocument(TimestampMixin, Base):
         ForeignKeyConstraint(["tenant_id", "job_id"], ["emission_jobs.tenant_id", "emission_jobs.id"], ondelete="RESTRICT"),
         # Chave única da DPS por emissor/ambiente/série/número
         UniqueConstraint("issuer_id", "ambiente", "serie", "numero_dps", name="uq_dps_numero"),
+        # O Id da DPS não diz o ambiente: homologação e produção podem repetir a mesma série e número
+        UniqueConstraint("ambiente", "id_dps", name="uq_docs_ambiente_id_dps"),
         # Um documento vivo por job; DPS rejeitadas pela SEFIN ficam como histórico quando o job é reprocessado
         Index("uq_doc_job", "job_id", unique=True, postgresql_where=text("status <> 'rejeitado'")),
         CheckConstraint(_in("ambiente", AMBIENTES), name="ck_doc_ambiente"),
@@ -430,7 +432,7 @@ class FiscalDocument(TimestampMixin, Base):
     ambiente: Mapped[str] = mapped_column(String(12), nullable=False)
     serie: Mapped[str] = mapped_column(String(5), nullable=False)
     numero_dps: Mapped[int] = mapped_column(Numeric(15, 0), nullable=False)
-    id_dps: Mapped[str] = mapped_column(String(60), nullable=False, unique=True)  # atributo Id do infDPS
+    id_dps: Mapped[str] = mapped_column(String(60), nullable=False)  # atributo Id do infDPS
     competencia: Mapped[dt.date] = mapped_column(Date, nullable=False)
     valor_servico: Mapped[Decimal] = mapped_column(Numeric(15, 2), nullable=False)
     tomador_nome: Mapped[str | None] = mapped_column(String(200))

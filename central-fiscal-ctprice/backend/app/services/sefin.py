@@ -74,6 +74,9 @@ class SefinCliente:
     def consultar_dps(self, id_dps: str) -> Consulta: ...
     def obter_nfse(self, chave: str) -> bytes | None: ...
     def registrar_evento(self, chave: str, xml_evento_assinado: bytes) -> Resultado: ...
+    def consultar_evento(self, chave: str, codigo: str) -> bytes | None:
+        """XML do evento já registrado para a nota, ou None quando não há certeza."""
+        return None
     def consultar_aliquota(self, municipio_ibge: str, codigo_servico: str, competencia: str) -> "AliquotaMunicipal":
         """ADN Parâmetros Municipais. codigo_servico = cTribNac + cTribMun com pontos (NN.NN.NN.CCC)."""
         ...
@@ -254,14 +257,38 @@ class SefinHttp(SefinCliente):
         try:
             r = self._req("POST", f"{self.base}/nfse/{chave}/eventos",
                           json={"pedidoRegistroEventoXmlGZipB64": gz64(xml_evento_assinado)})
-        except requests.Timeout as e:
+        except (requests.Timeout, requests.ConnectionError) as e:
             return Resultado("incerto", mensagens=[{"codigo": "TIMEOUT", "descricao": str(e)[:200]}])
-        body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+        try:
+            body = r.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            body = {"texto": (r.text or "")[:500]}
         if r.status_code in (200, 201):
-            xml = ungz64(body["eventoXmlGZipB64"]) if body.get("eventoXmlGZipB64") else None
-            return Resultado("autorizado", chave_acesso=chave, xml_nfse=xml, bruto=_sem_xml(body))
+            try:
+                xml = ungz64(body["eventoXmlGZipB64"]) if body.get("eventoXmlGZipB64") else None
+            except Exception:  # noqa: BLE001 — registrado; só o XML do retorno veio ilegível
+                xml = None
+            return Resultado("autorizado", chave_acesso=chave, xml_nfse=xml, http_status=r.status_code, bruto=_sem_xml(body))
+        if not 400 <= r.status_code < 500 or r.status_code in (408, 429):
+            # fora do ar, sobrecarregado ou redirecionado: não é recusa do cancelamento
+            return Resultado("incerto", http_status=r.status_code, bruto=_sem_xml(body), mensagens=[
+                {"codigo": f"HTTP {r.status_code}", "descricao": "Sistema Nacional sem resposta definitiva"}])
         return Resultado("rejeitado", http_status=r.status_code, bruto=_sem_xml(body),
                          mensagens=body.get("erros") or [body])
+
+    def consultar_evento(self, chave: str, codigo: str) -> bytes | None:
+        """Só devolve o XML quando ele é, sem dúvida, o evento pedido desta nota."""
+        try:
+            r = self._req("GET", f"{self.base}/nfse/{chave}/eventos/{codigo}/1")
+            xml = ungz64(r.json()["eventoXmlGZipB64"]) if r.status_code == 200 else None
+            raiz = parse_seguro(xml) if xml else None
+        except Exception:  # noqa: BLE001
+            return None
+        if raiz is None or raiz.findtext(f".//{{{NS}}}chNFSe") != chave or raiz.find(f".//{{{NS}}}e{codigo}") is None:
+            return None
+        return xml
 
     def consultar_aliquota(self, municipio_ibge: str, codigo_servico: str, competencia: str) -> AliquotaMunicipal:
         r = self._req("GET", f"{self.adn}/parametrizacao/{municipio_ibge}/{codigo_servico}/{competencia}/aliquota")

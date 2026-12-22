@@ -531,15 +531,47 @@ def _bloquear(db: Session, doc: DfeDocument, motivo: str) -> DfeDocument:
     return doc
 
 
+def _protegido(db: Session, doc: DfeDocument, fn, client_factory, agora: dt.datetime) -> DfeDocument:
+    """Executa a etapa de um documento; erro inesperado fica nele e não para a fila dos outros."""
+    did = doc.id
+    try:
+        return fn(db, doc, client_factory, agora)
+    except Exception as e:  # noqa: BLE001
+        db.rollback()
+        db.expire_all()
+        log.exception("Erro inesperado no documento %s", did)
+        doc = db.get(DfeDocument, did)
+        texto = f"Erro inesperado: {type(e).__name__}: {str(e)[:200]}"
+        if doc.status in ("pendente", "transmitindo", "contingencia_offline"):
+            if doc.transmitido_em:  # pode ter chegado à SEFAZ: só a consulta pela chave esclarece
+                _incerto(db, doc, texto, agora)
+                return doc
+            if doc.tentativas >= 3 and doc.tp_emis != "9":
+                return _bloquear(db, doc, texto)
+        return _adiar(db, doc, texto, agora + dt.timedelta(minutes=10))
+
+
+def _adiar(db: Session, doc: DfeDocument, motivo: str, quando: dt.datetime) -> DfeDocument:
+    """Mantém a situação e tenta de novo mais tarde."""
+    if doc.status == "transmitindo":  # assinado e não enviado: volta para a fila com o mesmo XML
+        doc.status = "contingencia_offline" if doc.tp_emis == "9" else "pendente"
+    doc.status_motivo, doc.next_attempt_at = motivo[:800], quando
+    doc.lease_owner = doc.lease_until = None
+    db.commit()
+    return doc
+
+
 def processar_um(db: Session, client_factory=None, worker: str = WORKER_ID, agora: dt.datetime | None = None):
-    from .sefaz import FalhaTransitoriaSefaz
-    s = get_settings()
     agora = agora or utcnow()
     if pausa_geral(db):
         return None
     doc = _claim(db, ("pendente", "contingencia_offline"), agora, worker)
-    if not doc:
-        return None
+    return _protegido(db, doc, _transmitir, client_factory, agora) if doc else None
+
+
+def _transmitir(db: Session, doc: DfeDocument, client_factory, agora: dt.datetime) -> DfeDocument:
+    from .sefaz import FalhaTransitoriaSefaz
+    s = get_settings()
     issuer = db.get(Issuer, doc.issuer_id)
     motivo = travas(db, doc, issuer)
     if motivo:
@@ -637,13 +669,26 @@ def aplicar_retorno(db: Session, doc: DfeDocument, ret, agora: dt.datetime) -> N
 
 def reconciliar_um(db: Session, client_factory=None, worker: str = WORKER_ID, agora: dt.datetime | None = None):
     """Retorno assíncrono: consulta o recibo (NFeRetAutorizacao)."""
-    s = get_settings()
     agora = agora or utcnow()
     doc = _claim(db, ("aguardando_retorno",), agora, worker)
-    if not doc:
+    return _protegido(db, doc, _consultar_recibo, client_factory, agora) if doc else None
+
+
+def _certificado_ou_espera(db: Session, doc: DfeDocument, agora: dt.datetime):
+    """Certificado para consultar um documento já enviado. Sem ele (vencido, retirado) a situação não muda: a
+    consulta volta sozinha de hora em hora e se resolve quando o certificado novo for enviado."""
+    try:
+        return material_certificado(db, db.get(Issuer, doc.issuer_id), doc.ambiente)
+    except Exception as e:  # noqa: BLE001
+        _adiar(db, doc, f"Consulta à SEFAZ esperando o certificado: {e}", agora + dt.timedelta(hours=1))
         return None
-    issuer = db.get(Issuer, doc.issuer_id)
-    mat = material_certificado(db, issuer, doc.ambiente)
+
+
+def _consultar_recibo(db: Session, doc: DfeDocument, client_factory, agora: dt.datetime) -> DfeDocument:
+    s = get_settings()
+    mat = _certificado_ou_espera(db, doc, agora)
+    if mat is None:
+        return doc
     client = (client_factory or cliente_padrao)(db, doc, doc.ambiente, mat)
     inicio = utcnow()
     ret = client.ret_autorizacao(doc.recibo)
@@ -662,19 +707,22 @@ def reconciliar_um(db: Session, client_factory=None, worker: str = WORKER_ID, ag
 
 
 def resolver_incerto_um(db: Session, client_factory=None, worker: str = WORKER_ID, agora: dt.datetime | None = None):
-    s = get_settings()
     agora = agora or utcnow()
     doc = _claim(db, ("resultado_incerto",), agora, worker)
-    if not doc:
-        return None
-    issuer = db.get(Issuer, doc.issuer_id)
-    mat = material_certificado(db, issuer, doc.ambiente)
+    return _protegido(db, doc, _consultar_situacao, client_factory, agora) if doc else None
+
+
+def _consultar_situacao(db: Session, doc: DfeDocument, client_factory, agora: dt.datetime) -> DfeDocument:
+    s = get_settings()
+    mat = _certificado_ou_espera(db, doc, agora)
+    if mat is None:
+        return doc
     client = (client_factory or cliente_padrao)(db, doc, doc.ambiente, mat)
     inicio = utcnow()
     ret = client.consultar(doc.chave)
     _tentativa(db, doc, "consulta", inicio, ret)
     doc.consultas += 1
-    if ret.tipo == "autorizado":
+    if ret.tipo in ("autorizado", "denegado"):
         aplicar_retorno(db, doc, ret, agora)
         return doc
     if ret.tipo == "cancelado":
@@ -718,6 +766,76 @@ def recuperar_leases(db: Session, agora: dt.datetime | None = None) -> int:
 
 
 # =========================================================================== eventos
+EVENTO_ENVIOS = 8        # sem resposta: manda o MESMO pedido assinado até 8 vezes (cerca de 2h20 no total)
+EVENTO_ESPERA_MIN = 5    # espera 5 min depois do 1º envio, 10 depois do 2º, 15 depois do 3º...
+
+
+def _na_fila(modelo, agora: dt.datetime):
+    """Pendente, ou sem resposta clara e já na hora de mandar de novo."""
+    return or_(modelo.status == "pendente",
+               and_(modelo.status == "resultado_incerto", modelo.envios < EVENTO_ENVIOS,
+                    modelo.updated_at + func.make_interval(0, 0, 0, 0, 0, EVENTO_ESPERA_MIN * modelo.envios) <= agora))
+
+
+def _reabrir(pedido) -> bool:
+    """Pedido que esgotou os envios sem resposta: o usuário pede de novo e o mesmo XML volta para a fila."""
+    if pedido is None or pedido.status != "resultado_incerto" or pedido.envios < EVENTO_ENVIOS:
+        return False
+    pedido.status, pedido.envios = "pendente", 1  # 1 = já foi enviado antes; duplicidade confirma o registro
+    return True
+
+
+def _ja_registrado(modelo: str, tipo: str, cstat: str | None) -> bool:
+    """Recusa de um REENVIO que só acontece porque o envio anterior foi registrado."""
+    codigos = {"573"}  # duplicidade de evento (mesma chave, tipo e sequência)
+    if transporte(modelo):
+        codigos.add("631")
+    if tipo == "110111":
+        codigos |= {"218", "420"}  # documento já cancelado
+    elif tipo == "110112":
+        codigos.add("609")  # MDF-e já encerrado
+    return cstat in codigos
+
+
+def _gravar_retorno(pedido, ret) -> None:
+    pedido.cstat, pedido.xmotivo = (ret.cstat or None) and ret.cstat[:4], (ret.xmotivo or "")[:400] or None
+    pedido.protocolo = ret.protocolo or pedido.protocolo
+
+
+def _pedido_com_erro(db: Session, modelo, pid, erro: Exception):
+    """Erro inesperado num pedido: se pode ter saído fica sem resposta (e é reenviado); a fila segue."""
+    db.rollback()
+    db.expire_all()
+    log.error("Erro inesperado no pedido %s", pid, exc_info=erro)
+    p = db.get(modelo, pid)
+    if p.status in ("pendente", "resultado_incerto"):
+        p.status = "resultado_incerto" if p.envios else "rejeitado"
+        p.xmotivo = f"Erro inesperado: {type(erro).__name__}: {str(erro)[:200]}"
+        p.updated_at = utcnow()
+    db.commit()
+    return p
+
+
+def _evento_aberto(db: Session, doc: DfeDocument, tipo: str, user_id) -> DfeEvent | None:
+    """Cancelamento e encerramento só têm um pedido por vez. Recusado não conta; sem resposta é reaberto."""
+    ev = db.scalar(select(DfeEvent).where(DfeEvent.document_id == doc.id, DfeEvent.tipo_evento == tipo,
+                                          DfeEvent.status != "rejeitado").with_for_update())
+    if ev is None:
+        return None
+    if not _reabrir(ev):
+        raise BloqueioFiscal("Já existe pedido de " + ("cancelamento" if tipo == "110111" else "encerramento"))
+    db.flush()
+    audit.registrar(db, "dfe.evento_reenviado", tenant_id=doc.tenant_id, user_id=user_id, entidade="dfe",
+                    entidade_id=doc.id, detalhes={"tipo": tipo, "n_seq": ev.n_seq})
+    return ev
+
+
+def _proxima_sequencia(db: Session, doc: DfeDocument, tipo: str) -> int:
+    """Evento recusado pela SEFAZ não ocupa a sequência."""
+    return (db.scalar(select(func.max(DfeEvent.n_seq)).where(
+        DfeEvent.document_id == doc.id, DfeEvent.tipo_evento == tipo, DfeEvent.status != "rejeitado")) or 0) + 1
+
+
 def solicitar_evento(db: Session, doc: DfeDocument, tipo: str, dados: dict, user_id) -> DfeEvent:
     ad = adaptador(doc.modelo)
     ad.exigir(f"event:{tipo}")
@@ -727,16 +845,14 @@ def solicitar_evento(db: Session, doc: DfeDocument, tipo: str, dados: dict, user
         j = (dados.get("justificativa") or "").strip()
         if not 15 <= len(j) <= 255:
             raise BloqueioFiscal("Justificativa do cancelamento: 15 a 255 caracteres")
-        if db.scalar(select(DfeEvent.id).where(DfeEvent.document_id == doc.id, DfeEvent.tipo_evento == "110111",
-                                               DfeEvent.status.in_(("pendente", "registrado", "resultado_incerto")))):
-            raise BloqueioFiscal("Já existe pedido de cancelamento")
+        if aberto := _evento_aberto(db, doc, tipo, user_id):
+            return aberto
         n_seq, dados = 1, {"justificativa": j, "protocolo": doc.protocolo}
     elif tipo == "110110":
         c = (dados.get("correcao") or "").strip()
         if not 15 <= len(c) <= 1000:
             raise BloqueioFiscal("Texto da correção: 15 a 1000 caracteres")
-        n_seq = (db.scalar(select(func.max(DfeEvent.n_seq)).where(DfeEvent.document_id == doc.id,
-                                                                  DfeEvent.tipo_evento == "110110")) or 0) + 1
+        n_seq = _proxima_sequencia(db, doc, tipo)
         if n_seq > 20:
             raise BloqueioFiscal("Limite de 20 cartas de correção")
         dados = {"correcao": c}
@@ -748,17 +864,15 @@ def solicitar_evento(db: Session, doc: DfeDocument, tipo: str, dados: dict, user
             dt.date.fromisoformat(data)
         except ValueError as e:
             raise BloqueioFiscal("Encerramento: data inválida (AAAA-MM-DD)") from e
-        if db.scalar(select(DfeEvent.id).where(DfeEvent.document_id == doc.id, DfeEvent.tipo_evento == "110112",
-                                               DfeEvent.status.in_(("pendente", "registrado", "resultado_incerto")))):
-            raise BloqueioFiscal("Já existe pedido de encerramento")
+        if aberto := _evento_aberto(db, doc, tipo, user_id):
+            return aberto
         n_seq = 1
         dados = {"protocolo": doc.protocolo, "data": data, "uf": dados["uf"], "municipio_ibge": str(dados["municipio_ibge"])}
     elif tipo == "110114":
         nome, cpf = (dados.get("nome") or "").strip(), "".join(ch for ch in str(dados.get("cpf") or "") if ch.isdigit())
         if not (2 <= len(nome) <= 60) or len(cpf) != 11:
             raise BloqueioFiscal("Inclusão de condutor: nome (2 a 60) e CPF (11 dígitos)")
-        n_seq = (db.scalar(select(func.max(DfeEvent.n_seq)).where(DfeEvent.document_id == doc.id,
-                                                                  DfeEvent.tipo_evento == "110114")) or 0) + 1
+        n_seq = _proxima_sequencia(db, doc, tipo)
         dados = {"nome": nome, "cpf": cpf}
     else:
         raise BloqueioFiscal(f"Evento {tipo} não implementado")
@@ -771,44 +885,60 @@ def solicitar_evento(db: Session, doc: DfeDocument, tipo: str, dados: dict, user
     return ev
 
 
-def processar_evento_um(db: Session, client_factory=None) -> DfeEvent | None:
+def processar_evento_um(db: Session, client_factory=None, agora: dt.datetime | None = None) -> DfeEvent | None:
     db.expire_all()
     if pausa_geral(db):
         return None
-    ev = db.scalar(select(DfeEvent).where(DfeEvent.status == "pendente").order_by(DfeEvent.created_at)
+    ev = db.scalar(select(DfeEvent).where(_na_fila(DfeEvent, agora or utcnow())).order_by(DfeEvent.created_at)
                    .limit(1).with_for_update(skip_locked=True))
     if not ev:
         return None
+    eid = ev.id
+    try:
+        return _enviar_evento(db, ev, client_factory)
+    except Exception as e:  # noqa: BLE001
+        return _pedido_com_erro(db, DfeEvent, eid, e)
+
+
+def _enviar_evento(db: Session, ev: DfeEvent, client_factory) -> DfeEvent:
     doc = db.get(DfeDocument, ev.document_id)
     issuer = db.get(Issuer, doc.issuer_id)
     if doc.ambiente != issuer.ambiente:
         ev.status, ev.xmotivo = "rejeitado", "Ambiente do documento difere do emissor"
         db.commit()
         return ev
+    base = doc.xml_path.rsplit("/", 1)[0]
     try:
         mat = material_certificado(db, issuer, doc.ambiente)
-        dh = utcnow().astimezone(tz()).replace(microsecond=0)
-        if transporte(doc.modelo):
-            xml = tx.evento(doc.modelo, ev.tipo_evento, chave=doc.chave, cnpj=issuer.cnpj, ambiente=doc.ambiente,
-                            n_seq=ev.n_seq, dh=dh, dados=ev.dados)
+        if ev.xml_path and storage.exists(ev.xml_path):
+            data = storage.read(ev.xml_path)  # reenvio: o mesmo pedido assinado
         else:
-            xml = nfe_xml.evento(ev.tipo_evento, chave=doc.chave, cnpj=issuer.cnpj, ambiente=doc.ambiente, n_seq=ev.n_seq,
-                                 dh=dh, dados=ev.dados, c_orgao=doc.chave[:2])
-        dsig.assinar(xml.find(f"{{{xml.nsmap[None]}}}infEvento"), mat.key_pem, mat.cert_pem, "sha1")
-        data = serializar(xml)
+            dh = utcnow().astimezone(tz()).replace(microsecond=0)
+            if transporte(doc.modelo):
+                xml = tx.evento(doc.modelo, ev.tipo_evento, chave=doc.chave, cnpj=issuer.cnpj, ambiente=doc.ambiente,
+                                n_seq=ev.n_seq, dh=dh, dados=ev.dados)
+            else:
+                xml = nfe_xml.evento(ev.tipo_evento, chave=doc.chave, cnpj=issuer.cnpj, ambiente=doc.ambiente,
+                                     n_seq=ev.n_seq, dh=dh, dados=ev.dados, c_orgao=doc.chave[:2])
+            dsig.assinar(xml.find(f"{{{xml.nsmap[None]}}}infEvento"), mat.key_pem, mat.cert_pem, "sha1")
+            data = serializar(xml)
+            ev.xml_path = storage.write_new_version(f"{base}/{doc.chave}-ev{ev.tipo_evento}-{ev.n_seq:02d}.xml", data)
     except Exception as e:
-        ev.status, ev.xmotivo = "rejeitado", str(e)[:400]
+        # nunca enviado: recusa local. Já enviado: continua sem resposta, não vira recusa por falta de certificado
+        ev.status, ev.xmotivo = "resultado_incerto" if ev.envios else "rejeitado", str(e)[:400]
+        ev.updated_at = utcnow()
         db.commit()
         return ev
-    base = doc.xml_path.rsplit("/", 1)[0]
-    ev.xml_path = storage.write_once(f"{base}/{doc.chave}-ev{ev.tipo_evento}-{ev.n_seq:02d}.xml", data)
+    reenvio = ev.envios > 0
+    ev.envios += 1
     db.commit()
     client = (client_factory or cliente_padrao)(db, doc, doc.ambiente, mat)
     inicio = utcnow()
     ret = client.evento(data)
     _tentativa(db, doc, f"evento_{ev.tipo_evento}", inicio, ret)
-    ev.cstat, ev.xmotivo, ev.protocolo = ret.cstat, ret.xmotivo, ret.protocolo
-    if ret.tipo == "registrado":
+    _gravar_retorno(ev, ret)
+    if ret.tipo == "registrado" or (reenvio and ret.tipo == "rejeitado"
+                                    and _ja_registrado(doc.modelo, ev.tipo_evento, ret.cstat)):
         ev.status = "registrado"
         if ret.xml_ret:
             ev.xml_ret_path = storage.write_new_version(f"{base}/{doc.chave}-ret-ev{ev.tipo_evento}-{ev.n_seq:02d}.xml", ret.xml_ret)
@@ -819,7 +949,7 @@ def processar_evento_um(db: Session, client_factory=None) -> DfeEvent | None:
             doc.status, doc.encerrado_em = "encerrado", utcnow()
             audit.registrar(db, "dfe.encerrado", tenant_id=doc.tenant_id, entidade="dfe", entidade_id=doc.id)
     elif ret.tipo == "incerto":
-        ev.status = "resultado_incerto"
+        ev.status, ev.updated_at = "resultado_incerto", utcnow()
     else:
         ev.status = "rejeitado"
     db.commit()
@@ -840,6 +970,15 @@ def solicitar_inutilizacao(db: Session, tenant_id, issuer: Issuer, modelo: str, 
         DfeDocument.status != "rejeitado"))
     if usados:
         raise BloqueioFiscal("A faixa contém número já transmitido (autorizado, denegado, incerto ou em processamento)")
+    igual = db.scalar(select(Inutilizacao).where(
+        Inutilizacao.issuer_id == issuer.id, Inutilizacao.modelo == modelo, Inutilizacao.ambiente == issuer.ambiente,
+        Inutilizacao.serie == serie, Inutilizacao.numero_inicial == ini, Inutilizacao.numero_final == fim,
+        Inutilizacao.status == "resultado_incerto").with_for_update())
+    if _reabrir(igual):
+        db.flush()
+        audit.registrar(db, "dfe.inutilizacao_reenviada", tenant_id=tenant_id, user_id=user_id, entidade="inutilizacao",
+                        entidade_id=igual.id, detalhes={"faixa": f"{ini}-{fim}", "modelo": modelo})
+        return igual
     if any(not (fim < a or ini > b) for a, b in _faixas_inutilizadas(db, issuer.id, modelo, issuer.ambiente, serie)):
         raise BloqueioFiscal("A faixa sobrepõe outra inutilização")
     inut = Inutilizacao(tenant_id=tenant_id, issuer_id=issuer.id, modelo=modelo, ambiente=issuer.ambiente, serie=serie,
@@ -851,31 +990,53 @@ def solicitar_inutilizacao(db: Session, tenant_id, issuer: Issuer, modelo: str, 
     return inut
 
 
-def processar_inutilizacao_um(db: Session, client_factory=None) -> Inutilizacao | None:
+def processar_inutilizacao_um(db: Session, client_factory=None, agora: dt.datetime | None = None) -> Inutilizacao | None:
     db.expire_all()
     if pausa_geral(db):
         return None
-    inut = db.scalar(select(Inutilizacao).where(Inutilizacao.status == "pendente").limit(1).with_for_update(skip_locked=True))
+    inut = db.scalar(select(Inutilizacao).where(_na_fila(Inutilizacao, agora or utcnow()))
+                     .order_by(Inutilizacao.created_at).limit(1).with_for_update(skip_locked=True))
     if not inut:
         return None
+    iid = inut.id
+    try:
+        return _enviar_inutilizacao(db, inut, client_factory)
+    except Exception as e:  # noqa: BLE001
+        return _pedido_com_erro(db, Inutilizacao, iid, e)
+
+
+def _enviar_inutilizacao(db: Session, inut: Inutilizacao, client_factory) -> Inutilizacao:
     issuer = db.get(Issuer, inut.issuer_id)
     try:
         mat = material_certificado(db, issuer, inut.ambiente)
-        xml = nfe_xml.inutilizacao(uf_cod=chv.CUF[issuer.uf], ano=utcnow().astimezone(tz()).year, cnpj=issuer.cnpj,
-                                   modelo=inut.modelo, serie=inut.serie, n_ini=inut.numero_inicial,
-                                   n_fim=inut.numero_final, ambiente=inut.ambiente, justificativa=inut.justificativa)
-        dsig.assinar(xml.find(f"{{{nfe_xml.NS}}}infInut"), mat.key_pem, mat.cert_pem, "sha1")
-        data = serializar(xml)
+        if inut.xml_path and storage.exists(inut.xml_path):
+            data = storage.read(inut.xml_path)  # reenvio: o mesmo pedido assinado
+        else:
+            xml = nfe_xml.inutilizacao(uf_cod=chv.CUF[issuer.uf], ano=utcnow().astimezone(tz()).year, cnpj=issuer.cnpj,
+                                       modelo=inut.modelo, serie=inut.serie, n_ini=inut.numero_inicial,
+                                       n_fim=inut.numero_final, ambiente=inut.ambiente, justificativa=inut.justificativa)
+            dsig.assinar(xml.find(f"{{{nfe_xml.NS}}}infInut"), mat.key_pem, mat.cert_pem, "sha1")
+            data = serializar(xml)
+            inut.xml_path = storage.write_new_version(
+                f"{inut.tenant_id}/{issuer.id}/dfe{inut.modelo}/{inut.ambiente}/inut-{inut.id.hex}.xml", data)
     except Exception as e:
-        inut.status, inut.xmotivo = "rejeitado", str(e)[:400]
+        inut.status, inut.xmotivo = "resultado_incerto" if inut.envios else "rejeitado", str(e)[:400]
+        inut.updated_at = utcnow()
         db.commit()
         return inut
-    inut.xml_path = storage.write_once(f"{inut.tenant_id}/{issuer.id}/dfe{inut.modelo}/{inut.ambiente}/inut-{inut.id.hex}.xml", data)
+    reenvio = inut.envios > 0
+    inut.envios += 1
     db.commit()
     client = (client_factory or cliente_padrao)(db, SimpleNamespace(modelo=inut.modelo, uf=issuer.uf), inut.ambiente, mat)
     ret = client.inutilizar(data)
-    inut.cstat, inut.xmotivo, inut.protocolo = ret.cstat, ret.xmotivo, ret.protocolo
-    inut.status = "registrado" if ret.tipo == "registrado" else ("resultado_incerto" if ret.tipo == "incerto" else "rejeitado")
+    _gravar_retorno(inut, ret)
+    # 563 = já existe inutilização com a mesma faixa: num reenvio, é a nossa que foi registrada sem a resposta chegar
+    if ret.tipo == "registrado" or (reenvio and ret.cstat == "563"):
+        inut.status = "registrado"
+    elif ret.tipo == "incerto":
+        inut.status, inut.updated_at = "resultado_incerto", utcnow()
+    else:
+        inut.status = "rejeitado"
     db.commit()
     return inut
 
@@ -884,47 +1045,83 @@ def processar_inutilizacao_um(db: Session, client_factory=None) -> Inutilizacao 
 def distribuir(db: Session, client_factory=None, agora: dt.datetime | None = None) -> int:
     """Busca XML destinados aos emissores (NF-e 55) respeitando o intervalo mínimo entre consultas."""
     from ..models_fiscal import DistributionCursor
-    from .devolucao import importar_resumo, importar_xml
     agora = agora or utcnow()
     if pausa_geral(db):
         return 0
     total = 0
-    q = select(Issuer).join(IssuerEnablement, and_(IssuerEnablement.issuer_id == Issuer.id,
+    q = select(Issuer.id).join(IssuerEnablement, and_(IssuerEnablement.issuer_id == Issuer.id,
                                                    IssuerEnablement.modelo == "55",
                                                    IssuerEnablement.ambiente == Issuer.ambiente)).where(Issuer.ativo.is_(True))
-    for issuer in db.scalars(q):
-        if issuer.ambiente != "simulado" and travas(db, DfeDocument(modelo="55", ambiente=issuer.ambiente), issuer):
-            continue
-        cur = db.scalar(select(DistributionCursor).where(DistributionCursor.issuer_id == issuer.id,
-                                                         DistributionCursor.ambiente == issuer.ambiente))
-        if cur is None:
-            cur = DistributionCursor(tenant_id=issuer.tenant_id, issuer_id=issuer.id, ambiente=issuer.ambiente)
-            db.add(cur)
-            db.flush()
-        if cur.proxima_consulta and cur.proxima_consulta > agora:
-            continue
+    for iid in db.scalars(q).all():
         try:
-            mat = material_certificado(db, issuer, issuer.ambiente)
-        except Exception:
-            continue
-        client = (client_factory or cliente_padrao)(db, SimpleNamespace(modelo="55", uf=issuer.uf), issuer.ambiente, mat)
-        ret = client.distribuicao(issuer.cnpj, cur.ult_nsu)
-        for d in ret.docs:
-            schema = (d.get("schema") or "").lower()
-            try:
+            total += _distribuir_emissor(db, db.get(Issuer, iid), client_factory, agora)
+        except Exception:  # noqa: BLE001 — erro num emissor não impede os outros
+            db.rollback()
+            log.exception("Distribuição de NF-e do emissor %s falhou", iid)
+            cur = db.scalar(select(DistributionCursor).where(DistributionCursor.issuer_id == iid))
+            if cur is not None:
+                cur.proxima_consulta = agora + ESPERA_ERRO
+            db.commit()
+    return total
+
+
+ESPERA_SEFAZ = dt.timedelta(hours=1, minutes=1)  # a SEFAZ exige 1 h quando não há mais nada ou no consumo indevido
+ESPERA_ERRO = dt.timedelta(minutes=15)
+
+
+def _espera_distribuicao(ret) -> dt.timedelta:
+    """Só volta logo (1 min) quando a SEFAZ entregou documentos e disse que ainda há mais."""
+    if ret.cstat == "138":
+        ult, mx = str(ret.ult_nsu or ""), str(ret.max_nsu or "")
+        tem_mais = ult.isdigit() and mx.isdigit() and int(ult) < int(mx)
+        return dt.timedelta(minutes=1) if tem_mais else ESPERA_SEFAZ
+    return ESPERA_SEFAZ if ret.cstat in ("137", "656") else ESPERA_ERRO
+
+
+def _distribuir_emissor(db: Session, issuer: Issuer, client_factory, agora: dt.datetime) -> int:
+    from ..models_fiscal import DistributionCursor
+    from .devolucao import importar_resumo, importar_xml
+    if issuer.ambiente != "simulado" and travas(db, DfeDocument(modelo="55", ambiente=issuer.ambiente), issuer):
+        return 0
+    cur = db.scalar(select(DistributionCursor).where(DistributionCursor.issuer_id == issuer.id,
+                                                     DistributionCursor.ambiente == issuer.ambiente))
+    if cur is None:
+        cur = DistributionCursor(tenant_id=issuer.tenant_id, issuer_id=issuer.id, ambiente=issuer.ambiente)
+        db.add(cur)
+        db.commit()
+    if cur.proxima_consulta and cur.proxima_consulta > agora:
+        return 0
+    try:
+        mat = material_certificado(db, issuer, issuer.ambiente)
+    except Exception:
+        return 0
+    client = (client_factory or cliente_padrao)(db, SimpleNamespace(modelo="55", uf=issuer.uf), issuer.ambiente, mat)
+    ret = client.distribuicao(issuer.cnpj, cur.ult_nsu)
+    total = 0
+    for d in ret.docs:
+        schema = (d.get("schema") or "").lower()
+        try:
+            with db.begin_nested():
                 if schema.startswith("resnfe"):
                     if importar_resumo(db, issuer.tenant_id, issuer, d["xml"], nsu=d["nsu"]):
                         total += 1
                 elif schema.startswith("procnfe"):
                     importar_xml(db, issuer.tenant_id, issuer, d["xml"], origem="distribuicao", nsu=d["nsu"])
                     total += 1
-            except BloqueioFiscal:
-                continue
-        if ret.ult_nsu:
-            cur.ult_nsu = ret.ult_nsu
-        cur.max_nsu, cur.atualizado_em = ret.max_nsu, agora
-        cur.proxima_consulta = agora + dt.timedelta(hours=1 if ret.cstat == "137" else 0, minutes=1)
-        db.commit()
+        except BloqueioFiscal:
+            continue
+        except Exception as e:  # noqa: BLE001 — um XML com problema não pode segurar os seguintes para sempre
+            log.exception("NSU %s do emissor %s não importado", d.get("nsu"), issuer.id)
+            audit.registrar(db, "recebido.falha", tenant_id=issuer.tenant_id, entidade="issuer", entidade_id=issuer.id,
+                            detalhes={"nsu": d.get("nsu"), "erro": f"{type(e).__name__}: {str(e)[:200]}"})
+    novo = str(ret.ult_nsu or "")
+    if novo.isdigit() and int(novo) > int(cur.ult_nsu or 0):  # nunca volta atrás (o retorno 656 pode vir zerado)
+        cur.ult_nsu = novo
+    if ret.max_nsu:
+        cur.max_nsu = ret.max_nsu
+    cur.atualizado_em = agora
+    cur.proxima_consulta = agora + _espera_distribuicao(ret)
+    db.commit()
     return total
 
 
@@ -946,6 +1143,14 @@ def solicitar_manifestacao(db: Session, rd, tipo: str, justificativa: str | None
     j = (justificativa or "").strip()
     if tipo == "210240" and not 15 <= len(j) <= 255:
         raise BloqueioFiscal("Operação não Realizada: justificativa de 15 a 255 caracteres")
+    parada = db.scalar(select(Manifestacao).where(
+        Manifestacao.received_document_id == rd.id, Manifestacao.tipo_evento == tipo,
+        Manifestacao.status == "resultado_incerto").with_for_update())
+    if _reabrir(parada):
+        db.flush()
+        audit.registrar(db, "dfe.manifestacao_reenviada", tenant_id=rd.tenant_id, user_id=user_id,
+                        entidade="received_document", entidade_id=rd.id, detalhes={"tipo": tipo})
+        return parada
     feitas = {m.tipo_evento: m.status for m in db.scalars(select(Manifestacao).where(
         Manifestacao.received_document_id == rd.id, Manifestacao.status.in_(("pendente", "registrado", "resultado_incerto"))))}
     if tipo == "210210" and any(t in feitas for t in CONCLUSIVAS):
@@ -966,44 +1171,59 @@ def solicitar_manifestacao(db: Session, rd, tipo: str, justificativa: str | None
     return m
 
 
-def processar_manifestacao_um(db: Session, client_factory=None):
-    from ..models_fiscal import Manifestacao, ReceivedDocument
+def processar_manifestacao_um(db: Session, client_factory=None, agora: dt.datetime | None = None):
+    from ..models_fiscal import Manifestacao
     db.expire_all()
     if pausa_geral(db):
         return None
-    m = db.scalar(select(Manifestacao).where(Manifestacao.status == "pendente").order_by(Manifestacao.created_at)
+    m = db.scalar(select(Manifestacao).where(_na_fila(Manifestacao, agora or utcnow())).order_by(Manifestacao.created_at)
                   .limit(1).with_for_update(skip_locked=True))
     if not m:
         return None
+    mid = m.id
+    try:
+        return _enviar_manifestacao(db, m, client_factory)
+    except Exception as e:  # noqa: BLE001
+        return _pedido_com_erro(db, Manifestacao, mid, e)
+
+
+def _enviar_manifestacao(db: Session, m, client_factory):
+    from ..models_fiscal import ReceivedDocument
     rd = db.get(ReceivedDocument, m.received_document_id)
     issuer = db.get(Issuer, rd.issuer_id)
+    base = f"{rd.tenant_id}/{issuer.id}/recebidos"
     try:
         if issuer.ambiente != "simulado" and travas(db, DfeDocument(modelo="55", ambiente=issuer.ambiente), issuer):
             raise BloqueioFiscal(travas(db, DfeDocument(modelo="55", ambiente=issuer.ambiente), issuer))
         mat = material_certificado(db, issuer, issuer.ambiente)
-        dh = utcnow().astimezone(tz()).replace(microsecond=0)
-        xml = nfe_xml.evento(m.tipo_evento, chave=rd.chave, cnpj=issuer.cnpj, ambiente=issuer.ambiente, n_seq=1, dh=dh,
-                             dados={"justificativa": m.justificativa}, c_orgao="91")
-        dsig.assinar(xml.find(f"{{{nfe_xml.NS}}}infEvento"), mat.key_pem, mat.cert_pem, "sha1")
-        data = serializar(xml)
+        if m.xml_path and storage.exists(m.xml_path):
+            data = storage.read(m.xml_path)  # reenvio: o mesmo pedido assinado
+        else:
+            dh = utcnow().astimezone(tz()).replace(microsecond=0)
+            xml = nfe_xml.evento(m.tipo_evento, chave=rd.chave, cnpj=issuer.cnpj, ambiente=issuer.ambiente, n_seq=1, dh=dh,
+                                 dados={"justificativa": m.justificativa}, c_orgao="91")
+            dsig.assinar(xml.find(f"{{{nfe_xml.NS}}}infEvento"), mat.key_pem, mat.cert_pem, "sha1")
+            data = serializar(xml)
+            m.xml_path = storage.write_new_version(f"{base}/{rd.chave}-ev{m.tipo_evento}.xml", data)
     except Exception as e:
-        m.status, m.xmotivo = "rejeitado", str(e)[:400]
+        m.status, m.xmotivo = "resultado_incerto" if m.envios else "rejeitado", str(e)[:400]
+        m.updated_at = utcnow()
         db.commit()
         return m
-    base = f"{rd.tenant_id}/{issuer.id}/recebidos"
-    m.xml_path = storage.write_new_version(f"{base}/{rd.chave}-ev{m.tipo_evento}.xml", data)
+    reenvio = m.envios > 0
+    m.envios += 1
     db.commit()
     client = (client_factory or cliente_padrao)(db, SimpleNamespace(modelo="55", uf=issuer.uf), issuer.ambiente, mat)
     ret = client.evento(data, nacional=True)
-    m.cstat, m.xmotivo, m.protocolo = ret.cstat, ret.xmotivo, ret.protocolo
-    if ret.tipo == "registrado":
+    _gravar_retorno(m, ret)
+    if ret.tipo == "registrado" or (reenvio and ret.tipo == "rejeitado" and ret.cstat == "573"):
         m.status = "registrado"
         if ret.xml_ret:
             m.xml_ret_path = storage.write_new_version(f"{base}/{rd.chave}-ret-ev{m.tipo_evento}.xml", ret.xml_ret)
         audit.registrar(db, "dfe.manifestacao_registrada", tenant_id=rd.tenant_id, entidade="received_document",
                         entidade_id=rd.id, detalhes={"tipo": m.tipo_evento, "protocolo": m.protocolo})
     else:
-        m.status = "resultado_incerto" if ret.tipo == "incerto" else "rejeitado"
+        m.status, m.updated_at = "resultado_incerto" if ret.tipo == "incerto" else "rejeitado", utcnow()
     db.commit()
     return m
 

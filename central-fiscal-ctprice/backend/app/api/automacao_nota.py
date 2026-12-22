@@ -1002,8 +1002,16 @@ def _como_sai(em: Issuer, regra: RecurrenceRule, proximas: list[dict], r: dict) 
         return f"Emissor em {em.ambiente}: as notas não têm valor fiscal."
     if not regra.producao_autorizada:
         return "Programação aguardando autorização de produção (Administração › Revisão para produção)."
-    prox = next((p for p in proximas if not p.get("pulada")), None)
+    validas = [p for p in proximas if not p.get("pulada")]
+    passou = validas[0] if validas and validas[0].get("horario_passou") else None
+    prox = next((p for p in validas if not p.get("horario_passou")), None)
     quando = (f"{dt.date.fromisoformat(prox['data']):%d/%m/%Y} às {prox['hora']}" if prox else "na próxima data")
+    if passou:
+        espera = ("vai aguardar aprovação na tela" if regra.politica_atraso == "aprovacao"
+                  else "vai ficar bloqueada, para vocês reprocessarem")
+        return (f"O horário de hoje ({passou['hora']}) já passou: a nota de hoje {espera}. Depois, "
+                + (f"emissão automática em {quando}." if regra.modo == "automatico"
+                   else f"a nota de {quando} também aguarda aprovação."))
     if regra.modo == "automatico":
         return f"Emissão automática em {quando}."
     return f"A nota de {quando} vai aguardar aprovação na tela (modo aprovação)."

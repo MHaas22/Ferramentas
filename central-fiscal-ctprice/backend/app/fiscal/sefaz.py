@@ -61,6 +61,15 @@ class Retorno:
     max_nsu: str | None = None
 
 
+# O autorizador respondeu que NÃO processou o pedido: dá para mandar o MESMO XML de novo mais tarde
+PARADO = {"108", "109", "656"}  # paralisado (momentaneamente / sem previsão) e consumo indevido
+
+
+def sem_resposta(cstat: str | None) -> bool:
+    """Retorno que não decide nada: vazio, ilegível, serviço paralisado ou erro interno não catalogado."""
+    return not (cstat or "").strip().isdigit() or cstat in PARADO or cstat == "999"
+
+
 class FalhaTransitoriaSefaz(Exception):
     """Falha comprovadamente antes do envio (pode tentar de novo com o MESMO XML)."""
 
@@ -302,9 +311,12 @@ class SefazSoap:
             ret = self._post(self.ws["NFeAutorizacao4"], "NFeAutorizacao4", envi)
         except requests.ConnectTimeout as e:
             raise FalhaTransitoriaSefaz(str(e)[:200]) from e
-        except (requests.Timeout, requests.ConnectionError, requests.HTTPError) as e:
+        except (requests.RequestException, etree.XMLSyntaxError, ValueError) as e:  # inclui resposta que não é XML
             return Retorno("incerto", xmotivo=str(e)[:200])
-        return _ler_ret_autorizacao(ret)
+        r = _ler_ret_autorizacao(ret)
+        if r.tipo == "erro":
+            raise FalhaTransitoriaSefaz(f"{r.cstat} {r.xmotivo}")
+        return r
 
     def ret_autorizacao(self, recibo: str) -> Retorno:
         c = etree.Element(f"{{{NS}}}consReciNFe", nsmap={None: NS})
@@ -332,9 +344,12 @@ class SefazSoap:
             return Retorno("autorizado", cstat, ret.findtext(f"{{{NS}}}xMotivo"),
                            protocolo=prot.findtext(f".//{{{NS}}}nProt") if prot is not None else None,
                            xml_ret=etree.tostring(prot) if prot is not None else None)
-        if cstat in ("101", "151"):
+        if cstat in ("101", "151", "155"):
             return Retorno("cancelado", cstat, ret.findtext(f"{{{NS}}}xMotivo"))
-        return Retorno("rejeitado", cstat, ret.findtext(f"{{{NS}}}xMotivo"))
+        if cstat in ("110", "301", "302", "303") and prot is not None:
+            return Retorno("denegado", cstat, ret.findtext(f"{{{NS}}}xMotivo"),
+                           protocolo=prot.findtext(f".//{{{NS}}}nProt"), xml_ret=etree.tostring(prot))
+        return Retorno("erro" if sem_resposta(cstat) else "rejeitado", cstat, ret.findtext(f"{{{NS}}}xMotivo"))
 
     def evento(self, xml_evento: bytes, nacional: bool = False) -> Retorno:
         # mesmo cuidado do lote de NF-e: o <evento> assinado entra byte a byte, com o próprio xmlns (evita 297)
@@ -351,7 +366,10 @@ class SefazSoap:
         if cstat in ("135", "136", "155"):
             return Retorno("registrado", cstat, re_.findtext(f".//{{{NS}}}xMotivo"),
                            protocolo=re_.findtext(f".//{{{NS}}}nProt"), xml_ret=etree.tostring(re_))
-        return Retorno("rejeitado", cstat, (re_ if re_ is not None else ret).findtext(f".//{{{NS}}}xMotivo"))
+        # lote processado (128) sem o retorno do evento também não diz se ele foi registrado
+        duvida = sem_resposta(cstat) or (re_ is None and cstat == "128")
+        return Retorno("incerto" if duvida else "rejeitado", cstat,
+                       (re_ if re_ is not None else ret).findtext(f".//{{{NS}}}xMotivo"))
 
     def inutilizar(self, xml_inut: bytes) -> Retorno:
         try:
@@ -359,7 +377,8 @@ class SefazSoap:
         except Exception as e:
             return Retorno("incerto", xmotivo=str(e)[:200])
         cstat = ret.findtext(f".//{{{NS}}}cStat")
-        return Retorno("registrado" if cstat == "102" else "rejeitado", cstat, ret.findtext(f".//{{{NS}}}xMotivo"),
+        tipo = "registrado" if cstat == "102" else "incerto" if sem_resposta(cstat) else "rejeitado"
+        return Retorno(tipo, cstat, ret.findtext(f".//{{{NS}}}xMotivo"),
                        protocolo=ret.findtext(f".//{{{NS}}}nProt"), xml_ret=etree.tostring(ret))
 
     def distribuicao(self, cnpj: str, ult_nsu: str) -> Retorno:
@@ -395,10 +414,16 @@ def _ler_ret_autorizacao(ret: etree._Element) -> Retorno:
     if cstat == "104" and prot is not None:
         pc = prot.findtext(f".//{{{NS}}}cStat")
         xm = prot.findtext(f".//{{{NS}}}xMotivo")
+        if sem_resposta(pc):
+            return Retorno("incerto", pc, xm)
         np_ = prot.findtext(f".//{{{NS}}}nProt")
         if pc in ("100", "150"):
             return Retorno("autorizado", pc, xm, protocolo=np_, xml_ret=etree.tostring(prot))
         if pc in ("110", "301", "302", "303"):
             return Retorno("denegado", pc, xm, protocolo=np_, xml_ret=etree.tostring(prot))
         return Retorno("rejeitado", pc, xm)
-    return Retorno("rejeitado", cstat, ret.findtext(f"{{{NS}}}xMotivo"))
+    xm = ret.findtext(f"{{{NS}}}xMotivo")
+    if cstat in PARADO:
+        return Retorno("erro", cstat, xm)  # lote não processado
+    # 104 sem protocolo e 106 (lote não localizado): só a consulta pela chave esclarece
+    return Retorno("incerto" if sem_resposta(cstat) or cstat in ("104", "106") else "rejeitado", cstat, xm)
