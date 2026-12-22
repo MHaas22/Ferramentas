@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from app.api import conector
 from app.models import EmissionJob
 
-from .conftest import criar_cenario, criar_usuario
+from .conftest import criar_cenario, criar_usuario, login
 from .test_execucao_painel import EMISSOR, _pedido
 
 REDIRECT = "https://claude.ai/api/mcp/auth_callback"
@@ -109,7 +109,8 @@ def test_mcp_emite_pedido_do_painel_sem_duplicar_e_consulta(client, db):
     assert client.post("/mcp", headers={"Authorization": f"Bearer {tk['access_token']}"},
                        json={"jsonrpc": "2.0", "method": "notifications/initialized"}).status_code == 202
     nomes = {t["name"] for t in _rpc(client, tk["access_token"], "tools/list").json()["result"]["tools"]}
-    assert nomes == {"emitir_notas_painel", "situacao_pedido_painel", "desistir_notas_painel"}
+    assert nomes == {"emitir_notas_painel", "situacao_pedido_painel", "desistir_notas_painel",
+                     "ver_nota_painel"}
 
     p = _pedido()
     r = _rpc(client, tk["access_token"], "tools/call", {"name": "emitir_notas_painel", "arguments": {"pedido": p}}).json()
@@ -174,3 +175,43 @@ def test_desistir_pelo_painel(client, db):
     assert out["status"] == "executado" and out["resultados"]["pd-nf-teste1"]["st"] == "descartada"
     assert "desistência pelo painel" in out["passos"][-1]["txt"]
     assert db.scalar(select(EmissionJob)).status == "cancelado"
+
+
+def test_ver_nota_no_painel_devolve_as_paginas_em_imagem(client, db):
+    import json
+
+    from app.models import FiscalDocument
+    from app.services import emission
+    cen, _, _, tk = _tokens(client, db)
+    criar_usuario(db, cen["tenant"].id, email="adm@teste.com", role="admin")
+    h = login(client, email="adm@teste.com", tenant_id=cen["tenant"].id)
+    j = client.post("/api/emissoes/avulsa", headers=h, json={
+        "issuer_id": str(cen["issuer"].id), "customer_id": str(cen["customer"].id), "service_profile_id": str(cen["service"].id),
+        "valor": "250.00", "competencia": "2026-11-01"}).json()
+    client.post(f"/api/emissoes/{j['id']}/enviar-para-aprovacao", headers=h)
+    client.post(f"/api/emissoes/{j['id']}/aprovar", headers=h)
+    doc = db.get(FiscalDocument, emission.processar_um(db).document_id)
+    doc.chave_acesso = "5" * 50
+    db.commit()
+
+    def ver(tok=tk["access_token"], **args):
+        return _rpc(client, tok, "tools/call", {"name": "ver_nota_painel", "arguments": args}).json()["result"]
+
+    res = ver(chave="5" * 50)
+    assert res["isError"] is False and "structuredContent" not in res
+    nota = json.loads(res["content"][0]["text"])["nota"]
+    assert nota["numero"] == doc.numero_nfse and nota["situacao"] == "autorizado"
+    assert len(nota["paginas"]) >= 1
+    assert all(base64.b64decode(p).startswith(b"\x89PNG") for p in nota["paginas"])
+    assert len(res["content"][0]["text"]) < 400_000
+    assert ver(chave="4" * 50)["isError"] is True and ver(chave="x")["isError"] is True and ver()["isError"] is True
+
+    outra = criar_cenario(db, "Empresa B", "11444777000161")  # usuário de outra empresa não vê a nota
+    criar_usuario(db, outra["tenant"].id, email="b@teste.com", role="fiscal")
+    client.cookies.clear()
+    app = _cliente(client)
+    cod = parse_qs(urlparse(_autorizar(client, app, email="b@teste.com").headers["location"]).query)["code"][0]
+    tb = client.post("/oauth/token", data={"grant_type": "authorization_code", "code": cod, "client_id": app,
+                                           "redirect_uri": REDIRECT, "code_verifier": VERIFIER}).json()
+    res = ver(tb["access_token"], chave="5" * 50)
+    assert res["isError"] is True and "não está na Central" in res["content"][0]["text"]

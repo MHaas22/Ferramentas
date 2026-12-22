@@ -31,8 +31,9 @@ Emissões. Cada nota fica registrada na Central em nome de quem clicou. O acesso
 | `emitir_notas_painel` | Recebe `{pedido}` e emite. Repetir o mesmo pedido não emite a nota outra vez. Num pedido novo, a nota descartada é criada de novo; a já emitida ou cancelada na prefeitura fica aguardando aprovação manual. Espera até ~25 s pelo número da NFS-e. |
 | `situacao_pedido_painel` | Só consulta `{pedido}`: atualiza número ou motivo, sem criar nada. |
 | `desistir_notas_painel` | Recebe `{pedido, notas: [ids]}` e desiste das notas indicadas que ainda não foram enviadas à Prefeitura (ficam `descartada`). Se a nota já saiu, nada muda e o `motivo` explica. |
+| `ver_nota_painel` | Só consulta: recebe `{chave}` da NFS-e e devolve `{nota: {numero, chave, situacao, paginas}}`, com as páginas do DANFSe em PNG (base64). O arquivo continua guardado na Central. |
 
-As três devolvem `{pedido}` atualizado, no mesmo formato da fila `config/automacoesExec`:
+As três primeiras devolvem `{pedido}` atualizado, no mesmo formato da fila `config/automacoesExec`:
 
 - `status`:
   - `executado`: tudo emitido;
@@ -49,7 +50,8 @@ As três devolvem `{pedido}` atualizado, no mesmo formato da fila `config/automa
 
 ```json
 {"mcp": {"servers": [{"server": "Central Fiscal CT Price",
-                       "tools": ["emitir_notas_painel", "situacao_pedido_painel", "desistir_notas_painel"]}]}}
+                       "tools": ["emitir_notas_painel", "situacao_pedido_painel", "desistir_notas_painel",
+                                 "ver_nota_painel"]}]}}
 ```
 
 O que muda no botão:
@@ -92,6 +94,9 @@ async function desistirNaCentral(pedido, notaId) {
 }
 ```
 
+**Ver a nota:** no olhinho da nota emitida, chame `ver_nota_painel` com a chave gravada em `emissoes[mês].chave` e mostre
+cada página como `<img src="data:image/png;base64,...">`. Não grave as imagens no banco do painel.
+
 Só interromper o pedido na fila do painel não desiste da nota na Central.
 
 ## Segurança
@@ -101,7 +106,8 @@ Só interromper o pedido na fila do painel não desiste da nota na Central.
 - Usuário inativo ou sem perfil fiscal/admin em Emissões perde o acesso na hora.
 - As travas de produção, as regras de aprovação e a deduplicação são as mesmas da fila
   (`services/execucao_painel.py`).
-- Toda chamada fica na auditoria da Central (`conector.autorizado`, `conector.pedido`, `job.painel`, `painel.desistencia`).
+- Toda chamada fica na auditoria da Central (`conector.autorizado`, `conector.pedido`, `job.painel`, `painel.desistencia`,
+  `documento.visto_no_painel`).
 
 ## Servidor
 
