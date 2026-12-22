@@ -37,6 +37,7 @@ from ..security import limpar_documento
 from . import audit
 from .dps import leiaute, validar_snapshot
 from .emission import DESCARTADO, AcaoInvalida, descartar, montar_snapshot, travar_competencia, travas, tz
+from .numeros import NumeroAmbiguo, ler_numero
 
 ORIGEM = "painel"
 ACOMPANHA = "painel.acompanha"  # auditoria: pedido do painel que acompanha nota criada por outro caminho
@@ -49,7 +50,13 @@ class _Pendente(Exception):
 
 
 def _brl(v) -> str:
-    s = f"{Decimal(v):,.2f}"
+    try:
+        d = ler_numero(v)
+    except NumeroAmbiguo:
+        d = None
+    if d is None:  # valor ilegível no pedido: mostra como veio, sem derrubar a resposta das outras notas
+        return str(v)[:40]
+    s = f"{d:,.2f}"
     return "R$ " + s.replace(",", "X").replace(".", ",").replace("X", ".")
 
 

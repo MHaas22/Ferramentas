@@ -842,13 +842,18 @@ def _analise(db, em: Issuer, body, valor: Decimal | None, avisos) -> dict:
 
 def _proximas(db, regra: RecurrenceRule, em: Issuer) -> list[dict]:
     from ..services.emission import ocorrencias_regra
-    h = _hoje()
+    h, agora = _hoje(), utcnow()
     out = []
     for ano, mes in ((h.year, h.month), (h.year + (h.month == 12), h.month % 12 + 1)):
         oc = ocorrencias_regra(db, regra, em, ano, mes)
         if oc is not None and oc.data >= h:
+            # mesma conta do agendador: horário já passado quando a programação foi gravada (ou além da tolerância)
+            # não sai sozinho, vai para aprovação
+            passou = (oc.quando_utc < (regra.created_at or agora)
+                      or agora - oc.quando_utc > dt.timedelta(minutes=get_settings().tolerancia_atraso_min))
             out.append({"data": oc.data.isoformat(), "hora": oc.quando_local.strftime("%H:%M"),
-                        "competencia": oc.competencia.isoformat(), "valor": str(oc.valor), "pulada": oc.pulada})
+                        "competencia": oc.competencia.isoformat(), "valor": str(oc.valor), "pulada": oc.pulada,
+                        "horario_passou": passou})
     return out
 
 

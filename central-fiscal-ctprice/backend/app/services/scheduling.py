@@ -67,16 +67,22 @@ def data_emissao(ano: int, mes: int, dia: int, politica: str = "emitir",
 
     Dia inexistente (ex.: 31 em fevereiro) → último dia do mês.
     politica 'emitir' (padrão): emite mesmo em fim de semana/feriado.
-    'antecipar': dia útil anterior. 'postergar': próximo dia útil.
+    'antecipar': dia útil anterior, sem sair do mês (se não houver, o primeiro dia útil do mês: a nota não pode
+    sair antes de a competência começar). 'postergar': próximo dia útil, mesmo que caia no mês seguinte.
     """
     d = dt.date(ano, mes, min(dia, ultimo_dia(ano, mes)))
     if politica == "emitir":
         return d
-    passo = -1 if politica == "antecipar" else 1
+    if politica == "antecipar":
+        antes = d
+        while antes.month == mes:
+            if dia_util(antes, extras):
+                return antes
+            antes -= dt.timedelta(days=1)
     for _ in range(15):
         if dia_util(d, extras):
             return d
-        d += dt.timedelta(days=passo)
+        d += dt.timedelta(days=1)
     return d
 
 

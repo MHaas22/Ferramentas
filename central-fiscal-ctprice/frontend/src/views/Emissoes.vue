@@ -187,7 +187,7 @@ async function criarLote() {
 }
 const SITUACAO_EVENTO: Record<string, string> = {
   pendente: 'Aguardando envio', registrado: 'Homologado (NFS-e cancelada)', rejeitado: 'Recusado',
-  resultado_incerto: 'Sem resposta: confira na Consulta Pública',
+  resultado_incerto: 'Sem resposta: a Central tenta de novo; se continuar, confira na Consulta Pública e peça outra vez',
 }
 function retornoEvento(e: any): string {
   const r = e.resposta || {}

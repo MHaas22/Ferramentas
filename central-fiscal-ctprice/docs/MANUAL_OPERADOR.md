@@ -25,7 +25,7 @@ Ative o MFA em **Administração › Minha conta**.
 - O **worker** roda no servidor a cada minuto. Quando chega a data/hora de uma programação **ativa**, ele cria uma emissão na fila (uma só por programação e competência — duplicidade é impossível).
 - Modo **automática**: segue direto para transmissão. Modo **com aprovação**: aguarda alguém aprovar em **Emissões › Fila › Para aprovar** (é possível aprovar em lote).
 - **Atrasos**: se o servidor ficou parado e a data passou (mais de 6 h, configurável), a emissão entra como *aguardando aprovação* (ou *bloqueada*, conforme a política da programação). Meses anteriores **nunca** são emitidos automaticamente — use **Gerar competência específica** (sempre exige aprovação).
-- **Dia 29/30/31** em meses curtos: usa o último dia do mês. Por padrão emite inclusive em fins de semana e feriados; a programação pode **antecipar** ou **postergar** para dia útil (feriados extras em **Cadastros › Feriados**).
+- **Dia 29/30/31** em meses curtos: usa o último dia do mês. Por padrão emite inclusive em fins de semana e feriados; a programação pode **antecipar** (sem sair do mês: sem dia útil antes, vai para o primeiro dia útil) ou **postergar** para dia útil (feriados extras em **Cadastros › Feriados**).
 - **Exceção de uma competência**: ícone de calendário na programação — pular o mês, mudar valor, dia ou texto **sem alterar o contrato**.
 - **Reajuste**: ícone de cédula — novo valor a partir de uma competência (histórico preservado).
 
