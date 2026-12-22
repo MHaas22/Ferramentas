@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -27,6 +27,7 @@ from ..fiscal.adapters.base import BloqueioFiscal
 from ..models import Certificate, Customer, Issuer, RecurrenceRule, utcnow
 from ..models_fiscal import Product
 from ..security import limpar_documento, tipo_documento
+from ..services.numeros import NumeroAmbiguo, ler_numero, texto_numero
 
 MODELOS = {"NFSE": "NFS-e", "55": "NF-e", "65": "NFC-e"}
 TPAG = {"01": "dinheiro", "02": "cheque", "03": "cartão de crédito", "04": "cartão de débito", "05": "crédito loja",
@@ -195,15 +196,11 @@ def _sem_acento(s: str) -> str:
 
 
 def _dec(v) -> Decimal | None:
-    if v in (None, ""):
-        return None
-    s = str(v).strip().replace("R$", "").replace(" ", "")
-    if "," in s:
-        s = s.replace(".", "").replace(",", ".")
     try:
-        return Decimal(s)
-    except InvalidOperation:
-        return None
+        return ler_numero(v)
+    except NumeroAmbiguo as e:
+        from .automacao import Falha
+        raise Falha(f"número: {e}") from None
 
 
 def normalizar_pacote(d: dict, correcoes: list[str]) -> dict:
@@ -256,13 +253,17 @@ def normalizar_pacote(d: dict, correcoes: list[str]) -> dict:
                 novo["unidade"] = novo["unidade"].upper()
             for campo in ("quantidade", "valor_unitario", "desconto"):
                 if isinstance(novo.get(campo), (int, float)) and not isinstance(novo[campo], bool):
-                    novo[campo] = str(novo[campo])
+                    novo[campo] = texto_numero(_dec(novo[campo]))
                 if isinstance(novo.get(campo), str):
-                    v = _dec(novo[campo])
-                    if v is not None and str(v) != novo[campo]:
+                    try:
+                        v = ler_numero(novo[campo])
+                    except NumeroAmbiguo as e:
+                        from .automacao import Falha
+                        raise Falha(f"itens[{n}].{campo}: {e}") from None
+                    if v is not None and texto_numero(v) != novo[campo]:
                         if "," in novo[campo] or "R$" in novo[campo]:
                             correcoes.append(f"itens[{n}].{campo}: '{novo[campo]}' convertido para {v}")
-                        novo[campo] = str(v)
+                        novo[campo] = texto_numero(v)
             lista.append(novo)
         d["itens"] = lista
     pg = d.get("pagamento")

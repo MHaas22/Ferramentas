@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { brl, competenciaBR, consultaPublicaUrl, documentoBR, paraDecimal } from '../src/format'
+import { brl, competenciaBR, consultaPublicaUrl, documentoBR, lerNumero, paraDecimal, paraNumero } from '../src/format'
 
 describe('formatação pt-BR', () => {
   it('converte valores digitados sem usar float', () => {
@@ -8,6 +8,20 @@ describe('formatação pt-BR', () => {
     expect(paraDecimal('980')).toBe('980.00')
     expect(paraDecimal('10,123')).toBeNull()
     expect(paraDecimal('abc')).toBeNull()
+  })
+  it('lê quantidade e preço sem trocar milhar por decimal', () => {
+    expect(paraNumero('1.500')).toBeNull()
+    expect(paraNumero('R$ 1.500')).toBe('1500')
+    expect(paraNumero('1.500,00')).toBe('1500.00')
+    expect(paraNumero('1.500.000')).toBe('1500000')
+    expect(paraNumero('1,125', 4)).toBe('1.125')
+    expect(paraNumero('0.500')).toBe('0.500')
+    expect(paraNumero('1500.5')).toBe('1500.5')
+    expect(paraNumero('1,23456', 4)).toBeNull()
+    expect(paraNumero('15,00,00')).toBeNull()
+    expect(paraNumero('abc')).toBeNull()
+    expect(lerNumero('', 'Desconto')).toBeNull()
+    expect(() => lerNumero('1.500', 'Quantidade')).toThrow('Quantidade: "1.500" não é um número válido')
   })
   it('formata moeda, competência e documentos preservando zeros', () => {
     expect(brl('1500.5').replace(/\s/g, ' ')).toBe('R$ 1.500,50')

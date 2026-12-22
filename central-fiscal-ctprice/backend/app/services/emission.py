@@ -190,12 +190,46 @@ def agendar(db: Session, agora: dt.datetime | None = None, tenant_id=None) -> li
     return criados
 
 
+def travar_competencia(db: Session, issuer_id, customer_id, competencia: dt.date) -> None:
+    """Um de cada vez para criar nota do mesmo emissor, tomador e competência (painel e programação).
+    A trava vale até o commit/rollback; quem chama consulta de novo depois de obtê-la."""
+    db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(
+        f"nfse:{issuer_id}:{customer_id}:{competencia:%Y-%m}", 0))))
+
+
+def _nota_do_painel(db: Session, issuer: Issuer, cust: Customer, comp: dt.date) -> EmissionJob | None:
+    """Nota do painel #9_0 do mesmo emissor e tomador na competência (menos a descartada, que nunca saiu)."""
+    return db.scalar(select(EmissionJob).where(
+        EmissionJob.tenant_id == issuer.tenant_id, EmissionJob.issuer_id == issuer.id,
+        EmissionJob.customer_id == cust.id, EmissionJob.modelo == "NFSE", EmissionJob.origem == "painel",
+        EmissionJob.competencia == comp, EmissionJob.ambiente == issuer.ambiente,
+        or_(EmissionJob.status != "cancelado", EmissionJob.status_motivo.is_distinct_from(DESCARTADO)))
+        .order_by((EmissionJob.status == "autorizado").desc(), EmissionJob.created_at.desc()).limit(1))
+
+
+def _aviso_nota_do_painel(db: Session, job: EmissionJob) -> str:
+    doc = db.get(FiscalDocument, job.document_id) if job.document_id else None
+    num = f" (NFS-e nº {doc.numero_nfse})" if doc and doc.numero_nfse else ""
+    if job.status == "cancelado":
+        return f"ATENÇÃO: a nota deste tomador nesta competência{num} saiu pelo painel e foi cancelada na prefeitura"
+    return (f"ATENÇÃO: o painel já {'emitiu' if job.status == 'autorizado' else 'pediu'} nota deste tomador nesta "
+            f"competência{num}; aprovar gera uma SEGUNDA nota")
+
+
 def _criar_job_recorrente(db: Session, rule: RecurrenceRule, issuer: Issuer, oc, agora: dt.datetime,
                           tolerancia_min: int) -> uuid.UUID | None:
     customer, service = rule.customer, rule.service
     modelo = rule.modelo or "NFSE"
     atrasado = (agora - oc.quando_utc) > dt.timedelta(minutes=tolerancia_min) or oc.quando_utc < rule.created_at
+    ja_no_painel = None
     if modelo == "NFSE":
+        if db.scalar(select(EmissionJob.id).where(
+                EmissionJob.tenant_id == rule.tenant_id, EmissionJob.issuer_id == issuer.id,
+                EmissionJob.ambiente == issuer.ambiente, EmissionJob.rule_id == rule.id,
+                EmissionJob.competencia == oc.competencia, EmissionJob.liberado.is_(False)).limit(1)):
+            return None
+        travar_competencia(db, issuer.id, customer.id, oc.competencia)
+        ja_no_painel = _nota_do_painel(db, issuer, customer, oc.competencia)
         snap = montar_snapshot(issuer, customer, service, oc.valor, oc.competencia, oc.data,
                                oc.descricao_extra or rule.descricao_complementar)
         erros = validar_snapshot(snap, leiaute_dps=leiaute(issuer.ambiente))
@@ -220,6 +254,11 @@ def _criar_job_recorrente(db: Session, rule: RecurrenceRule, issuer: Issuer, oc,
         status = "aguardando_aprovacao"
     else:
         status = "pendente"
+    if ja_no_painel is not None:  # o painel já pediu a nota do mês: a segunda só sai se alguém conferir e aprovar
+        aviso = _aviso_nota_do_painel(db, ja_no_painel)
+        motivo = "; ".join(x for x in (aviso, motivo) if x)[:600]
+        if status == "pendente":
+            status = "aguardando_aprovacao"
     jid = uuid.uuid4()
     stmt = pg_insert(EmissionJob).values(
         id=jid, tenant_id=rule.tenant_id, issuer_id=issuer.id, rule_id=rule.id, customer_id=customer.id if customer else None,
@@ -882,13 +921,21 @@ def reprogramar(db: Session, job: EmissionJob) -> None:
     job.status_motivo = DESCARTADO + " — competência reprogramada"
 
 
+def _ocorrencia_do_job(db: Session, rule: RecurrenceRule, issuer: Issuer, job: EmissionJob):
+    """Ocorrência da competência do job. A data agendada não serve: a nota adiada para o mês seguinte, ou gerada à
+    mão, pegaria o valor e a exceção de outro mês."""
+    ano, mes = job.competencia.year, job.competencia.month
+    if rule.competencia_ref == "anterior":
+        ano, mes = (ano + 1, 1) if mes == 12 else (ano, mes + 1)
+    return ocorrencias_regra(db, rule, issuer, ano, mes)
+
+
 def _dados_atuais(db: Session, job: EmissionJob):
     """Cadastro atual do job (emissor, tomador, serviço, valor) para refazer ou conferir a nota."""
     issuer = db.get(Issuer, job.issuer_id)
     if job.rule_id:
         rule = db.get(RecurrenceRule, job.rule_id)
-        oc = ocorrencias_regra(db, rule, issuer, job.agendado_para.astimezone(tz()).year,
-                               job.agendado_para.astimezone(tz()).month)
+        oc = _ocorrencia_do_job(db, rule, issuer, job)
         cust, serv = rule.customer, rule.service
         valor = oc.valor if oc else job.valor
         desc = (oc.descricao_extra if oc else None) or rule.descricao_complementar
@@ -1095,8 +1142,7 @@ def _reprocessar_dfe(db: Session, job: EmissionJob) -> dict:
     rule = db.get(RecurrenceRule, job.rule_id) if job.rule_id else None
     if rule is None:
         raise AcaoInvalida("Emissão sem programação")
-    oc = ocorrencias_regra(db, rule, issuer, job.agendado_para.astimezone(tz()).year,
-                           job.agendado_para.astimezone(tz()).month)
+    oc = _ocorrencia_do_job(db, rule, issuer, job)
     if oc is None:
         raise AcaoInvalida("A programação não tem mais ocorrência nesse mês")
     job.snapshot = programacao_dfe.snapshot(rule, issuer, rule.customer, oc)

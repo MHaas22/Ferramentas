@@ -134,7 +134,7 @@ def parse_data(v: str) -> dt.date | None:
     raise ValueError(f"data inválida '{v}' (use dd/mm/aaaa ou aaaa-mm-dd)")
 
 
-def _simnao(v: str, padrao: bool) -> bool:
+def _simnao(v: str, padrao: bool | None) -> bool | None:
     v = (v or "").strip().upper()
     if not v:
         return padrao
@@ -258,12 +258,15 @@ def validar(db: Session, tenant_id, headers: list[str], rows: list[list], mapeam
         if modo not in ("AUTOMATICO", "APROVACAO"):
             erros.append("modo: use AUTOMATICO ou APROVACAO")
         out["modo"] = "automatico" if modo == "AUTOMATICO" else "aprovacao"
-        out["ativo"] = campo("ativo", lambda x: _simnao(x, True))
+        out["ativo"] = campo("ativo", lambda x: _simnao(x, None))  # None = não informado: não mexe na situação
         if issuer and r.get("id_externo"):
-            existe = db.scalar(select(RecurrenceRule.id).where(RecurrenceRule.tenant_id == tenant_id,
-                                                               RecurrenceRule.issuer_id == issuer.id,
-                                                               RecurrenceRule.external_id == r["id_externo"]))
-            out["acao"] = "atualizar" if existe else "criar"
+            situacao = db.scalar(select(RecurrenceRule.status).where(RecurrenceRule.tenant_id == tenant_id,
+                                                                     RecurrenceRule.issuer_id == issuer.id,
+                                                                     RecurrenceRule.external_id == r["id_externo"]))
+            out["acao"] = "atualizar" if situacao else "criar"
+            if situacao == "encerrada":
+                avisos.append("programação encerrada: a importação atualiza os dados, mas não a reabre"
+                              + (" (ative na tela de Programações)" if out["ativo"] else ""))
         out["erros"], out["avisos"] = erros, avisos
         linhas.append(out)
     validas = sum(1 for l in linhas if not l["erros"])
@@ -315,6 +318,7 @@ def confirmar(db: Session, tenant_id, linhas: list[dict], user_id, ignorar_inval
         h, m = map(int, l["hora"].split(":"))
         if rule is None:
             rule = RecurrenceRule(tenant_id=tenant_id, issuer_id=iid, external_id=l["id_externo"], valor=valor)
+            rule.status = "pausada" if l["ativo"] is False else "ativa"
             db.add(rule)
             criados += 1
         else:
@@ -333,6 +337,7 @@ def confirmar(db: Session, tenant_id, linhas: list[dict], user_id, ignorar_inval
         rule.competencia_ref, rule.modo = l["competencia_ref"], l["modo"]
         rule.data_inicio = dt.date.fromisoformat(l["data_inicio"])
         rule.data_fim = dt.date.fromisoformat(l["data_fim"]) if l["data_fim"] else None
-        rule.status = "ativa" if l["ativo"] else "pausada"
+        if l["ativo"] is not None and rule.status != "encerrada":  # encerrada nunca reabre por planilha
+            rule.status = "ativa" if l["ativo"] else "pausada"
         db.flush()
     return {"criados": criados, "atualizados": atualizados, "ignorados": len(invalidas)}
