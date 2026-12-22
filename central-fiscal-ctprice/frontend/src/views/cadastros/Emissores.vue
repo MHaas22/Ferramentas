@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { api, qs } from '../../api'
 import CtCard from '../../components/CtCard.vue'
 import Modal from '../../components/Modal.vue'
+import CampoSenha from '../../components/CampoSenha.vue'
 import Aviso from '../../components/Aviso.vue'
 import Icon from '../../components/Icon.vue'
 import ServicosPrestados from '../../components/ServicosPrestados.vue'
@@ -336,7 +337,7 @@ watch([emissores, () => rota.query.editar, () => rota.query.certificado], () => 
       <div class="ct-fields" style="grid-template-columns:1fr">
         <div class="ct-field"><label>Arquivo .pfx / .p12</label>
           <input class="ct-input" type="file" accept=".pfx,.p12" required @change="cert.arquivo = ($event.target as HTMLInputElement).files?.[0] || null"></div>
-        <div class="ct-field"><label>Senha do certificado</label><input v-model="cert.senha" class="ct-input" type="password" autocomplete="off" required></div>
+        <div class="ct-field"><label>Senha do certificado</label><CampoSenha v-model="cert.senha" autocomplete="off" required /></div>
       </div>
       <Aviso>O certificado e a senha são criptografados no servidor com a chave mestra e só são abertos pelo worker no momento da assinatura. Eles nunca voltam para o navegador.</Aviso>
       <div class="ct-actions mt-4"><button class="ct-btn ct-btn--primary">Enviar certificado</button></div>

@@ -142,6 +142,15 @@ def _form_action() -> str:
         ("http://localhost:*", "http://127.0.0.1:*") if h == "localhost" else (f"https://{h}", f"https://*.{h}"))])
 
 
+# Olhinho da senha. O CSP libera só este script, pelo hash.
+JS_OLHO = ("var b=document.getElementById('olho'),s=document.getElementById('senha');"
+           "b.addEventListener('click',function(){var v=s.type==='password';s.type=v?'text':'password';"
+           "b.setAttribute('aria-pressed',v);b.classList.toggle('on',v);"
+           "b.title=v?'Ocultar senha':'Mostrar senha';b.setAttribute('aria-label',b.title);s.focus()});"
+           "s.form.addEventListener('submit',function(){s.type='password'})")
+JS_OLHO_HASH = "sha256-" + base64.b64encode(hashlib.sha256(JS_OLHO.encode()).digest()).decode()
+
+
 def _pagina(p: dict, erro: str | None = None, email: str = "", empresas: list | None = None) -> HTMLResponse:
     esc = lambda v: html.escape(str(v or ""), quote=True)  # noqa: E731
     ocultos = "".join(f'<input type="hidden" name="{k}" value="{esc(p.get(k))}">' for k in CAMPOS_AUTH)
@@ -158,16 +167,23 @@ box-shadow:0 4px 24px rgba(0,0,0,.08);width:340px}}h1{{font-size:20px;margin:0 0
 p{{font-size:14px;color:#55665d;margin:0 0 18px}}label{{display:block;font-size:13px;margin:12px 0 4px;font-weight:600}}
 input,select{{width:100%;box-sizing:border-box;padding:9px 10px;border:1px solid #c9d6cf;border-radius:8px;font-size:14px;
 margin-top:4px}}button{{margin-top:20px;width:100%;padding:11px;border:0;border-radius:8px;background:#0b5a3c;color:#fff;
-font-size:15px;font-weight:600;cursor:pointer}}.erro{{background:#fdecec;color:#a12b2b;padding:8px 10px;border-radius:8px}}
+font-size:15px;font-weight:600;cursor:pointer}}.campo{{position:relative}}.campo input{{padding-right:44px}}
+#olho{{position:absolute;right:2px;bottom:1px;width:38px;height:36px;margin:0;padding:8px;background:none;color:#55665d}}
+#olho svg{{display:block;width:20px;height:20px;margin:auto}}#olho .risco{{display:none}}#olho.on .risco{{display:inline}}
+.erro{{background:#fdecec;color:#a12b2b;padding:8px 10px;border-radius:8px}}
 </style></head><body><form method="post" action="/oauth/authorize" autocomplete="on">
 <h1>Central Fiscal CT Price</h1><p>Entre com o seu login da Central para o painel de notas emitir em seu nome.</p>
 {msg}{ocultos}<label>E-mail<input name="email" type="email" required value="{esc(email)}" autocomplete="username"></label>
-<label>Senha<input name="senha" type="password" required autocomplete="current-password"></label>
+<label for="senha">Senha</label><div class="campo"><input id="senha" name="senha" type="password" required
+autocomplete="current-password"><button type="button" id="olho" title="Mostrar senha" aria-label="Mostrar senha"
+aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>
+<path class="risco" d="M4 4l16 16"/></svg></button></div>
 <label>Código MFA (se tiver)<input name="codigo_mfa" inputmode="numeric" autocomplete="one-time-code"></label>
-{sel}<button type="submit">Entrar e autorizar</button></form></body></html>"""
+{sel}<button type="submit">Entrar e autorizar</button></form><script>{JS_OLHO}</script></body></html>"""
     return HTMLResponse(corpo, status_code=200,
                         headers={"Cache-Control": "no-store", "Content-Security-Policy":
-                                 f"default-src 'none'; style-src 'unsafe-inline'; form-action {_form_action()}; "
+                                 f"default-src 'none'; style-src 'unsafe-inline'; script-src '{JS_OLHO_HASH}'; form-action {_form_action()}; "
                                  "frame-ancestors 'none'"})
 
 

@@ -6,13 +6,13 @@ import uuid
 import pyotp
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..db import get_db
 from ..deps import COOKIE, CSRF_COOKIE, Ctx, current_user, rate_limit, tenant_ctx
-from ..models import AuthSession, Membership, Tenant, User, utcnow
+from ..models import AuthSession, Membership, OAuthToken, Tenant, User, utcnow
 from ..permissoes import MODULOS, normalizar
 from ..security import decrypt, encrypt, hash_password, new_token, token_hash, verify_password
 from ..services import audit
@@ -142,6 +142,23 @@ class UsuarioIn(BaseModel):
     permissoes: list[str] | None = None  # None = todos os módulos do perfil
 
 
+def _conta_da_empresa(db: Session, u: User, tenant_id: uuid.UUID) -> bool:
+    """O administrador só mexe na conta (senha, ativo) de quem é exclusivamente da empresa dele: nunca em
+    superadministrador, usuário técnico da automação ou quem também está em outra empresa."""
+    if u.is_superadmin or u.email.endswith("@central.local"):
+        return False
+    return db.scalar(select(Membership.id).where(Membership.user_id == u.id, Membership.tenant_id != tenant_id)
+                     .limit(1)) is None
+
+
+def _definir_senha(db: Session, u: User, senha: str) -> None:
+    """Senha nova libera o bloqueio por tentativas e derruba os acessos abertos com a senha antiga."""
+    u.password_hash = hash_password(senha)
+    u.falhas_login, u.bloqueado_ate = 0, None
+    db.execute(delete(AuthSession).where(AuthSession.user_id == u.id))
+    db.execute(update(OAuthToken).where(OAuthToken.user_id == u.id).values(revogado=True))
+
+
 @router.get("/usuarios/modulos")
 def modulos_disponiveis(ctx: Ctx = Depends(tenant_ctx("admin"))):
     dfe = get_settings().modulos_dfe_habilitados
@@ -167,20 +184,39 @@ def criar_usuario(body: UsuarioIn, ctx: Ctx = Depends(tenant_ctx("admin")), db: 
         u = User(email=email, nome=body.nome, password_hash=hash_password(body.senha_inicial))
         db.add(u)
         db.flush()
+        novo = True
+    else:
+        novo = False
     if db.scalar(select(Membership).where(Membership.tenant_id == ctx.tenant_id, Membership.user_id == u.id)):
-        raise HTTPException(409, "Usuário já vinculado a esta empresa")
+        raise HTTPException(409, "Usuário já vinculado a esta empresa. Para reativar ou trocar a senha, use o cadeado na lista")
+    reativado = senha_trocada = False
+    if not novo:  # e-mail que já existia: a senha digitada e a reativação não podem ser ignoradas em silêncio
+        if (body.senha_inicial or not u.ativo) and not _conta_da_empresa(db, u, ctx.tenant_id):
+            raise HTTPException(409, "Este e-mail já tem conta na Central e não pode ser reativado nem ter a senha "
+                                     "trocada por aqui. Para só vincular uma conta ativa, deixe a senha em branco")
+        if not u.ativo:
+            if not body.senha_inicial:
+                raise HTTPException(400, "Este usuário estava inativo. Informe uma senha inicial para reativá-lo")
+            u.ativo = reativado = True
+        if body.senha_inicial:
+            _definir_senha(db, u, body.senha_inicial)
+            senha_trocada = True
+        u.nome = body.nome if _conta_da_empresa(db, u, ctx.tenant_id) else u.nome
     perms = normalizar(body.role, body.permissoes)
     db.add(Membership(tenant_id=ctx.tenant_id, user_id=u.id, role=body.role, permissoes=perms))
     audit.registrar(db, "usuario.vinculado", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="user",
-                    entidade_id=u.id, detalhes={"role": body.role, "permissoes": perms})
+                    entidade_id=u.id, detalhes={"role": body.role, "permissoes": perms, "reativado": reativado,
+                                                 "redefinicao": senha_trocada})
     db.commit()
-    return {"ok": True}
+    return {"ok": True, "reativado": reativado, "senha_trocada": senha_trocada}
 
 
 class RoleIn(BaseModel):
     role: str = Field(pattern="^(admin|fiscal|consulta)$")
     # ausente = mantém as atuais; null = todos os módulos; lista = só os marcados
     permissoes: list[str] | None = None
+    ativo: bool | None = None  # ausente = não muda
+    nova_senha: str | None = Field(None, min_length=10)
 
 
 @router.put("/usuarios/{membership_id}")
@@ -189,6 +225,21 @@ def alterar_role(membership_id: uuid.UUID, body: RoleIn, ctx: Ctx = Depends(tena
     m = owned(db, Membership, membership_id, ctx.tenant_id)
     if m.user_id == ctx.user.id and body.role != "admin":
         raise HTTPException(400, "Você não pode remover seu próprio perfil de administrador")
+    u = db.get(User, m.user_id)
+    muda_ativo = body.ativo is not None and body.ativo != u.ativo
+    if muda_ativo or body.nova_senha:
+        if u.id == ctx.user.id:
+            raise HTTPException(400, "Para a sua própria senha, use Minha conta")
+        if not _conta_da_empresa(db, u, ctx.tenant_id):
+            raise HTTPException(403, "Esta conta não pode ser alterada pelo administrador da empresa")
+        if muda_ativo:
+            u.ativo = body.ativo
+            audit.registrar(db, "usuario.reativado" if u.ativo else "usuario.inativado", tenant_id=ctx.tenant_id,
+                            user_id=ctx.user.id, entidade="user", entidade_id=u.id)
+        if body.nova_senha:
+            _definir_senha(db, u, body.nova_senha)
+            audit.registrar(db, "usuario.senha_redefinida", tenant_id=ctx.tenant_id, user_id=ctx.user.id,
+                            entidade="user", entidade_id=u.id)
     m.role = body.role
     if "permissoes" in body.model_fields_set:
         m.permissoes = body.permissoes

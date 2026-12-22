@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, ApiError } from '../api'
 import CtCard from '../components/CtCard.vue'
+import CampoSenha from '../components/CampoSenha.vue'
 import Aviso from '../components/Aviso.vue'
 import { definirUsuario } from '../store'
 
@@ -30,7 +31,7 @@ async function entrar() {
           <div class="ct-field"><label for="em">Usuário ou e-mail</label>
             <input id="em" v-model="email" class="ct-input" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" required></div>
           <div class="ct-field"><label for="se">Senha</label>
-            <input id="se" v-model="senha" class="ct-input" type="password" autocomplete="current-password" required></div>
+            <CampoSenha id="se" v-model="senha" autocomplete="current-password" required /></div>
           <div v-if="pedeMfa" class="ct-field"><label for="mf">Código do autenticador (MFA)</label>
             <input id="mf" v-model="codigo" class="ct-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required></div>
         </div>
