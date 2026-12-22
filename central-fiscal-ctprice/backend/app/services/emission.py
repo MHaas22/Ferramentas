@@ -615,7 +615,6 @@ def _autorizar(db: Session, job: EmissionJob, doc: FiscalDocument, chave: str, x
                 numero = etree.fromstring(xml_nfse).findtext(f".//{{{NS}}}nNFSe")
             except Exception:
                 numero = None
-    # DANFSe: gerado pela Central sob demanda a partir deste XML (NT 008/2026; API nacional suspensa)
     doc.chave_acesso, doc.numero_nfse = chave, numero
     doc.status = job.status = "autorizado"
     doc.autorizado_em = utcnow()
@@ -625,10 +624,23 @@ def _autorizar(db: Session, job: EmissionJob, doc: FiscalDocument, chave: str, x
                     detalhes={"chave": chave, "ambiente": job.ambiente})
     # e-mail ao tomador só quando o usuário clica em "Enviar por e-mail" (Michael, 28/11/2026)
     db.commit()
+    _guardar_danfse(db, doc)
 
 
 class DanfseIndisponivel(Exception):
     """O ADN não entregou o DANFSe oficial agora (ainda não gerado, fora do ar etc.)."""
+
+
+def _guardar_danfse(db: Session, doc: FiscalDocument) -> None:
+    """Deixa o PDF da nota guardado no servidor junto do XML. A situação da nota já está gravada: se o PDF não sair,
+    nada muda na nota, e ele é gerado quando alguém abrir."""
+    did = doc.id
+    try:
+        obter_danfse(db, doc)
+        db.commit()
+    except Exception as e:  # noqa: BLE001
+        db.rollback()
+        log.warning("DANFSe do documento %s não foi guardado agora: %s", did, type(e).__name__)
 
 
 def obter_danfse(db: Session, doc: FiscalDocument) -> str:
@@ -783,7 +795,7 @@ def processar_evento(db: Session, client_factory: ClientFactory | None = None,
         if res.xml_nfse:
             ev.xml_evento_path = storage.write_new_version(f"{base}/{doc.chave_acesso}-evento-canc-{ev.id.hex[:8]}.xml", res.xml_nfse)
         doc.status = job.status = "cancelado"
-        doc.danfse_path = None  # o próximo DANFSe sai com a marca d'água CANCELADA (NT 008, 2.5.1)
+        doc.danfse_path = None  # o DANFSe é refeito com a marca d'água CANCELADA (NT 008, 2.5.1)
         doc.cancelado_em = utcnow()
         db.execute(update(EmailJob).where(EmailJob.document_id == doc.id, EmailJob.status == "pendente")
                    .values(status="cancelado"))
@@ -793,6 +805,8 @@ def processar_evento(db: Session, client_factory: ClientFactory | None = None,
     else:
         ev.status = "rejeitado"
     db.commit()
+    if doc.status == "cancelado":
+        _guardar_danfse(db, doc)
     return ev
 
 
