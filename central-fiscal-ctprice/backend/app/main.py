@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
 from .api import (auth, automacao, cadastros, catalogo_nacional, cnpj, conector, dfe, emissoes, fiscal, importacao,
-                  importacao_cadastros, revisao, painel_notas, recorrencias, relatorios)
+                  importacao_cadastros, nota_publica, revisao, painel_notas, recorrencias, relatorios)
 from .config import get_settings
 from .db import get_engine
 
@@ -60,7 +60,7 @@ async def modulos_desligados(request: Request, call_next):
 for r in (auth.router, cadastros.router, recorrencias.router, emissoes.router, importacao_cadastros.router,
           importacao.router, relatorios.router,
           fiscal.router, dfe.router, cnpj.router, catalogo_nacional.router, revisao.router, automacao.router,
-          painel_notas.router, conector.router):
+          painel_notas.router, conector.router, nota_publica.router):
     app.include_router(r)
 
 
