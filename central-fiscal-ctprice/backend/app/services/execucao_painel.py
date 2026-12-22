@@ -5,8 +5,10 @@ o pedido para cá (python -m app.cli painel-execucao <arquivo.json>) e devolve a
 
 Regras (decididas com a CT Price em 17/12/2026):
   - sai NA HORA (sem esperar a programação do dia 19) quando não há nada a conferir: o serviço é certo (o da última
-    nota autorizada do mesmo emissor e tomador, ou o único serviço do emissor) e o valor é o da última nota (se houver);
-    a primeira nota do tomador também sai direto (decisão de 18/12/2026);
+    nota autorizada do mesmo emissor e tomador, ou o único serviço do emissor quando o CNAE do painel o confirma) e o
+    valor é o da última nota (se houver); a primeira nota do tomador também sai direto (decisão de 18/12/2026);
+  - o único serviço do emissor que o CNAE do painel NÃO confirma espera aprovação, e a nota que saiu sozinha sem essa
+    conferência não serve de referência para os meses seguintes (decisão de 22/12/2026);
   - QUALQUER diferença ou problema deixa a nota pendente da aprovação de vocês, com o motivo: valor diferente do da
     última nota, serviço a escolher (ou só sugerido pelo CNAE), cadastro incompleto, certificado, travas de
     produção. Rejeição da Prefeitura/SEFIN também volta para aprovação (ver emission.aplicar_resultado);
@@ -189,6 +191,16 @@ def _ultima_autorizada(db: Session, issuer: Issuer, cust: Customer, comp: dt.dat
                      .order_by(EmissionJob.competencia.desc(), EmissionJob.created_at.desc()).limit(1))
 
 
+def _servico_conferido(db: Session, job: EmissionJob) -> bool:
+    """O serviço da nota passou por alguém ou foi confirmado pelo CNAE? A do painel que saiu sozinha antes desta
+    conferência existir não conta: repetiria todo mês um serviço que ninguém conferiu."""
+    if job.origem != ORIGEM:
+        return True
+    regs = db.scalars(select(AuditLog).where(AuditLog.tenant_id == job.tenant_id, AuditLog.entidade_id == str(job.id),
+                                             AuditLog.acao.in_(("job.aprovado", "job.painel"))))
+    return any(r.acao == "job.aprovado" or (r.detalhes or {}).get("servico_conferido") for r in regs)
+
+
 def _servico(db: Session, issuer: Issuer, ultima: EmissionJob | None, cnae: str | None):
     """(serviço, aviso para aprovação ou None, precisa_escolher). Sem chute: o que não é certo vai para vocês."""
     from .atividades import servicos_do_cnae
@@ -196,14 +208,19 @@ def _servico(db: Session, issuer: Issuer, ultima: EmissionJob | None, cnae: str 
                                                           ServiceProfile.ativo.is_(True)).order_by(ServiceProfile.nome)))
     if not ativos:
         raise _Pendente("o emissor não tem serviço prestado cadastrado (Cadastros › Emissores › Serviços prestados)")
-    if ultima is not None:
+    if ultima is not None and _servico_conferido(db, ultima):
         sid = ((ultima.snapshot or {}).get("service") or {}).get("id")
         s = next((x for x in ativos if str(x.id) == sid), None)
         if s is not None:
             return s, None, False
-    if len(ativos) == 1:
-        return ativos[0], None, False
     sugeridos = [x["codigo"] for x in servicos_do_cnae(cnae)[0]] if cnae else []
+    if len(ativos) == 1:
+        s = ativos[0]
+        if (s.codigo_trib_nacional or "")[:4] in {c[:4] for c in sugeridos}:
+            return s, None, False
+        return s, ((f"o CNAE {cnae} do painel não confirma" if cnae else "o painel não traz um CNAE que confirme") +
+                   f" o único serviço cadastrado no emissor ({s.nome}). Aprove só se for este; se não for, cadastre o "
+                   "serviço certo no emissor e use Trocar serviço"), False
     achados = [x for x in ativos if x.codigo_trib_nacional in sugeridos]
     if len(achados) == 1:
         return achados[0], (f"primeira nota deste tomador: serviço sugerido pelo CNAE {cnae} ({achados[0].nome}). "
@@ -300,7 +317,8 @@ def _criar(db: Session, ctx, pedido: dict, n: dict, comp: dt.date, issuer: Issue
         job.next_attempt_at = utcnow()
     audit.registrar(db, "job.painel", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="emission_job",
                     entidade_id=job.id, detalhes={"pedido": snap["painel"]["pedido"], "nota": snap["painel"]["nota"],
-                                                  "status": job.status, "motivo": job.status_motivo})
+                                                  "status": job.status, "motivo": job.status_motivo,
+                                                  "servico_conferido": aviso is None})
     return job
 
 
