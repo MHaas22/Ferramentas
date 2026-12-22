@@ -48,6 +48,7 @@ Ative o MFA em **Administração › Minha conta**.
 
 - Downloads: XML da DPS assinada, XML da NFS-e e **DANFSe (PDF)**, gerado pela Central a partir do XML da NFS-e (NT 008/2026).
 - **Ver nota**: abre a nota dentro da Central, na lista da fila, no detalhe e em Relatórios. O PDF fica guardado no servidor junto do XML assim que a nota é autorizada; na cancelada, é refeito com a marca CANCELADA.
+- **Link da nota** (`/nota/<chave de acesso>`): abre o PDF da nota sem login. Quem recebe o link vê os dados daquela nota; encaminhe só a quem pode vê-los.
 - E-mail: enviado uma única vez após a autorização, com o XML (e o DANFSe oficial, se houver). Em simulação/homologação o assunto traz **[SIMULAÇÃO]/[HOMOLOGAÇÃO]**. Falhas aparecem no detalhe da emissão; *Reenviar e-mail* não reenvia o que já foi entregue.
 - **Relatórios**: filtros por emissor, competência, cliente, situação e ambiente; totais separados (autorizado × cancelado × pendente × rejeitado); exportação Excel/CSV; ZIP dos XML.
 
