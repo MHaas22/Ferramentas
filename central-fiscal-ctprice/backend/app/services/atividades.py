@@ -113,7 +113,8 @@ CORRELACAO: dict[str, list[str]] = {
     "38114": ["0709"], "38122": ["0709"], "38211": ["0709"], "39005": ["0712"],
 }
 CORRELACAO_SUBCLASSE: dict[str, list[str]] = {
-    "4930201": [], "4930202": [],   # carga intermunicipal/interestadual: ICMS (CT-e), não ISS
+    "4930201": ["1602"],            # carga municipal (frete dentro do município): ISS
+    "4930202": [],                  # carga intermunicipal/interestadual: ICMS (CT-e), não ISS
     "4930203": [], "4930204": [],   # produtos perigosos / mudanças intermunicipais
     "4520001": ["1401"], "4520002": ["1401"], "4520003": ["1401"], "4520004": ["1401"],
     "4520005": ["1401"], "4520006": ["1401"], "4520007": ["1406"], "4520008": ["1401"],

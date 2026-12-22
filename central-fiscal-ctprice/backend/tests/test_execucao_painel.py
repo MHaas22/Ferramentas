@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 
 from app.deps import Ctx
 from app.models import EmissionJob, FiscalDocument, ServiceProfile, utcnow
-from app.services import emission
+from app.services import audit, emission
 from app.services import execucao_painel as ep
 
 from .conftest import criar_cenario, criar_usuario
@@ -237,3 +237,57 @@ def test_desistir_de_nota_que_ainda_nao_virou_emissao(db):
     assert ep.desistir_notas(db, ctx, p, ["pd-nf-teste1"])["pd-nf-teste1"]["st"] == "descartada"
     assert ep.processar_pedido(db, ctx, p, clique_novo=True)["pd-nf-teste1"]["st"] == "descartada"
     assert db.scalar(select(func.count()).select_from(EmissionJob)) == 0
+
+
+FRETE = "CNAE 4930-2/01 - Serviços de frete municipal R$ 1.500,00"
+
+
+def test_unico_servico_que_o_cnae_nao_confirma_espera_aprovacao(db):
+    cen = criar_cenario(db, "Empresa A", EMISSOR)
+    ctx = _ctx(db, cen)
+    r = ep.processar_pedido(db, ctx, _pedido(descricao=FRETE))["pd-nf-teste1"]
+    assert r["st"] == "aprovacao" and "CNAE 4930201 do painel não confirma o único serviço" in r["motivo"]
+    j = db.get(EmissionJob, r["job"])
+    assert j.status == "aguardando_aprovacao" and j.aprovado_por is None and _transmitir(db) is None
+    r = ep.processar_pedido(db, ctx, _pedido("exsem", id="pd-nf-sem", descricao="Verificar o valor mensal"))
+    assert r["pd-nf-sem"]["st"] == "aprovacao" and "não traz um CNAE" in r["pd-nf-sem"]["motivo"]
+
+
+def test_unico_servico_de_frete_confirmado_pelo_cnae_sai_direto(db):
+    cen = criar_cenario(db, "Empresa A", EMISSOR)
+    ctx = _ctx(db, cen)
+    s = db.scalar(select(ServiceProfile).where(ServiceProfile.issuer_id == cen["issuer"].id))
+    s.codigo_trib_nacional = "160201"
+    db.commit()
+    assert ep.processar_pedido(db, ctx, _pedido(descricao=FRETE))["pd-nf-teste1"]["st"] == "emitindo"
+
+
+def _anterior(db, ctx):
+    """Nota de frete do mês anterior, com serviço que o CNAE não confirma, autorizada."""
+    r = ep.processar_pedido(db, ctx, _pedido("exant", _comp(1), id="pd-nf-ant", descricao=FRETE))["pd-nf-ant"]
+    j = db.get(EmissionJob, r["job"])
+    emission.aprovar(db, j, ctx.user.id, "admin")
+    db.commit()
+    assert _transmitir(db).status == "autorizado"
+    return j
+
+
+def test_nota_que_saiu_sozinha_sem_conferencia_nao_vira_referencia(db):
+    cen = criar_cenario(db, "Empresa A", EMISSOR)
+    ctx = _ctx(db, cen)
+    _anterior(db, ctx)  # sem job.aprovado na auditoria: como as que saíram antes desta regra
+    r = ep.processar_pedido(db, ctx, _pedido(descricao=FRETE))["pd-nf-teste1"]
+    assert r["st"] == "aprovacao" and "não confirma" in r["motivo"]
+
+
+def test_servico_aprovado_por_alguem_vale_para_os_meses_seguintes(db):
+    cen = criar_cenario(db, "Empresa A", EMISSOR)
+    ctx = _ctx(db, cen)
+    j = _anterior(db, ctx)
+    audit.registrar(db, "job.aprovado", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="emission_job",
+                    entidade_id=j.id)
+    db.commit()
+    r = ep.processar_pedido(db, ctx, _pedido(descricao=FRETE))["pd-nf-teste1"]
+    assert r["st"] == "emitindo"
+    # a que saiu sozinha com o serviço já conferido também serve de referência para a próxima
+    assert ep._servico_conferido(db, db.get(EmissionJob, r["job"]))

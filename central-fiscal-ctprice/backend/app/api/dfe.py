@@ -60,7 +60,7 @@ def listar(modelo: str | None = None, status: str | None = None, issuer_id: uuid
     if issuer_id:
         st = st.where(DfeDocument.issuer_id == issuer_id)
     if q:
-        st = st.where(DfeDocument.destinatario["razao_social"].astext.ilike(f"%{q}%") | DfeDocument.chave.like(f"%{q}%"))
+        st = st.where(DfeDocument.destinatario["razao_social"].as_string().ilike(f"%{q}%") | DfeDocument.chave.like(f"%{q}%"))
     total = db.scalar(select(func.count()).select_from(st.subquery()))
     return {"total": total, "itens": [_out(db, d) for d in db.scalars(st.order_by(DfeDocument.created_at.desc()).limit(limit))]}
 

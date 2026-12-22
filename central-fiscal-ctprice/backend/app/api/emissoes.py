@@ -13,8 +13,8 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..deps import Ctx, tenant_ctx
-from ..models import Customer, EmailJob, EmissionJob, FiscalDocument, FiscalEvent, Issuer, ServiceProfile, utcnow
-from ..services import audit, storage
+from ..models import Customer, EmailJob, EmissionJob, FiscalDocument, FiscalEvent, Issuer, ServiceProfile, Tenant, utcnow
+from ..services import audit, fila_emissao_pdf, storage
 from ..services.dps import DpsInvalida, leiaute, montar_dps, serializar, validar_snapshot
 from ..services.emission import (
     AcaoInvalida, aprovar, conferir, descartar, enfileirar_email, montar_snapshot, reenviar_mesma_dps, reprocessar, reprogramar, tz,
@@ -48,10 +48,11 @@ def _job_out(db: Session, j: EmissionJob, completo: bool = False) -> dict:
     return d
 
 
-@router.get("/emissoes")
-def listar(status: str | None = None, issuer_id: uuid.UUID | None = None, competencia: dt.date | None = None,
-           q: str | None = None, email: str | None = None, limit: int = Query(200, le=1000), offset: int = 0,
-           ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
+PDF_MAX = 2000  # notas num relatório: acima disso, pede um filtro em vez de cortar a lista calado
+
+
+def _filtrar(ctx: Ctx, status, issuer_id, competencia, q, email):
+    """Os filtros da tela Fila de emissão, os mesmos na lista e no PDF."""
     st = select(EmissionJob).where(EmissionJob.tenant_id == ctx.tenant_id)
     if status:
         st = st.where(EmissionJob.status.in_(status.split(",")))
@@ -63,10 +64,48 @@ def listar(status: str | None = None, issuer_id: uuid.UUID | None = None, compet
     if competencia:
         st = st.where(EmissionJob.competencia == competencia.replace(day=1))
     if q:
-        st = st.where(EmissionJob.snapshot["customer"]["razao_social"].astext.ilike(f"%{q}%"))
+        st = st.where(EmissionJob.snapshot["customer"]["razao_social"].as_string().ilike(f"%{q}%"))
+    return st
+
+
+@router.get("/emissoes")
+def listar(status: str | None = None, issuer_id: uuid.UUID | None = None, competencia: dt.date | None = None,
+           q: str | None = None, email: str | None = None, limit: int = Query(200, le=1000), offset: int = 0,
+           ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
+    st = _filtrar(ctx, status, issuer_id, competencia, q, email)
     total = db.scalar(select(func.count()).select_from(st.subquery()))
     return {"total": total, "itens": [_job_out(db, j) for j in
                                       db.scalars(st.order_by(EmissionJob.agendado_para.desc()).limit(limit).offset(offset))]}
+
+
+@router.get("/emissoes/relatorio.pdf")
+def relatorio_pdf(status: str | None = None, issuer_id: uuid.UUID | None = None, competencia: dt.date | None = None,
+                  q: str | None = None, email: str | None = None,
+                  ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
+    """As notas dos filtros marcados na tela, em PDF."""
+    from ..models_fiscal import DfeDocument
+    emissor = owned(db, Issuer, issuer_id, ctx.tenant_id) if issuer_id else None
+    jobs = list(db.scalars(_filtrar(ctx, status, issuer_id, competencia, q, email).limit(PDF_MAX + 1)))
+    if len(jobs) > PDF_MAX:
+        raise HTTPException(422, f"São mais de {PDF_MAX} notas neste filtro: escolha uma competência ou um emissor")
+    ids = [j.document_id for j in jobs if j.document_id]
+    numeros = dict(db.execute(select(FiscalDocument.id, FiscalDocument.numero_nfse).where(FiscalDocument.id.in_(ids))).all())
+    numeros |= dict(db.execute(select(DfeDocument.id, DfeDocument.numero).where(DfeDocument.id.in_(ids))).all())
+    filtros = [fila_emissao_pdf.nome_do_filtro(status)]
+    if emissor:
+        filtros.append(f"Emissor: {emissor.razao_social}")
+    if competencia:
+        filtros.append(f"Competência: {competencia:%m/%Y}")
+    if q:
+        filtros.append(f"Tomador: {q[:60]}")
+    if email == "falhou":
+        filtros.append("E-mail que falhou no envio")
+    pdf = fila_emissao_pdf.gerar(jobs, numeros, filtros=filtros, empresa=db.get(Tenant, ctx.tenant_id).nome)
+    audit.registrar(db, "emissoes.relatorio_pdf", tenant_id=ctx.tenant_id, user_id=ctx.user.id,
+                    detalhes={"filtros": filtros, "notas": len(jobs)}, ip=ctx.ip)
+    db.commit()
+    return Response(pdf, media_type="application/pdf", headers={
+        "Content-Disposition": 'attachment; filename="fila-de-emissao.pdf"', "Cache-Control": "no-store"})
 
 
 @router.get("/emissoes/{jid}")
