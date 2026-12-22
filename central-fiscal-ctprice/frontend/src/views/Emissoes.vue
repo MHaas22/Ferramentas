@@ -10,8 +10,9 @@ import Icon from '../components/Icon.vue'
 import NotasSubnav from '../components/NotasSubnav.vue'
 import ProgressoEmissao from '../components/ProgressoEmissao.vue'
 import StatusChip from '../components/StatusChip.vue'
+import VerNota from '../components/VerNota.vue'
 import { useEmissores } from '../comum'
-import { AMBIENTE, STATUS, brl, competenciaBR, dataHoraBR, documentoBR, paraDecimal } from '../format'
+import { AMBIENTE, STATUS, brl, competenciaBR, dataHoraBR, documentoBR, paraDecimal, temNotaParaVer } from '../format'
 import { avisar, falha, pode } from '../store'
 
 const route = useRoute(), router = useRouter()
@@ -73,6 +74,7 @@ async function aprovarLote() {
 
 // ------------------------------------------------------------------ detalhe
 const det = ref<any>(null)
+const verNota = ref<any>(null)  // documento da nota aberta na tela
 const canc = reactive({ aberto: false, codigo_motivo: '1', motivo: '' })
 watch(sub, () => { det.value = null; canc.aberto = false; troca.aberto = false })
 async function abrir(j: any) { if (det.value?.id !== j.id) repro.value = null; try { det.value = await api.get(`/api/emissoes/${j.id}`) } catch (e) { falha(e) } }
@@ -227,7 +229,8 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
               <td>{{ j.origem }}</td>
               <td><span class="selo-amb" :class="j.ambiente">{{ AMBIENTE[j.ambiente] }}</span></td>
               <td><StatusChip :status="j.status" /><div v-if="j.status_motivo" class="text-xs mt-1" style="color:var(--ct-muted);max-width:280px">{{ j.status_motivo }}</div></td>
-              <td class="acoes"><button class="ct-btn sm" @click="abrir(j)"><Icon nome="olho" />Abrir</button></td>
+              <td class="acoes"><button v-if="temNotaParaVer(j.documento)" class="ct-btn sm mr-2" @click="verNota = j.documento"><Icon nome="emissao" />Ver nota</button>
+                <button class="ct-btn sm" @click="abrir(j)"><Icon nome="olho" />Abrir</button></td>
             </tr>
             <tr v-if="!jobs.length"><td colspan="9" class="vazio">Nenhuma emissão neste filtro.</td></tr>
           </tbody>
@@ -325,6 +328,7 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
       </div>
       <p class="mt-2 mono text-xs break-all"><b>Id DPS:</b> {{ det.documento.id_dps }}<br><b>Chave:</b> {{ det.documento.chave_acesso || '—' }}<br><b>SHA-256 do XML assinado:</b> {{ det.documento.xml_dps_sha256 }}</p>
       <div class="ct-actions mt-3">
+        <button v-if="temNotaParaVer(det.documento)" class="ct-btn ct-btn--primary sm" @click="verNota = det.documento"><Icon nome="olho" />Ver nota</button>
         <button class="ct-btn sm" @click="download('dps')"><Icon nome="importar" />XML da DPS</button>
         <button class="ct-btn sm" :disabled="!det.documento.tem_xml_nfse" @click="download('nfse')"><Icon nome="importar" />XML da NFS-e</button>
         <button class="ct-btn sm" :disabled="!['autorizado', 'cancelado'].includes(det.status) || !det.documento.tem_xml_nfse || baixandoDanfse"
@@ -385,4 +389,5 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
     <details class="mt-4"><summary class="cursor-pointer text-sm" style="color:var(--ct-muted)">Estados possíveis</summary>
       <p class="text-sm mt-2" style="color:var(--ct-muted)">{{ Object.values(STATUS).map(s => s.rotulo).join(' · ') }}</p></details>
   </Modal>
+  <VerNota v-if="verNota" :doc="verNota" @fechar="verNota = null" />
 </template>

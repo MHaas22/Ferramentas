@@ -78,6 +78,17 @@ export function qs(o: Record<string, unknown>): string {
   return s ? '?' + s : ''
 }
 
+/** PDF autenticado para mostrar dentro da tela. Quem chama libera a URL com URL.revokeObjectURL. */
+export async function urlPdf(url: string): Promise<string> {
+  const r = await fetch(url, { credentials: 'same-origin', headers: headers() })
+  if (!r.ok) {
+    let msg = `Erro ${r.status}`
+    try { msg = (await r.json()).detail || msg } catch { /* ignore */ }
+    throw new ApiError(r.status, msg)
+  }
+  return URL.createObjectURL(new Blob([await r.arrayBuffer()], { type: 'application/pdf' }))
+}
+
 /** Abre documento auxiliar (HTML) autenticado em nova aba, sem URL pública. */
 export async function abrirHtml(url: string) {
   const janela = window.open('', '_blank')

@@ -509,7 +509,7 @@ def test_email_em_producao_anexa_danfse_gerado_e_link_da_consulta_publica(db, ce
 def test_email_sem_xml_da_nfse_sai_so_com_o_link(db, cenario):
     j = _autorizado(db)
     doc = db.get(FiscalDocument, j.document_id)
-    doc.ambiente, doc.xml_nfse_path = "producao", None
+    doc.ambiente, doc.xml_nfse_path, doc.danfse_path = "producao", None, None
     emission.enfileirar_email(db, doc, j.snapshot["customer"], envio="1")
     db.commit()
     t = TransporteFake()

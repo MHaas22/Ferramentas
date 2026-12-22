@@ -63,6 +63,11 @@ export const MEIOS_PAG: [string, string][] = [
 ]
 
 /** Consulta Pública da NFS-e com a chave preenchida: o mesmo endereço do QR Code do DANFSe (NT 008/2026). */
+/** Só há nota para ver depois da autorização; a cancelada continua disponível, com a marca CANCELADA. */
+export function temNotaParaVer(doc: { status?: string; chave_acesso?: string | null } | null | undefined): boolean {
+  return !!doc?.chave_acesso && ['autorizado', 'cancelado'].includes(doc.status || '')
+}
+
 export function consultaPublicaUrl(chave: string | null | undefined): string {
   return `https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave=${encodeURIComponent((chave || '').replace(/\D/g, ''))}`
 }

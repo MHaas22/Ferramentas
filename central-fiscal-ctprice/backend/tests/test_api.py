@@ -229,7 +229,7 @@ def test_modulos_dfe_desligados_so_nfse(client, db, cenario, monkeypatch):
 def test_danfse_gerado_pela_central_conforme_nt_008(client, db, cenario):
     """NT 008/2026: a API nacional do DANFSe foi suspensa; a Central gera o PDF a partir do XML da NFS-e."""
     from app.models import FiscalDocument
-    from app.services import emission
+    from app.services import emission, storage
     criar_usuario(db, cenario["tenant"].id)
     h = login(client, tenant_id=cenario["tenant"].id)
     corpo = {"issuer_id": str(cenario["issuer"].id), "customer_id": str(cenario["customer"].id),
@@ -239,13 +239,35 @@ def test_danfse_gerado_pela_central_conforme_nt_008(client, db, cenario):
     client.post(f"/api/emissoes/{j['id']}/aprovar", headers=h)
     job = emission.processar_um(db)
     doc = db.get(FiscalDocument, job.document_id)
+    assert doc.danfse_path and storage.read(doc.danfse_path).startswith(b"%PDF")  # guardado já na autorização
+    guardado = doc.danfse_path
     r = client.get(f"/api/documentos/{doc.id}/danfse", headers=h)
-    assert r.status_code == 200 and r.content.startswith(b"%PDF")
+    assert r.status_code == 200 and r.content == storage.read(guardado)
     db.refresh(doc)
     caminho = doc.danfse_path
     r2 = client.get(f"/api/documentos/{doc.id}/danfse", headers=h)  # guardado: não gera de novo
     db.refresh(doc)
     assert r2.content == r.content and doc.danfse_path == caminho
+
+
+def test_falha_ao_guardar_o_pdf_nao_muda_a_nota_autorizada(client, db, cenario, monkeypatch):
+    from app.fiscal import danfse
+    from app.models import FiscalDocument
+    from app.services import emission
+    criar_usuario(db, cenario["tenant"].id)
+    h = login(client, tenant_id=cenario["tenant"].id)
+    corpo = {"issuer_id": str(cenario["issuer"].id), "customer_id": str(cenario["customer"].id),
+             "service_profile_id": str(cenario["service"].id), "valor": "250.00", "competencia": "2026-11-01"}
+    j = client.post("/api/emissoes/avulsa", headers=h, json=corpo).json()
+    client.post(f"/api/emissoes/{j['id']}/enviar-para-aprovacao", headers=h)
+    client.post(f"/api/emissoes/{j['id']}/aprovar", headers=h)
+    with monkeypatch.context() as m:
+        m.setattr(danfse, "gerar", lambda *a, **k: 1 / 0)
+        job = emission.processar_um(db)
+    doc = db.get(FiscalDocument, job.document_id)
+    assert job.status == doc.status == "autorizado" and doc.xml_nfse_path and doc.danfse_path is None
+    r = client.get(f"/api/documentos/{doc.id}/danfse", headers=h)  # gera quando alguém abre
+    assert r.status_code == 200 and r.content.startswith(b"%PDF")
 
 
 def test_email_da_nota_so_sai_pelo_botao_e_sem_duplicar_na_fila(client, db, cenario):

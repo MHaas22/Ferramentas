@@ -4,8 +4,9 @@ import { api, baixar, qs } from '../api'
 import CtCard from '../components/CtCard.vue'
 import Icon from '../components/Icon.vue'
 import StatusChip from '../components/StatusChip.vue'
+import VerNota from '../components/VerNota.vue'
 import { useEmissores } from '../comum'
-import { AMBIENTE, brl, competenciaBR, dataHoraBR, documentoBR } from '../format'
+import { AMBIENTE, brl, competenciaBR, dataHoraBR, documentoBR, temNotaParaVer } from '../format'
 import { falha, moduloDfe, pode } from '../store'
 import RelatoriosDfe from './RelatoriosDfe.vue'
 const aba = ref<'nfse' | 'dfe'>('nfse')
@@ -15,6 +16,7 @@ const hoje = new Date()
 const mes = `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, '0')}`
 const f = reactive({ issuer_id: '', competencia_de: mes, competencia_ate: mes, cliente: '', status: '', ambiente: '' })
 const r = ref<any>(null)
+const verNota = ref<any>(null)
 const params = () => qs({ ...f, competencia_de: f.competencia_de ? f.competencia_de + '-01' : '', competencia_ate: f.competencia_ate ? f.competencia_ate + '-01' : '' })
 let t: number | undefined
 watch(f, () => { clearTimeout(t); t = window.setTimeout(async () => { try { r.value = await api.get('/api/relatorios/documentos' + params()) } catch (e) { falha(e) } }, 250) }, { deep: true, immediate: true })
@@ -63,19 +65,21 @@ const zip = () => baixar('/api/relatorios/documentos-zip' + params(), 'documento
     <CtCard titulo="Documentos" sub="Somente quem tem acesso à empresa consegue baixar os arquivos." icone="emissao">
       <div class="ct-table-wrap">
         <table class="ct-table">
-          <thead><tr><th>Competência</th><th>Emissor</th><th>DPS</th><th>NFS-e</th><th>Tomador</th><th class="n">Valor</th><th>Ambiente</th><th>Situação</th><th>Autorizada</th></tr></thead>
+          <thead><tr><th>Competência</th><th>Emissor</th><th>DPS</th><th>NFS-e</th><th>Tomador</th><th class="n">Valor</th><th>Ambiente</th><th>Situação</th><th>Autorizada</th><th></th></tr></thead>
           <tbody>
             <tr v-for="d in r.itens" :key="d.id">
               <td>{{ competenciaBR(d.competencia) }}</td><td>{{ d.emissor }}</td><td>{{ d.serie }}/{{ d.numero_dps }}</td><td>{{ d.numero_nfse || '—' }}</td>
               <td>{{ d.tomador_nome }}<br><small class="mono" style="color:var(--ct-muted)">{{ documentoBR(d.tomador_documento) }}</small></td>
               <td class="n">{{ brl(d.valor_servico) }}</td><td><span class="selo-amb" :class="d.ambiente">{{ AMBIENTE[d.ambiente] }}</span></td>
               <td><StatusChip :status="d.status" /></td><td>{{ dataHoraBR(d.autorizado_em) }}</td>
+              <td class="acoes"><button v-if="temNotaParaVer(d)" class="ct-btn sm" @click="verNota = d"><Icon nome="olho" />Ver nota</button></td>
             </tr>
-            <tr v-if="!r.itens.length"><td colspan="9" class="vazio">Nenhum documento no filtro.</td></tr>
+            <tr v-if="!r.itens.length"><td colspan="10" class="vazio">Nenhum documento no filtro.</td></tr>
           </tbody>
         </table>
       </div>
     </CtCard>
   </section>
+  <VerNota v-if="verNota" :doc="verNota" @fechar="verNota = null" />
   </template>
 </template>
