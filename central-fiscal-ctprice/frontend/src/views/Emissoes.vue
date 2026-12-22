@@ -36,9 +36,20 @@ watch(() => [route.query.status, route.query.email], ([s, e]) => {
 }, { immediate: true })
 const jobs = ref<any[]>([]), total = ref(0)
 const sel = ref<Set<string>>(new Set())
+const filtrosApi = () => ({ ...filtro, competencia: filtro.competencia ? filtro.competencia + '-01' : '' })
+// PDF das notas do filtro marcado na tela (botões, emissor, competência e tomador)
+const gerandoPdf = ref(false)
+async function gerarPdf() {
+  gerandoPdf.value = true
+  try {
+    const d = new Date(), dia = [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(x => String(x).padStart(2, '0')).join('-')
+    const grupo = (GRUPOS.find(g => g.id === filtro.status)?.rotulo || 'filtro').toLowerCase().replace(/ /g, '-')
+    await baixar('/api/emissoes/relatorio.pdf' + qs(filtrosApi()), `fila-emissao-${grupo}-${dia}.pdf`)
+  } catch (e) { falha(e) } finally { gerandoPdf.value = false }
+}
 async function carregar() {
   try {
-    const r = await api.get('/api/emissoes' + qs({ ...filtro, competencia: filtro.competencia ? filtro.competencia + '-01' : '', limit: 500 }))
+    const r = await api.get('/api/emissoes' + qs({ ...filtrosApi(), limit: 500 }))
     jobs.value = r.itens; total.value = r.total
     sel.value = new Set([...sel.value].filter(id => r.itens.some((j: any) => j.id === id)))
   } catch (e) { falha(e) }
@@ -204,6 +215,8 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
     <CtCard titulo="Fila de emissão" :sub="`${total} registro(s). Aprove, acompanhe e trate rejeições.`" icone="fila">
       <template #acoes>
         <button v-if="pode.aprovar() && sel.size" class="ct-btn ct-btn--primary sm" @click="aprovarLote"><Icon nome="check" />Aprovar {{ sel.size }} selecionada(s)</button>
+        <button class="ct-btn sm" :disabled="gerandoPdf || !jobs.length" title="Baixa em PDF as notas dos filtros marcados"
+                @click="gerarPdf"><Icon nome="importar" />{{ gerandoPdf ? 'Gerando…' : 'Gerar PDF' }}</button>
       </template>
       <ProgressoEmissao v-if="acompanhando.length" :ids="acompanhando" @fechar="acompanhando = []" @problemas="verProblemas" @mudou="carregar" />
       <div class="sub-abas mb-4">

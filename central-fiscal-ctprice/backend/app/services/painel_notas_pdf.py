@@ -126,13 +126,29 @@ class _Paginas(canvas.Canvas):
         super().save()
 
 
-def gerar(dados: dict, filtro: str = "pendentes", *, empresa: str = "", agora: dt.datetime | None = None) -> bytes:
-    """`dados` = painel_notas.lista(). O PDF só mostra o que a tela mostra; não grava nem consulta nada."""
-    agora = agora or utcnow()
-    notas = dados["notas"]
-    linhas = filtrar(notas, filtro)
-    ultima = _quando(dt.datetime.fromisoformat(dados["ultima_revisao"])) if dados["ultima_revisao"] else "—"
+def quadros(itens: list[tuple[object, str, bool]]) -> Table:
+    """Quadros do topo: (número, legenda, é aviso)."""
+    n = len(itens)
+    t = Table([[[Paragraph(f'<font color="#{(AVISO if aviso else VERDE).hexval()[2:]}">{num}</font>', _NUM),
+                 Paragraph(leg, _NOTA)] for num, leg, aviso in itens]], colWidths=[LARGURA / n] * n)
+    t.setStyle(TableStyle([("BOX", (i, 0), (i, 0), 0.6, LINHA) for i in range(n)] + [
+        ("VALIGN", (0, 0), (-1, -1), "TOP"), ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
+    return t
 
+
+def tabela(titulos: tuple[str, ...], linhas: list[list], larguras: tuple[float, ...]) -> Table:
+    """`larguras` em fração da página; coluna de valor (título começando por "Valor") vai alinhada à direita."""
+    cab = [Paragraph(t, _CAB_DIR if t.startswith("Valor") else _CAB) for t in titulos]
+    t = Table([cab] + linhas, repeatRows=1, colWidths=[LARGURA * p for p in larguras])
+    t.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), VERDE), ("ROWBACKGROUNDS", (0, 1), (-1, -1), [white, ZEBRA]),
+        ("LINEBELOW", (0, 1), (-1, -1), 0.4, LINHA), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]))
+    return t
+
+
+def documento(titulo: str, subtitulo: str, corpo: list, *, assunto: str, empresa: str, agora: dt.datetime) -> bytes:
+    """Página paisagem com a faixa da CT Price no topo e o rodapé com a numeração."""
     def topo(c, _doc):
         c.saveState()
         alt = 17 * mm
@@ -140,42 +156,39 @@ def gerar(dados: dict, filtro: str = "pendentes", *, empresa: str = "", agora: d
         c.rect(0, PAGINA[1] - alt, PAGINA[0], alt, stroke=0, fill=1)
         c.setFillColor(white)
         c.setFont("Helvetica-Bold", 14)
-        c.drawString(MARGEM, PAGINA[1] - 8 * mm, "Painel de Notas Fiscais")
+        c.drawString(MARGEM, PAGINA[1] - 8 * mm, titulo)
         c.setFont("Helvetica", 9)
-        c.drawString(MARGEM, PAGINA[1] - 13 * mm, f"Filtro: {FILTROS[filtro]}  |  Última revisão do painel: {ultima}")
+        c.drawString(MARGEM, PAGINA[1] - 13 * mm, subtitulo.encode("cp1252", "replace").decode("cp1252")[:150])
         c.setFont("Helvetica-Bold", 11)
         c.drawRightString(PAGINA[0] - MARGEM, PAGINA[1] - 8 * mm, "CT PRICE")
         c.setFont("Helvetica", 8)
         c.drawRightString(PAGINA[0] - MARGEM, PAGINA[1] - 13 * mm, "Organização Contábil")
         c.restoreState()
 
-    quadros = Table([[[Paragraph(f'<font color="#{(AVISO if aviso else VERDE).hexval()[2:]}">{num}</font>', _NUM),
-                       Paragraph(leg, _NOTA)] for num, leg, aviso in resumo(notas)]], colWidths=[LARGURA / 5] * 5)
-    quadros.setStyle(TableStyle([("BOX", (i, 0), (i, 0), 0.6, LINHA) for i in range(5)] + [
-        ("VALIGN", (0, 0), (-1, -1), "TOP"), ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
-
-    soma = sum((Decimal(n["valor"]) for n in linhas if n["valor"] is not None), Decimal(0))
-    contagem = f"{len(linhas)} {'nota' if len(linhas) == 1 else 'notas'} neste relatório"
-    if soma:
-        contagem += f" | soma dos valores mensais informados: {_brl(soma)}"
-    corpo = [quadros, Spacer(1, 4 * mm), Paragraph(contagem, _NOTA), Spacer(1, 2 * mm)]
-    if linhas:
-        cab = [Paragraph(t, _CAB_DIR if t == "Valor mensal" else _CAB)
-               for t in ("Empresa", "Nota", "Tomador", "Valor mensal", "Situação", "O que falta")]
-        t = Table([cab] + [_linha(n) for n in linhas], repeatRows=1,
-                  colWidths=[LARGURA * p for p in (0.25, 0.115, 0.20, 0.09, 0.095, 0.25)])
-        t.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), VERDE), ("ROWBACKGROUNDS", (0, 1), (-1, -1), [white, ZEBRA]),
-            ("LINEBELOW", (0, 1), (-1, -1), 0.4, LINHA), ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]))
-        corpo.append(t)
-    else:
-        corpo.append(Paragraph("Nenhuma nota neste filtro.", _BASE))
-
     buf = io.BytesIO()
     paginas = type("_P", (_Paginas,), {"rodape": " | ".join(x for x in (
         "Central Fiscal CT Price", empresa.encode("cp1252", "replace").decode("cp1252")[:80], f"gerado em {_quando(agora)}") if x)})
     SimpleDocTemplate(buf, pagesize=PAGINA, leftMargin=MARGEM, rightMargin=MARGEM, topMargin=22 * mm, bottomMargin=13 * mm,
-                      title=f"Painel de Notas Fiscais - {FILTROS[filtro]}", author="CT Price").build(
+                      title=f"{titulo} - {assunto}", author="CT Price").build(
         corpo, onFirstPage=topo, onLaterPages=topo, canvasmaker=paginas)
     return buf.getvalue()
+
+
+def gerar(dados: dict, filtro: str = "pendentes", *, empresa: str = "", agora: dt.datetime | None = None) -> bytes:
+    """`dados` = painel_notas.lista(). O PDF só mostra o que a tela mostra; não grava nem consulta nada."""
+    agora = agora or utcnow()
+    notas = dados["notas"]
+    linhas = filtrar(notas, filtro)
+    ultima = _quando(dt.datetime.fromisoformat(dados["ultima_revisao"])) if dados["ultima_revisao"] else "—"
+    soma = sum((Decimal(n["valor"]) for n in linhas if n["valor"] is not None), Decimal(0))
+    contagem = f"{len(linhas)} {'nota' if len(linhas) == 1 else 'notas'} neste relatório"
+    if soma:
+        contagem += f" | soma dos valores mensais informados: {_brl(soma)}"
+    corpo = [quadros(resumo(notas)), Spacer(1, 4 * mm), Paragraph(contagem, _NOTA), Spacer(1, 2 * mm)]
+    if linhas:
+        corpo.append(tabela(("Empresa", "Nota", "Tomador", "Valor mensal", "Situação", "O que falta"),
+                            [_linha(n) for n in linhas], (0.25, 0.115, 0.20, 0.09, 0.095, 0.25)))
+    else:
+        corpo.append(Paragraph("Nenhuma nota neste filtro.", _BASE))
+    return documento("Painel de Notas Fiscais", f"Filtro: {FILTROS[filtro]}  |  Última revisão do painel: {ultima}", corpo,
+                     assunto=FILTROS[filtro], empresa=empresa, agora=agora)
