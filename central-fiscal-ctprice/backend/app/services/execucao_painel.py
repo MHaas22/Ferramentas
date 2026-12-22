@@ -16,6 +16,8 @@ Regras (decididas com a CT Price em 17/12/2026):
     um pedido novo pelo conector; reler um pedido antigo nunca a recria (decisão de 22/12/2026);
   - nota JÁ EMITIDA ou CANCELADA na prefeitura, pedida de novo por um clique novo, vira outra emissão que nunca sai
     sozinha: espera a aprovação manual, com o número da NFS-e anterior no motivo (decisão de 22/12/2026);
+  - o analista pode DESISTIR, pelo painel, de nota ainda não transmitida: ela é descartada na Central e aquele pedido
+    não a cria mais (decisão de 22/12/2026); a que já saiu só se cancela na Central, por evento fiscal;
   - NF-e de venda ainda não sai por aqui: fica pendente com o motivo.
 """
 from __future__ import annotations
@@ -27,11 +29,11 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models import Certificate, Customer, EmissionJob, FiscalDocument, Issuer, ServiceProfile, utcnow
+from ..models import AuditLog, Certificate, Customer, EmissionJob, FiscalDocument, Issuer, ServiceProfile, utcnow
 from ..security import limpar_documento
 from . import audit
 from .dps import leiaute, validar_snapshot
-from .emission import DESCARTADO, montar_snapshot, travas, tz
+from .emission import DESCARTADO, AcaoInvalida, descartar, montar_snapshot, travas, tz
 
 ORIGEM = "painel"
 EMITINDO = {"pendente", "transmitindo", "resultado_incerto", "processando"}
@@ -249,10 +251,53 @@ def _situacao(db: Session, job: EmissionJob) -> dict:
     elif job.status in EMITINDO:
         out.update(st="emitindo")
     elif job.status == "cancelado":
-        out.update(st="descartada", motivo=job.status_motivo)
+        por = ((job.snapshot or {}).get("painel") or {}).get("desistencia")
+        out.update(st="descartada", motivo=_motivo_desistencia(por) if por else job.status_motivo)
     else:
         out.update(st="aprovacao", motivo=job.status_motivo)
     return out
+
+
+def _motivo_desistencia(por: str) -> str:
+    return f"desistência pelo painel ({por})"
+
+
+def _desistencias(db: Session, tenant_id, pedido: dict) -> dict[str, str]:
+    """{nota: quem desistiu} deste pedido: vale mesmo para a nota que ainda não tinha virado emissão."""
+    regs = db.scalars(select(AuditLog).where(AuditLog.tenant_id == tenant_id, AuditLog.acao == "painel.desistencia",
+                                             AuditLog.detalhes["pedido"].as_string() == str(pedido.get("id") or "")))
+    return {r.detalhes["nota"]: r.detalhes["por"] for r in regs}
+
+
+def desistir_notas(db: Session, ctx, pedido: dict, ids: list[str]) -> dict:
+    """Desiste das notas indicadas que ainda não foram transmitidas; devolve a situação de todas as do pedido."""
+    recusas: dict[str, str] = {}
+    por = (ctx.user.nome or "").strip()
+    for nid in ids:
+        try:
+            job = _job_da_nota(db, ctx.tenant_id, nid, _competencia(pedido.get("comp")), str(pedido.get("id") or ""))
+        except _Pendente:
+            job = None
+        if job is not None:
+            db.refresh(job, with_for_update=True)  # o worker pode estar pegando a nota agora
+            if job.status != "cancelado":
+                try:
+                    descartar(db, job)
+                except AcaoInvalida:
+                    db.rollback()
+                    recusas[nid] = ("a nota já foi emitida: para desfazer, cancele a NFS-e na Central"
+                                    if job.status == "autorizado" else
+                                    "a nota já foi enviada à Prefeitura e não dá mais para desistir; aguarde o resultado")
+                    continue
+                job.snapshot = {**job.snapshot, "painel": {**job.snapshot["painel"], "desistencia": por}}
+        audit.registrar(db, "painel.desistencia", tenant_id=ctx.tenant_id, user_id=ctx.user.id, ip=ctx.ip,
+                        entidade="emission_job" if job else None, entidade_id=job.id if job else None,
+                        detalhes={"pedido": str(pedido.get("id") or ""), "nota": nid, "por": por})
+        db.commit()
+    res = consultar_pedido(db, ctx, pedido)
+    for nid, motivo in recusas.items():
+        res[nid]["motivo"] = motivo
+    return res
 
 
 def _recriar(job: EmissionJob, pedido: dict) -> bool:
@@ -266,9 +311,13 @@ def processar_pedido(db: Session, ctx, pedido: dict, *, clique_novo: bool = Fals
     Idempotente: ler o mesmo pedido de novo só atualiza a situação. `clique_novo` = pedido que a Central nunca viu,
     vindo do clique do analista: só ele cria de novo a nota descartada (sai normalmente) ou a já emitida/cancelada (só com aprovação manual)."""
     res: dict[str, dict] = {}
+    desistidas = _desistencias(db, ctx.tenant_id, pedido)
     for n in pedido.get("notas") or []:
         nid = str(n.get("id") or "")
         base = {"empresa": n.get("empresa") or n.get("prestador") or n.get("cnpj"), "valor": n.get("valor")}
+        if nid in desistidas:
+            res |= consultar_pedido(db, ctx, pedido | {"notas": [n]})
+            continue
         try:
             if n.get("tipo") != "servicos":
                 raise _Pendente("NF-e de venda ainda não sai automaticamente pelo painel: emita pela Central")
@@ -288,6 +337,7 @@ def processar_pedido(db: Session, ctx, pedido: dict, *, clique_novo: bool = Fals
 def consultar_pedido(db: Session, ctx, pedido: dict) -> dict:
     """Só consulta (não cria nada): a situação, na Central, de cada nota do pedido."""
     res: dict[str, dict] = {}
+    desistidas = _desistencias(db, ctx.tenant_id, pedido)
     for n in pedido.get("notas") or []:
         nid = str(n.get("id") or "")
         base = {"empresa": n.get("empresa") or n.get("prestador") or n.get("cnpj"), "valor": n.get("valor")}
@@ -295,6 +345,9 @@ def consultar_pedido(db: Session, ctx, pedido: dict) -> dict:
             job = _job_da_nota(db, ctx.tenant_id, nid, _competencia(pedido.get("comp")), str(pedido.get("id") or ""))
         except _Pendente as e:
             res[nid] = base | {"st": "pendente", "motivo": str(e)}
+            continue
+        if job is None and nid in desistidas:
+            res[nid] = base | {"st": "descartada", "motivo": _motivo_desistencia(desistidas[nid])}
             continue
         res[nid] = base | (_situacao(db, job) if job else
                            {"st": "pendente", "motivo": "a Central ainda não recebeu esta nota: execute de novo"})
@@ -309,9 +362,10 @@ ROTULO = {"emitida": "emitida", "emitindo": "em emissão", "aprovacao": "aguarda
 def _texto(r: dict) -> str:
     v = f" ({_brl(r['valor'])})" if r.get("valor") not in (None, "") else ""
     if r["st"] == "emitida":
-        return f"{r['empresa']}: NFS-e nº {r.get('numero') or '?'} emitida{v}"
+        return (f"{r['empresa']}: NFS-e nº {r.get('numero') or '?'} emitida{v}"
+                + (f" — {r['motivo']}" if r.get("motivo") else ""))
     if r["st"] == "emitindo":
-        return f"{r['empresa']}: enviada para emissão{v}"
+        return f"{r['empresa']}: enviada para emissão{v}" + (f" — {r['motivo']}" if r.get("motivo") else "")
     return f"{r['empresa']}: {ROTULO[r['st']]}{v}" + (f" — {r['motivo']}" if r.get("motivo") else "")
 
 

@@ -206,3 +206,34 @@ def test_cancelada_por_outro_caminho_tambem_espera_aprovacao(db):
     db.commit()
     r = ep.processar_pedido(db, ctx, _pedido("ex2"), clique_novo=True)["pd-nf-teste1"]
     assert r["st"] == "aprovacao" and "cancelada na prefeitura" in r["motivo"]
+
+
+def test_desistir_pelo_painel_so_antes_de_transmitir(db):
+    ctx = _ctx(db, criar_cenario(db, "Empresa A", EMISSOR))
+    p = _pedido("ex1")
+    j = db.get(EmissionJob, ep.processar_pedido(db, ctx, p, clique_novo=True)["pd-nf-teste1"]["job"])
+    assert ep.desistir_notas(db, ctx, p, ["pd-nf-teste1"])["pd-nf-teste1"]["st"] == "descartada"
+    assert _transmitir(db) is None and ep.processar_pedido(db, ctx, p)["pd-nf-teste1"]["st"] == "descartada"
+    # pedir de novo, num pedido novo, continua possível; depois de emitida não dá mais para desistir
+    p2 = _pedido("ex2")
+    r = ep.processar_pedido(db, ctx, p2, clique_novo=True)["pd-nf-teste1"]
+    j2 = db.get(EmissionJob, r["job"])
+    assert j2.id != j.id
+    j2.status = "transmitindo"
+    db.commit()
+    r = ep.desistir_notas(db, ctx, p2, ["pd-nf-teste1"])["pd-nf-teste1"]
+    assert r["st"] == "emitindo" and "não dá mais para desistir" in r["motivo"]
+    j2.status = "pendente"
+    db.commit()
+    assert _transmitir(db).status == "autorizado"
+    r = ep.desistir_notas(db, ctx, p2, ["pd-nf-teste1"])["pd-nf-teste1"]
+    assert r["st"] == "emitida" and r["numero"] and "cancele a NFS-e na Central" in r["motivo"]
+
+
+def test_desistir_de_nota_que_ainda_nao_virou_emissao(db):
+    """Pedido parado por pendência: a rotina não pode criar a nota depois da desistência."""
+    ctx = _ctx(db, criar_cenario(db, "Empresa A", EMISSOR))
+    p = _pedido("ex1")
+    assert ep.desistir_notas(db, ctx, p, ["pd-nf-teste1"])["pd-nf-teste1"]["st"] == "descartada"
+    assert ep.processar_pedido(db, ctx, p, clique_novo=True)["pd-nf-teste1"]["st"] == "descartada"
+    assert db.scalar(select(func.count()).select_from(EmissionJob)) == 0

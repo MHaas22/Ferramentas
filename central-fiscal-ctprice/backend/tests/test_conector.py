@@ -109,7 +109,7 @@ def test_mcp_emite_pedido_do_painel_sem_duplicar_e_consulta(client, db):
     assert client.post("/mcp", headers={"Authorization": f"Bearer {tk['access_token']}"},
                        json={"jsonrpc": "2.0", "method": "notifications/initialized"}).status_code == 202
     nomes = {t["name"] for t in _rpc(client, tk["access_token"], "tools/list").json()["result"]["tools"]}
-    assert nomes == {"emitir_notas_painel", "situacao_pedido_painel"}
+    assert nomes == {"emitir_notas_painel", "situacao_pedido_painel", "desistir_notas_painel"}
 
     p = _pedido()
     r = _rpc(client, tk["access_token"], "tools/call", {"name": "emitir_notas_painel", "arguments": {"pedido": p}}).json()
@@ -158,3 +158,19 @@ def test_novo_clique_recria_nota_descartada_e_pedido_ja_visto_nao(client, db):
     assert clicar("ex1") == "descartada" and clicar("ex2") == "descartada"
     assert clicar("ex3") in ("emitindo", "aprovacao")
     assert db.scalar(select(func.count()).select_from(EmissionJob)) == 2
+
+
+def test_desistir_pelo_painel(client, db):
+    _, _, _, tk = _tokens(client, db)
+
+    def chamar(nome, **args):
+        return _rpc(client, tk["access_token"], "tools/call", {"name": nome, "arguments": args}).json()["result"]
+
+    p = _pedido("ex1")
+    chamar("emitir_notas_painel", pedido=p)
+    assert chamar("desistir_notas_painel", pedido=p)["isError"] is True  # sem dizer de qual nota
+    assert chamar("desistir_notas_painel", pedido=p, notas=["pd-nf-outra"])["isError"] is True
+    out = chamar("desistir_notas_painel", pedido=p, notas=["pd-nf-teste1"])["structuredContent"]["pedido"]
+    assert out["status"] == "executado" and out["resultados"]["pd-nf-teste1"]["st"] == "descartada"
+    assert "desistência pelo painel" in out["passos"][-1]["txt"]
+    assert db.scalar(select(EmissionJob)).status == "cancelado"
