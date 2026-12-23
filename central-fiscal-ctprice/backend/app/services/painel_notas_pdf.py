@@ -60,17 +60,18 @@ def filtrar(notas: list[dict], filtro: str) -> list[dict]:
 
 
 def resumo(notas: list[dict]) -> list[tuple[int, str, bool]]:
-    """Os cinco quadros da tela: (número, legenda, é aviso)."""
+    """Os seis quadros da tela: (número, legenda, é aviso)."""
     def empresas(f) -> int:
         return len({n["cnpj_emissor"] for n in notas if f(n)})
     novas = sum(1 for n in notas if n["novidade"])
     ajustar = empresas(lambda n: n["situacao"] == "ativa" and n["pendencias"])
-    faltam = sum(1 for n in notas if n["falta_no_painel"])
+    sem_cnpj, sem_valor = (sum(1 for n in notas if c in n["falta_no_painel"]) for c in ("CNPJ do tomador", "valor mensal"))
     sem_cert = empresas(lambda n: any(p.startswith("falta o certificado") for p in n["pendencias"]))
     return [(sum(1 for n in notas if n["situacao"] == "ativa"), "notas ativas no painel", False),
             (novas, "entradas ou saídas a revisar", novas > 0),
             (ajustar, "empresas com cadastro a ajustar na Central", ajustar > 0),
-            (faltam, "notas sem CNPJ do tomador ou valor no painel", faltam > 0),
+            (sem_cnpj, "notas sem CNPJ do tomador no painel", sem_cnpj > 0),
+            (sem_valor, "notas sem valor do mês no painel", sem_valor > 0),
             (sem_cert, "sem certificado A1", sem_cert > 0)]
 
 

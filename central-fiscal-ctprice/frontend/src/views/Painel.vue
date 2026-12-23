@@ -46,17 +46,17 @@ const certsAlerta = computed(() => (d.value?.certificados || []).filter((c: any)
 // Os outros alertas (certificados têm bloco próprio)
 const outrosAlertas = computed(() => (d.value?.alertas || []).filter((a: any) => a.tipo !== 'certificados'))
 
-// Bloco principal: faturamento do mês, comparação com o mês anterior e notas autorizadas por dia
+// Faturamento do mês, comparação com o mês anterior e notas autorizadas por dia
 const MESES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro']
 const nomeMes = computed(() => (d.value ? MESES[Number(d.value.competencia.slice(5, 7)) - 1] : ''))
-const variacao = computed(() => {
-  const atual = Number(d.value?.faturamento_mes?.autorizado || 0), ant = Number(d.value?.faturamento_mes_anterior || 0)
-  if (!ant) return null
-  return Math.round(((atual - ant) / ant) * 100)
-})
-const dias = computed<any[]>(() => d.value?.notas_por_dia || [])
-const maxDia = computed(() => Math.max(1, ...dias.value.map((x: any) => x.qtd)))
-const notasMes = computed(() => dias.value.reduce((s: number, x: any) => s + x.qtd, 0))
+// Serviços (NFS-e) e vendas (NF-e e NFC-e) em blocos separados: valor, quantidade e gráfico de cada um
+const TIPOS = [{ k: 'nfse', nome: 'Serviços (NFS-e)' }, { k: 'vendas', nome: 'Vendas (NF-e e NFC-e)' }]
+const blocos = computed(() => TIPOS.map(({ k, nome }) => {
+  const t = d.value?.por_tipo?.[k] || {}, atual = Number(t.autorizado || 0), ant = Number(t.anterior || 0)
+  const dias = (d.value?.notas_por_dia || []).map((x: any) => ({ dia: x.dia, qtd: x[k]?.qtd || 0, valor: x[k]?.valor || 0 }))
+  return { k, nome, ...t, dias, max: Math.max(1, ...dias.map((x: any) => x.qtd)),
+    variacao: ant ? Math.round(((atual - ant) / ant) * 100) : null }
+}).filter(b => b.k === 'nfse' || moduloDfe() || Number(b.qtd)))
 const problemas = computed(() => n('rejeitado') + n('bloqueado') + n('resultado_incerto'))
 </script>
 
@@ -65,30 +65,31 @@ const problemas = computed(() => n('rejeitado') + n('bloqueado') + n('resultado_
   <div v-if="d?.pausa_geral" class="ct-alert">PAUSA GERAL ATIVA — nenhuma transmissão está sendo feita (Administração › Sistema).</div>
 
   <section v-if="d" class="bento" aria-label="Resumo">
-    <!-- Bloco principal -->
-    <article class="tile hero">
-      <span class="rot">Faturamento de {{ nomeMes }}</span>
-      <b class="valor-hero">{{ brl(d.faturamento_mes.autorizado) }}</b>
-      <span v-if="variacao !== null" class="var" :class="variacao >= 0 ? 'sobe' : 'desce'">
-        {{ variacao >= 0 ? '+' : '' }}{{ variacao }}% sobre o mês anterior ({{ brl(d.faturamento_mes_anterior) }})</span>
+    <!-- Um bloco por tipo de nota: serviços e vendas não se misturam -->
+    <article v-for="b in blocos" :key="b.k" class="tile hero" :class="{ sozinho: blocos.length === 1 }">
+      <span class="rot">{{ b.nome }} · faturamento de {{ nomeMes }}</span>
+      <b class="valor-hero">{{ brl(b.autorizado) }}</b>
+      <b class="qtd">{{ b.qtd }} nota(s) autorizada(s) no mês</b>
+      <span v-if="b.variacao !== null" class="var" :class="b.variacao >= 0 ? 'sobe' : 'desce'">
+        {{ b.variacao >= 0 ? '+' : '' }}{{ b.variacao }}% sobre o mês anterior ({{ brl(b.anterior) }})</span>
       <span v-else class="rot">Sem notas no mês anterior para comparar</span>
-      <span class="rot">Serviços (NFS-e) {{ brl(d.faturamento_mes.nfse) }} · Vendas (NF-e e NFC-e) {{ brl(d.faturamento_mes.vendas) }}</span>
-      <svg class="barras" :viewBox="`0 0 ${dias.length * 10} 60`" preserveAspectRatio="none" role="img"
-           :aria-label="`${notasMes} notas autorizadas no mês, por dia`">
-        <rect v-for="x in dias" :key="x.dia" :x="(x.dia - 1) * 10 + 1.5" width="7"
-              :y="60 - Math.max(x.qtd ? 3 : 1, (x.qtd / maxDia) * 58)" :height="Math.max(x.qtd ? 3 : 1, (x.qtd / maxDia) * 58)"
-              :class="{ hoje: x.dia === dias.length, vazio: !x.qtd }"><title>Dia {{ x.dia }}: {{ x.qtd }} nota(s) · {{ brl(x.valor) }}</title></rect>
+      <svg class="barras" :viewBox="`0 0 ${b.dias.length * 10} 60`" preserveAspectRatio="none" role="img"
+           :aria-label="`${b.nome}: ${b.qtd} notas autorizadas no mês, por dia`">
+        <rect v-for="x in b.dias" :key="x.dia" :x="(x.dia - 1) * 10 + 1.5" width="7"
+              :y="60 - Math.max(x.qtd ? 3 : 1, (x.qtd / b.max) * 58)" :height="Math.max(x.qtd ? 3 : 1, (x.qtd / b.max) * 58)"
+              :class="{ hoje: x.dia === b.dias.length, vazio: !x.qtd }"><title>Dia {{ x.dia }}: {{ x.qtd }} nota(s) · {{ brl(x.valor) }}</title></rect>
       </svg>
       <div class="rodape">
-        <span>{{ notasMes }} nota(s) autorizada(s) no mês, por dia</span>
-        <span>Cancelado {{ brl(d.faturamento_mes.cancelado) }} · Em processamento {{ brl(d.faturamento_mes.pendente) }}</span>
+        <span>Notas autorizadas por dia</span>
+        <span>Cancelado {{ brl(b.cancelado) }} · Em processamento {{ brl(b.pendente) }}</span>
       </div>
     </article>
 
     <!-- Hoje -->
     <article class="tile largo">
-      <span class="rot">Hoje</span>
-      <b class="valor">{{ d.emitidas_hoje }} emitida(s) · {{ n('pendente') + n('transmitindo') }} na fila</b>
+      <span class="rot">Emitidas hoje</span>
+      <b class="valor"><template v-for="(b, i) in blocos" :key="b.k"><template v-if="i"> · </template>{{ b.hoje }} {{ b.k === 'nfse' ? 'NFS-e' : 'NF-e/NFC-e' }}</template></b>
+      <span class="rot">{{ n('pendente') + n('transmitindo') }} na fila · Total do mês {{ brl(d.faturamento_mes.autorizado) }}</span>
       <span class="status" :class="d.worker_ativo ? 'ok' : 'erro'">{{ d.worker_ativo ? 'Worker ativo' : 'Worker sem sinal' }}</span>
     </article>
 
@@ -172,7 +173,9 @@ const problemas = computed(() => n('rejeitado') + n('bloqueado') + n('resultado_
 .bento { display: grid; gap: 14px; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-flow: dense }
 .tile { display: flex; flex-direction: column; gap: 6px; min-width: 0; text-align: left; font: inherit; color: var(--ct-ink);
   background: var(--ct-card); border: 1px solid var(--ct-line); border-radius: 14px; padding: 16px 18px; box-shadow: var(--ct-shadow) }
-.hero { grid-column: span 2; grid-row: span 4 }
+.hero { grid-column: span 2 }
+.hero.sozinho { grid-row: span 4 }
+.qtd { font-size: 16px; font-weight: 700; color: var(--ct-ink); font-variant-numeric: tabular-nums }
 .largo { grid-column: span 2 }
 .inteiro { grid-column: 1 / -1 }
 .clicavel { cursor: pointer; text-decoration: none; transition: border-color .15s }
@@ -212,6 +215,6 @@ const problemas = computed(() => n('rejeitado') + n('bloqueado') + n('resultado_
 .alertas li.aviso { background: var(--ct-warn-bg); color: var(--ct-warn) }
 .alertas li.erro { background: var(--ct-bad-bg); color: var(--ct-bad) }
 .alertas a { flex-shrink: 0; white-space: nowrap; color: inherit; font-weight: 700 }
-@media (max-width: 1000px) { .bento { grid-template-columns: repeat(2, minmax(0, 1fr)) } .hero { grid-row: auto } }
+@media (max-width: 1000px) { .bento { grid-template-columns: repeat(2, minmax(0, 1fr)) } .hero.sozinho { grid-row: auto } }
 @media (max-width: 600px) { .bento { grid-template-columns: minmax(0, 1fr) } .hero, .largo { grid-column: auto } }
 </style>

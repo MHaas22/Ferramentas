@@ -64,6 +64,8 @@ def test_dashboard_traz_notas_por_dia_e_mes_anterior(client, db, cenario):
     assert emission.processar_um(db).status == "autorizado"
     d = client.get("/api/dashboard", headers=h).json()
     assert d["faturamento_mes_anterior"] == "250.00"
+    assert d["por_tipo"]["nfse"] == {**d["por_tipo"]["nfse"], "qtd": 1, "hoje": 1, "anterior": "250.00"}
+    assert d["por_tipo"]["vendas"]["qtd"] == 0 and float(d["por_tipo"]["vendas"]["anterior"]) == 0
     assert [x["dia"] for x in d["notas_por_dia"]] == list(range(1, hoje.day + 1))
     assert d["notas_por_dia"][-1]["qtd"] == 1 and d["notas_por_dia"][-1]["valor"] == "250.00"
     assert d["emitidas_hoje"] == 1
@@ -84,6 +86,10 @@ def test_dashboard_soma_as_vendas_em_nfe(client, db):
     did, total = doc.id, doc.valor_total
     d = painel()
     assert d["emitidas_hoje"] == 1 and d["notas_por_dia"][-1] == {**d["notas_por_dia"][-1], "qtd": 1, "valor": str(total)}
+    # serviços e vendas separados: quantidade, valor e dia de cada tipo
+    v, s = d["por_tipo"]["vendas"], d["por_tipo"]["nfse"]
+    assert (v["qtd"], v["hoje"], v["autorizado"]) == (1, 1, str(total)) and (s["qtd"], s["hoje"], float(s["autorizado"])) == (0, 0, 0)
+    assert d["notas_por_dia"][-1]["vendas"] == {"qtd": 1, "valor": str(total)} and d["notas_por_dia"][-1]["nfse"]["qtd"] == 0
     fat = d["faturamento_mes"]
     assert (fat["autorizado"], fat["vendas"], float(fat["nfse"])) == (str(total), str(total), 0)
 
