@@ -36,6 +36,7 @@ CENT = Decimal("0.01")
 RPS_REPETIDO = "E10"      # já existe RPS com este número, série e tipo
 RPS_SEM_NOTA = {"E4", "E89", "E91"}  # RPS sem NFS-e; E92 (ainda não convertido) não entra: a nota pode sair
 JA_CANCELADA = "E79"
+BRASIL = "0076"  # tabela do IBGE, como na nota do portal
 SERIE_NACIONAL = "10000"  # série da DPS com que a prefeitura registra as notas no Sistema Nacional (SerieDPS)
 
 
@@ -120,8 +121,14 @@ def montar_rps(sn: dict, *, serie: str, numero: int, emissao: dt.date) -> tuple[
     serv = _el(inf, "Servico")
     val = _el(serv, "Valores")
     _el(val, "ValorServicos", _v(valor))
+    # opcionais no manual, mas o portal da prefeitura os grava zerados: vão explícitos, como na nota feita lá
+    # (`pendencias` já barra serviço com retenção de INSS, IRRF ou CSLL)
+    for k in ("ValorDeducoes", "ValorInss", "ValorIr", "ValorCsll"):
+        _el(val, k, "0.00")
     _el(val, "ValorIss", _v(iss))
     _el(val, "Aliquota", str((aliq / 100).quantize(Decimal("0.0001"))))
+    _el(val, "DescontoIncondicionado", "0.00")
+    _el(val, "DescontoCondicionado", "0.00")
     trib = _el(val, "trib")
     pc = (sv.get("retencoes") or {}).get("piscofins") or {}
     if pc.get("CST"):
@@ -165,6 +172,7 @@ def montar_rps(sn: dict, *, serie: str, numero: int, emissao: dt.date) -> tuple[
     _el(serv, "CodigoNbs", re.sub(r"\D", "", sv["nbs"]))
     _el(serv, "Discriminacao", sn["descricao"][:2000])
     _el(serv, "CodigoMunicipio", MUNICIPIO)
+    _el(serv, "CodigoPais", BRASIL)
     _el(serv, "ExigibilidadeISS", 1)
     _el(serv, "MunicipioIncidencia", MUNICIPIO)
     _prestador(inf, em)

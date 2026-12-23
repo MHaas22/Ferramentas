@@ -162,6 +162,8 @@ def test_emite_no_formato_da_cidade_e_traz_a_chave_nacional(db, giss):
     assert [g(t) for t in ("Aliquota", "ValorIss", "ItemListaServico", "CodigoTributacaoMunicipio", "CodigoNbs", "vPis",
                            "OptanteSimplesNacional", "IssRetido", "pTotTribFed", "InscricaoMunicipal")] == [
         "0.0500", "75.00", "16.02", "493020101", "105011210", "9.75", "2", "2", "3.65", "123456"]
+    zerados = ("ValorDeducoes", "ValorInss", "ValorIr", "ValorCsll", "DescontoIncondicionado", "DescontoCondicionado")
+    assert {g(t) for t in zerados} == {"0.00"} and g("CodigoPais") == "0076"
     assert "ABC123XYZ" in str(d.ultima_resposta) and d.ultima_resposta["canal"] == "guarulhos"
 
 
