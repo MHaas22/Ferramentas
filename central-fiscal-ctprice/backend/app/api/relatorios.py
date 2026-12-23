@@ -58,12 +58,26 @@ def dashboard(ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
         FiscalDocument.tenant_id == t, FiscalDocument.status == "autorizado", FiscalDocument.autorizado_em >= inicio_mes)).all()
     vendas_dia = db.execute(select(_D.autorizado_em, _D.valor_total).where(
         *vendas, _D.status == "autorizado", _D.autorizado_em >= inicio_mes)).all()
-    for quando, valor in (*nfse_dia, *vendas_dia):
-        x = por_dia.setdefault(quando.astimezone(tz()).day, [0, Decimal(0)])
-        x[0] += 1
-        x[1] += Decimal(valor)
-    notas_por_dia = [{"dia": dia, "qtd": por_dia.get(dia, [0])[0], "valor": str(por_dia.get(dia, [0, 0])[1])}
-                     for dia in range(1, local.day + 1)]
+    # por dia: [quantidade, valor] de cada tipo — NFS-e (serviços) e NF-e/NFC-e (vendas) aparecem separadas no Painel
+    for tipo, linhas in (("nfse", nfse_dia), ("vendas", vendas_dia)):
+        for quando, valor in linhas:
+            x = por_dia.setdefault(quando.astimezone(tz()).day, {"nfse": [0, Decimal(0)], "vendas": [0, Decimal(0)]})[tipo]
+            x[0] += 1
+            x[1] += Decimal(valor)
+    vazio = {"nfse": [0, Decimal(0)], "vendas": [0, Decimal(0)]}
+    notas_por_dia = []
+    for dia in range(1, local.day + 1):
+        s_, v_ = (por_dia.get(dia, vazio)[k] for k in ("nfse", "vendas"))
+        notas_por_dia.append({"dia": dia, "qtd": s_[0] + v_[0], "valor": str(s_[1] + v_[1]),
+                              "nfse": {"qtd": s_[0], "valor": str(s_[1])}, "vendas": {"qtd": v_[0], "valor": str(v_[1])}})
+    pend_vendas = sum((Decimal(vendas_mes.get(k, 0)) for k in ("pendente", "transmitindo", "aguardando_retorno",
+                                                               "resultado_incerto", "contingencia_offline")), Decimal(0))
+    pend_nfse = sum((Decimal(v) for k, v in mes.items() if k not in ("autorizado", "cancelado", "rejeitado")), Decimal(0))
+
+    def _tipo(tipo, soma, anterior, pendente):
+        return {"qtd": sum(x[tipo]["qtd"] for x in notas_por_dia), "hoje": notas_por_dia[-1][tipo]["qtd"],
+                "autorizado": str(soma.get("autorizado", 0)), "cancelado": str(soma.get("cancelado", 0)),
+                "pendente": str(pendente), "anterior": str(anterior)}
     certs = []
     for c, i in db.execute(select(Certificate, Issuer).join(Issuer, Issuer.id == Certificate.issuer_id)
                            .where(Certificate.tenant_id == t, Certificate.ativo.is_(True)).order_by(Certificate.not_after)):
@@ -142,11 +156,10 @@ def dashboard(ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
             "autorizado": str(mes.get("autorizado", 0) + vendas_mes.get("autorizado", 0)),
             "nfse": str(mes.get("autorizado", 0)), "vendas": str(vendas_mes.get("autorizado", 0)),
             "cancelado": str(mes.get("cancelado", 0) + vendas_mes.get("cancelado", 0)),
-            "pendente": str(sum(Decimal(v) for k, v in mes.items() if k not in ("autorizado", "cancelado", "rejeitado"))
-                            + sum(Decimal(vendas_mes.get(k, 0)) for k in ("pendente", "transmitindo", "aguardando_retorno",
-                                                                      "resultado_incerto", "contingencia_offline")))},
+            "pendente": str(pend_nfse + pend_vendas)},
+        "por_tipo": {"nfse": _tipo("nfse", mes, fat_ant, pend_nfse), "vendas": _tipo("vendas", vendas_mes, vendas_ant, pend_vendas)},
         "faturamento_mes_anterior": str(fat_ant + vendas_ant), "notas_por_dia": notas_por_dia,
-        "emitidas_hoje": por_dia.get(local.day, [0])[0],
+        "emitidas_hoje": notas_por_dia[-1]["qtd"],
         "certificados": certs, "proximas": proximas[:8], "worker_ativo": worker_ok, "alertas": alertas,
     }
 

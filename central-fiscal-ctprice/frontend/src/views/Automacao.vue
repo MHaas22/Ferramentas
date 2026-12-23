@@ -75,7 +75,8 @@ const pnResumo = computed(() => {
     ativas: ls.filter(x => x.situacao === 'ativa').length,
     novidades: ls.filter(x => x.novidade).length,
     pendentes: empresas(x => x.situacao === 'ativa' && x.pendencias.length),
-    noPainel: ls.filter(x => x.falta_no_painel?.length).length,
+    semCnpj: ls.filter(x => x.falta_no_painel?.includes('CNPJ do tomador')).length,
+    semValor: ls.filter(x => x.falta_no_painel?.includes('valor mensal')).length,
     semCert: empresas(x => x.pendencias.some((p: string) => p.startsWith('falta o certificado'))),
   }
 })
@@ -255,7 +256,8 @@ const PERFIL: Record<string, string> = { fiscal: 'Fiscal (produção aguarda aut
           <div><b>{{ pnResumo.ativas }}</b><span>notas ativas no painel</span></div>
           <div :class="pnResumo.novidades ? 'warn' : ''"><b>{{ pnResumo.novidades }}</b><span>entradas ou saídas a revisar</span></div>
           <div :class="pnResumo.pendentes ? 'warn' : 'ok'"><b>{{ pnResumo.pendentes }}</b><span>empresas com cadastro a ajustar na Central</span></div>
-          <div :class="pnResumo.noPainel ? 'warn' : 'ok'"><b>{{ pnResumo.noPainel }}</b><span>notas sem CNPJ do tomador ou valor no painel</span></div>
+          <div :class="pnResumo.semCnpj ? 'warn' : 'ok'"><b>{{ pnResumo.semCnpj }}</b><span>notas sem CNPJ do tomador no painel</span></div>
+          <div :class="pnResumo.semValor ? 'warn' : 'ok'"><b>{{ pnResumo.semValor }}</b><span>notas sem valor do mês no painel</span></div>
           <div :class="pnResumo.semCert ? 'warn' : 'ok'"><b>{{ pnResumo.semCert }}</b><span>sem certificado A1</span></div>
         </div>
         <small style="color:var(--ct-muted)">Última revisão do painel: {{ pn.ultima_revisao ? dataHoraBR(pn.ultima_revisao) : '—' }}</small>

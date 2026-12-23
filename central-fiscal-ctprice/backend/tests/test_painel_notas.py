@@ -88,7 +88,7 @@ def test_pendencias_do_cadastro(db):
     assert por["pd-nf-4"]["situacao"] == "sem_nota" and por["pd-nf-4"]["pendencias"] == []
     assert por["pd-nf-5"]["situacao"] == "encerrada" and por["pd-nf-5"]["pendencias"] == []
     assert "1 empresa(s) com cadastro a ajustar" not in _textos(db, t)  # são 3 empresas com pendência
-    assert "3 nota(s) sem CNPJ do tomador ou valor mensal" in _textos(db, t)
+    assert "3 nota(s) sem CNPJ do tomador — " in _textos(db, t) and "1 nota(s) sem valor mensal — EMPRESA 2 LTDA" in _textos(db, t)
     db.add(Certificate(tenant_id=t, issuer_id=i.id, pfx_enc=b"x", senha_enc=b"x", subject="CN=TESTE",
                        not_before=utcnow() - dt.timedelta(days=1), not_after=utcnow() + dt.timedelta(days=300),
                        fingerprint_sha256="0" * 64))
@@ -97,6 +97,23 @@ def test_pendencias_do_cadastro(db):
     assert por["pd-nf-6"]["pendencias"] == [] and por["pd-nf-6"]["falta_no_painel"] == []
     # o que só o painel resolve não conta como cadastro a ajustar na Central
     assert por["pd-nf-1"]["pendencias"] == [] and por["pd-nf-1"]["falta_no_painel"] == ["CNPJ do tomador"]
+
+
+def test_aviso_separa_cnpj_de_valor_e_nota_ja_emitida_no_mes_nao_conta(db):
+    """Sem valor fixo e já emitida no mês: não falta nada até o mês seguinte. Só falta valor: não fala em CNPJ."""
+    from app.services.emission import tz
+    t = criar_cenario(db, "Empresa A", EMISSOR)["tenant"].id
+    mes = f"{utcnow().astimezone(tz()):%Y-%m}"
+    base = {"empresaId": f"hub-{EMISSOR}", "tipo": "servicos", "tomadores": "CLIENTE Y (CNPJ 11.444.777/0001-61)"}
+    ler = lambda e1: pn.sincronizar(db, t, pn.de_painel({"notas": [  # noqa: E731
+        {"id": "pd-nf-1", "data": {**base, "emissoes": e1}}, {"id": "pd-nf-2", "data": base},
+        {"id": "pd-nf-3", "data": {**base, "emissoes": {"2020-01": {"numero": "1"}}}}]}))
+    falta = lambda: {x["origem_id"]: x["falta_no_painel"] for x in pn.lista(db, t)["notas"]}  # noqa: E731
+    ler({mes: {"numero": "7"}})
+    assert falta() == {"pd-nf-1": [], "pd-nf-2": ["valor mensal"], "pd-nf-3": ["valor mensal"]}
+    assert "2 nota(s) sem valor mensal" in _textos(db, t) and "sem CNPJ" not in _textos(db, t)
+    ler({})  # a marca de emitida saiu do painel: volta a cobrar o valor
+    assert falta()["pd-nf-1"] == ["valor mensal"]
 
 
 def test_de_painel_le_os_documentos_do_banco_do_painel():
@@ -128,7 +145,7 @@ def test_api_lista_revisa_e_alerta_no_painel(db, client):
     alerta = next(a for a in client.get("/api/dashboard", headers=h).json()["alertas"] if "EMPRESA NOVA LTDA" in a["texto"])
     assert alerta["link"] == "/automacao?ver=painel-notas&filtro=novidades"  # botão do quadro de Alertas
     assert client.post(f"/api/painel-notas/{nova['id']}/revisar", headers=h).status_code == 200
-    assert not any("EMPRESA NOVA LTDA" in a["texto"] for a in client.get("/api/dashboard", headers=h).json()["alertas"])
+    assert not any("nota(s) nova(s)" in a["texto"] for a in client.get("/api/dashboard", headers=h).json()["alertas"])
 
 
 def test_revisao_diaria_cadastra_emissor_de_ms_pela_receita(db, client, receita_ms, monkeypatch):  # noqa: F811

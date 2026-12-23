@@ -24,13 +24,14 @@ from ..fiscal.catalogo import NFE_UFS
 from ..models_fiscal import Product
 from ..security import cnpj_valido
 from . import audit
+from .emission import tz
 
 DIA_PROGRAMACAO = {"servicos": 19, "vendas": 20}
 TIPOS = {"servicos": "Serviços (NFS-e)", "vendas": "Vendas (NF-e)", "rurais": "Vendas rurais (NFP)",
          "maquinas": "Locação de máquinas/veículos", "imoveis": "Locação de imóveis"}
 SEM_NOTA = ("imoveis", "maquinas")
 CAMPOS = ("cnpj_emissor", "razao", "grupo", "uf", "tipo", "tomador", "tomador_cnpj", "valor", "frequencia", "encerrado")
-EXTRAS = ("cidade", "regime", "descricao", "historico", "tomador_dados")
+EXTRAS = ("cidade", "regime", "descricao", "historico", "tomador_dados", "emitidas")
 # Dados do tomador que o painel mostra (vêm da empresa do tomador no painel ou de campos tomadorXxx da nota)
 INFO_TOMADOR = ("razao", "grupo", "uf", "cidade", "ie", "email", "telefone")
 _RE_CAMPO_TOMADOR = re.compile(r"tomador_?(razao|grupo|uf|cidade|ie|inscricao_?estadual|email|telefone)", re.I)
@@ -144,6 +145,7 @@ def de_painel(conteudo) -> list[dict]:
                     "tomador": d.get("tomadores"), "tomador_cnpj": tc, "valor": d.get("valor"),
                     "frequencia": d.get("frequencia"), "encerrado": bool(d.get("encerrado")),
                     "descricao": d.get("descricao"), "historico": d.get("historico"),
+                    "emitidas": sorted(k for k, v in (d.get("emissoes") or {}).items() if v) or None,
                     "tomador_dados": _tomador_dados(d, emp.get(tc or "", {})) or None})
     return out
 
@@ -354,7 +356,8 @@ def falta_no_painel(n: PainelNota) -> list[str]:
     p = []
     if not n.tomador_cnpj:
         p.append("CNPJ do tomador")
-    if n.valor is None:
+    # nota sem valor fixo que já saiu neste mês não falta nada: o valor volta a ser cobrado no mês seguinte
+    if n.valor is None and f"{utcnow().astimezone(tz()):%Y-%m}" not in ((n.dados or {}).get("emitidas") or []):
         p.append("valor mensal")
     return p
 
@@ -597,11 +600,13 @@ def alertas(db: Session, tenant_id) -> list[dict]:
     if pend:
         out.append({"nivel": "aviso", "texto": f"Painel de Notas Fiscais: {len(pend)} empresa(s) com cadastro a "
                     "ajustar na Central", "link": tela, "acao": "Ver o que falta"})
-    no_painel = [x for x in linhas if x["falta_no_painel"]]
-    if no_painel:
-        out.append({"nivel": "aviso", "texto": f"Painel de Notas Fiscais: {len(no_painel)} nota(s) sem CNPJ do tomador "
-                    "ou valor mensal. Complete no painel Emissão de Notas Fiscais; a Central atualiza na revisão diária",
-                    "link": tela + "&filtro=painel", "acao": "Ver as notas"})
+    # um aviso para cada dado: juntos, "sem CNPJ ou valor" parecia falta de CNPJ quando só faltava o valor
+    for campo in ("CNPJ do tomador", "valor mensal"):
+        faltam = [x for x in linhas if campo in x["falta_no_painel"]]
+        if faltam:
+            out.append({"nivel": "aviso", "texto": f"Painel de Notas Fiscais: {len(faltam)} nota(s) sem {campo} — "
+                        f"{_nomes(faltam)}. Complete no painel Emissão de Notas Fiscais; a Central atualiza na revisão diária",
+                        "link": tela + "&filtro=painel", "acao": "Ver as notas"})
     ultima = dados["ultima_revisao"]
     if ultima and dt.datetime.fromisoformat(ultima) < utcnow() - dt.timedelta(hours=HORAS_SEM_REVISAO):
         out.append({"nivel": "erro", "texto": f"A revisão diária do painel de Notas Fiscais não roda há mais de "
