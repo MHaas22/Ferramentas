@@ -22,7 +22,8 @@ Regras (decididas com a CT Price em 17/12/2026):
     sozinha: espera a aprovação manual, com o número da NFS-e anterior no motivo (decisão de 22/12/2026);
   - o analista pode DESISTIR, pelo painel, de nota ainda não transmitida: ela é descartada na Central e aquele pedido
     não a cria mais (decisão de 22/12/2026); a que já saiu só se cancela na Central, por evento fiscal;
-  - NF-e de venda ainda não sai por aqui: fica pendente com o motivo.
+  - VENDA vira NF-e (modelo 55) e NUNCA sai sozinha: espera a aprovação, ou fica bloqueada com o que falta no
+    cadastro (ver venda_painel; decisão de 23/12/2026). Os outros tipos (rurais, máquinas, imóveis) ainda não saem.
 """
 from __future__ import annotations
 
@@ -35,8 +36,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models import AuditLog, Certificate, Customer, EmissionJob, FiscalDocument, Issuer, ServiceProfile, utcnow
+from ..models_fiscal import DfeDocument
 from ..security import limpar_documento
-from . import audit
+from . import audit, venda_painel
 from .dps import leiaute, validar_snapshot
 from .emission import DESCARTADO, AcaoInvalida, descartar, montar_snapshot, travar_competencia, travas, tz
 from .numeros import NumeroAmbiguo, ler_numero
@@ -134,7 +136,10 @@ def _job_da_nota(db: Session, tenant_id, n: dict, comp: dt.date, pedido_id: str)
 
 
 def _outro_do_cadastro(db: Session, tenant_id, n: dict, comp: dt.date) -> EmissionJob | None:
-    """_outro_job a partir do CNPJ do emissor e do documento do tomador que vieram do painel (não cadastra nada)."""
+    """_outro_job a partir do CNPJ do emissor e do documento do tomador que vieram do painel (não cadastra nada).
+    Venda não acompanha nota de outro caminho: como sempre espera aprovação, basta o aviso (venda_painel.outra_nota)."""
+    if n.get("tipo") == "vendas":
+        return None
     cnpj, doc = limpar_documento(str(n.get("cnpj") or "")), _documento_tomador(n)
     issuer = db.scalar(select(Issuer).where(Issuer.tenant_id == tenant_id, Issuer.cnpj == cnpj)) if cnpj else None
     cust = db.scalar(select(Customer).where(Customer.tenant_id == tenant_id, Customer.issuer_id == issuer.id,
@@ -175,12 +180,23 @@ def _cancelada_outro_caminho(db: Session, issuer: Issuer, cust: Customer, comp: 
     return next((j for j in jobs if not _descartada(j)), None)
 
 
+def _numero_chave(db: Session, job: EmissionJob) -> tuple[str | None, str | None]:
+    if not job.document_id:
+        return None, None
+    if job.modelo == "NFSE":
+        doc = db.get(FiscalDocument, job.document_id)
+        return (doc.numero_nfse, doc.chave_acesso) if doc else (None, None)
+    doc = db.get(DfeDocument, job.document_id)
+    return (str(doc.numero) if doc.numero else None, doc.chave) if doc else (None, None)
+
+
 def _aviso_repetida(db: Session, job: EmissionJob) -> str:
-    doc = db.get(FiscalDocument, job.document_id) if job.document_id else None
-    num = f" nº {doc.numero_nfse}" if doc and doc.numero_nfse else ""
+    numero, _ = _numero_chave(db, job)
+    nota, onde = ("NFS-e", "prefeitura") if job.modelo == "NFSE" else ("NF-e", "SEFAZ")
+    nota += f" nº {numero}" if numero else ""
     if job.status == "autorizado":
-        return f"ATENÇÃO: esta nota já foi emitida nesta competência (NFS-e{num}); aprovar gera uma SEGUNDA nota"
-    return f"ATENÇÃO: a NFS-e{num} desta competência foi cancelada na prefeitura; aprove só se for para emitir outra"
+        return f"ATENÇÃO: esta nota já foi emitida nesta competência ({nota}); aprovar gera uma SEGUNDA nota"
+    return f"ATENÇÃO: a {nota} desta competência foi cancelada na {onde}; aprove só se for para emitir outra"
 
 
 def _ultima_autorizada(db: Session, issuer: Issuer, cust: Customer, comp: dt.date) -> EmissionJob | None:
@@ -322,11 +338,34 @@ def _criar(db: Session, ctx, pedido: dict, n: dict, comp: dt.date, issuer: Issue
     return job
 
 
+def _criar_venda(db: Session, ctx, pedido: dict, n: dict, comp: dt.date, issuer: Issuer, cust: Customer,
+                 anterior: EmissionJob | None = None) -> EmissionJob:
+    """NF-e da venda: sempre espera a aprovação, ou fica bloqueada com o que falta no cadastro."""
+    if comp > utcnow().astimezone(tz()).date().replace(day=1):
+        raise _Pendente(f"competência {comp:%m/%Y} ainda não começou")
+    painel = {"pedido": str(pedido.get("id") or ""), "nota": str(n.get("id") or ""), "por": pedido.get("por"),
+              "valor": str(_valor(n.get("valor"))), "ncm": venda_painel.ncm_do_painel(n)}
+    aviso = _aviso_repetida(db, anterior) if anterior is not None else venda_painel.outra_nota(db, issuer, cust, comp)
+    if aviso:
+        painel["aviso"] = aviso
+    job = EmissionJob(tenant_id=ctx.tenant_id, issuer_id=issuer.id, customer_id=cust.id, origem=ORIGEM,
+                      modelo=venda_painel.MODELO, competencia=comp, ambiente=issuer.ambiente, status="bloqueado",
+                      agendado_para=utcnow(), criado_por=ctx.user.id)
+    venda_painel.preparar(db, job, issuer, cust, painel, {})
+    db.add(job)
+    db.flush()
+    audit.registrar(db, "job.painel", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="emission_job",
+                    entidade_id=job.id, detalhes={"pedido": painel["pedido"], "nota": painel["nota"], "modelo": job.modelo,
+                                                  "status": job.status, "motivo": job.status_motivo})
+    return job
+
+
 def _situacao(db: Session, job: EmissionJob) -> dict:
-    out = {"job": str(job.id), "status_central": job.status, "valor": job.valor}  # o valor que vale é o da Central
+    out = {"job": str(job.id), "status_central": job.status, "valor": job.valor,  # o valor que vale é o da Central
+           "documento": "NFS-e" if job.modelo == "NFSE" else "NF-e"}
     if job.status == "autorizado":
-        doc = db.get(FiscalDocument, job.document_id) if job.document_id else None
-        out.update(st="emitida", numero=(doc.numero_nfse if doc else None), chave=(doc.chave_acesso if doc else None))
+        numero, chave = _numero_chave(db, job)
+        out.update(st="emitida", numero=numero, chave=chave)
     elif job.status in EMITINDO:
         out.update(st="emitindo")
     elif job.status == "cancelado":
@@ -342,8 +381,10 @@ def _diferencas(job: EmissionJob, n: dict) -> list[str]:
     difs = []
     try:
         valor = _valor(n.get("valor"))
-        if valor != Decimal(job.valor):
-            difs.append(f"valor no painel {_brl(valor)}, na Central {_brl(job.valor)}")
+        # venda: a nota pode fechar em centavos a mais ou a menos; compara com o valor que o painel tinha mandado
+        base = Decimal(((job.snapshot or {}).get("painel") or {}).get("valor") or job.valor)
+        if valor != base:
+            difs.append(f"valor no painel {_brl(valor)}, na Central {_brl(base)}")
     except _Pendente:
         pass
     doc, atual = _documento_tomador(n), ((job.snapshot or {}).get("customer") or {}).get("documento")
@@ -395,9 +436,11 @@ def desistir_notas(db: Session, ctx, pedido: dict, ids: list[str]) -> dict:
                     descartar(db, job)
                 except AcaoInvalida:
                     db.rollback()
-                    recusas[nid] = ("a nota já foi emitida: para desfazer, cancele a NFS-e na Central"
+                    nfse = job.modelo == "NFSE"
+                    recusas[nid] = (f"a nota já foi emitida: para desfazer, cancele a {'NFS-e' if nfse else 'NF-e'} na Central"
                                     if job.status == "autorizado" else
-                                    "a nota já foi enviada à Prefeitura e não dá mais para desistir; aguarde o resultado")
+                                    f"a nota já foi enviada à {'Prefeitura' if nfse else 'SEFAZ'} e não dá mais para "
+                                    "desistir; aguarde o resultado")
                     continue
                 job.snapshot = {**job.snapshot, "painel": {**job.snapshot["painel"], "desistencia": por}}
         audit.registrar(db, "painel.desistencia", tenant_id=ctx.tenant_id, user_id=ctx.user.id, ip=ctx.ip,
@@ -445,8 +488,9 @@ def _nota_do_pedido(db: Session, ctx, pedido: dict, n: dict, comp: dt.date, cliq
                                 detalhes={"pedido": pid, "nota": nid, "diferencas": difs})
                 db.flush()
                 job, _ = _job_da_nota(db, ctx.tenant_id, n, comp, pid)
-            job = _criar(db, ctx, pedido, n, comp, issuer, cust,
-                         job if job is not None and not _descartada(job) else None)
+            criar = _criar_venda if n.get("tipo") == "vendas" else _criar
+            job = criar(db, ctx, pedido, n, comp, issuer, cust,
+                        job if job is not None and not _descartada(job) else None)
     if job.origem != ORIGEM:
         _acompanhar_outro(db, ctx, job, nid, comp, pid)
     return job
@@ -468,8 +512,8 @@ def processar_pedido(db: Session, ctx, pedido: dict, *, clique_novo: bool = Fals
             res |= consultar_pedido(db, ctx, pedido | {"notas": [n]})
             continue
         try:
-            if n.get("tipo") != "servicos":
-                raise _Pendente("NF-e de venda ainda não sai automaticamente pelo painel: emita pela Central")
+            if n.get("tipo") not in ("servicos", "vendas"):
+                raise _Pendente("este tipo de nota ainda não sai pelo painel (só serviços e vendas): emita pela Central")
             comp = _competencia(pedido.get("comp"))
             job = _nota_do_pedido(db, ctx, pedido, n, comp, clique_novo)
             db.commit()
@@ -508,7 +552,7 @@ ROTULO = {"emitida": "emitida", "emitindo": "em emissão", "aprovacao": "aguarda
 def _texto(r: dict) -> str:
     v = f" ({_brl(r['valor'])})" if r.get("valor") not in (None, "") else ""
     if r["st"] == "emitida":
-        return (f"{r['empresa']}: NFS-e nº {r.get('numero') or '?'} emitida{v}"
+        return (f"{r['empresa']}: {r.get('documento') or 'NFS-e'} nº {r.get('numero') or '?'} emitida{v}"
                 + (f" — {r['motivo']}" if r.get("motivo") else ""))
     if r["st"] == "emitindo":
         return f"{r['empresa']}: enviada para emissão{v}" + (f" — {r['motivo']}" if r.get("motivo") else "")

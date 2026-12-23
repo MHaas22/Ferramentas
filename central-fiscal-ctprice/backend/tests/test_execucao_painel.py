@@ -127,7 +127,7 @@ def test_varios_servicos_sem_indicacao_pede_escolha_e_trocar_servico_libera(db):
 def test_venda_emissor_desconhecido_e_nota_ja_feita_por_outro_caminho(db):
     cen = criar_cenario(db, "Empresa A", EMISSOR)
     ctx = _ctx(db, cen)
-    assert ep.processar_pedido(db, ctx, _pedido(tipo="vendas"))["pd-nf-teste1"]["st"] == "pendente"
+    assert ep.processar_pedido(db, ctx, _pedido(tipo="maquinas"))["pd-nf-teste1"]["st"] == "pendente"  # venda: test_venda_painel
     r = ep.processar_pedido(db, ctx, _pedido(cnpj="11444777000161"))["pd-nf-teste1"]
     assert r["st"] == "pendente" and "não cadastrado" in r["motivo"]
     # nota avulsa do mesmo emissor e tomador na competência: o painel acompanha essa, não cria outra

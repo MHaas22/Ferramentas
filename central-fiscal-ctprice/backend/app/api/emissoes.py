@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..deps import Ctx, tenant_ctx
 from ..models import Customer, EmailJob, EmissionJob, FiscalDocument, FiscalEvent, Issuer, ServiceProfile, Tenant, utcnow
-from ..services import audit, fila_emissao_pdf, storage
+from ..services import audit, fila_emissao_pdf, programacao_dfe, storage, venda_painel
 from ..services.dps import DpsInvalida, leiaute, montar_dps, serializar, validar_snapshot
 from ..services.emission import (
     AcaoInvalida, aprovar, conferir, descartar, enfileirar_email, montar_snapshot, reenviar_mesma_dps, reprocessar, reprogramar, tz,
@@ -31,7 +31,7 @@ def _job_out(db: Session, j: EmissionJob, completo: bool = False) -> dict:
     d["tomador_documento"] = sn.get("customer", {}).get("documento") or sn.get("customer", {}).get("nif")
     d["emissor"] = sn.get("issuer", {}).get("razao_social")
     d["descricao"] = sn.get("descricao")
-    d["modelo_nome"] = "NFS-e" if j.modelo == "NFSE" else sn.get("descricao", "").split(" programada")[0]
+    d["modelo_nome"] = programacao_dfe.nome(j.modelo)
     if j.document_id and j.modelo != "NFSE":
         from ..models_fiscal import DfeDocument
         dd = db.get(DfeDocument, j.document_id)
@@ -196,6 +196,18 @@ def ac_trocar_servico(jid: uuid.UUID, body: TrocarServicoIn, ctx: Ctx = Depends(
                       db: Session = Depends(get_db)):
     from ..services.emission import trocar_servico
     return _acao(db, ctx, jid, lambda j: trocar_servico(db, j, body.service_profile_id), "servico_trocado")
+
+
+class AjustarVendaIn(BaseModel):
+    product_id: uuid.UUID
+    meio: str = Field(pattern=r"^\d{2}$")
+
+
+@router.post("/emissoes/{jid}/ajustar-venda")
+def ac_ajustar_venda(jid: uuid.UUID, body: AjustarVendaIn, ctx: Ctx = Depends(tenant_ctx("fiscal")),
+                     db: Session = Depends(get_db)):
+    """Venda do painel: escolhe o produto e a forma de pagamento; a NF-e é refeita e volta para aprovação."""
+    return _acao(db, ctx, jid, lambda j: venda_painel.ajustar(db, j, body.product_id, body.meio), "venda_ajustada")
 
 
 @router.post("/emissoes/{jid}/reenviar-mesma-dps")
