@@ -502,6 +502,8 @@ def _transmitir(db: Session, job: EmissionJob, client_factory: ClientFactory | N
         _bloquear(db, job, f"Certificado: {e}", doc)
         return job
 
+    if doc is None and _cep_segura_a_nota(db, job):
+        return job
     if doc is None:
         try:
             doc = preparar_documento(db, job, issuer, mat)
@@ -543,6 +545,26 @@ def _transmitir(db: Session, job: EmissionJob, client_factory: ClientFactory | N
         return job
     aplicar_resultado(db, job, doc, res, client, agora)
     return job
+
+
+def _cep_segura_a_nota(db: Session, job: EmissionJob) -> bool:
+    """Confere o CEP do tomador antes de montar a DPS. True: a nota ficou bloqueada com o aviso (uma vez só por
+    CEP: reprocessada e aprovada sem corrigir, segue como está e a SEFIN decide)."""
+    from . import cep_tomador
+    cliente = job.snapshot.get("customer") or {}
+    cust = db.get(Customer, job.customer_id) if job.customer_id else None
+    if (not cep_tomador.deve_conferir(job.ambiente) or cust is None or job.snapshot.get("cep_avisado") == cliente.get("cep")
+            or any(cliente.get(k) != getattr(cust, k) for k in ("cep", "municipio_ibge", "logradouro", "bairro"))):
+        return False  # endereço da nota diferente do cadastro: não mistura os dois
+    novo, aviso = cep_tomador.conferir(db, cust)
+    if novo:
+        job.snapshot = job.snapshot | {"customer": cliente | {"cep": novo}}
+        db.commit()
+    if not aviso:
+        return False
+    job.snapshot = job.snapshot | {"cep_avisado": cliente["cep"]}
+    _bloquear(db, job, aviso)
+    return True
 
 
 def _marcar_incerto(db: Session, job: EmissionJob, doc: FiscalDocument, motivo: str, agora: dt.datetime | None = None):
@@ -1257,8 +1279,10 @@ def reprocessar(db: Session, job: EmissionJob) -> dict:
     issuer, cust, serv, valor, desc, data_em = _dados_atuais(db, job)
     correcoes = correcao_emissor + corrigir_formatacao(db, issuer, cust) + corrigir_cadastro(db, issuer, serv)
     db.flush()
-    painel = (job.snapshot or {}).get("painel")
+    painel, cep_avisado = (job.snapshot or {}).get("painel"), (job.snapshot or {}).get("cep_avisado")
     job.snapshot = montar_snapshot(issuer, cust, serv, valor, job.competencia, data_em, desc)
+    if cep_avisado:
+        job.snapshot["cep_avisado"] = cep_avisado
     if painel:  # nota executada no painel #9_0: a marca é o que impede a rotina de criar a nota de novo
         job.snapshot["painel"] = painel
     job.valor = Decimal(valor)
