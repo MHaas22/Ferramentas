@@ -63,6 +63,15 @@ class Settings(BaseSettings):
     prefeitura_cg_timeout_s: int = 90
     # Série só da Central: 00001 é do emissor web e 10001 já foi usada por outro programa
     prefeitura_cg_serie: str = "20001"
+    # Prefeitura de Guarulhos/SP: emissor próprio (GissOnline), services/guarulhos.py. Desligado, nada muda.
+    guarulhos_homologacao_habilitada: bool = False
+    guarulhos_producao_habilitada: bool = False
+    guarulhos_somente_cnpjs: str = ""  # piloto: só estes CNPJs (separados por vírgula); vazio = todas as de Guarulhos
+    guarulhos_url_homologacao: str = "https://v2-ws-homologacao.giss.com.br/service-ws/nf/nfse-ws"
+    guarulhos_url_producao: str = "https://ws-guarulhos.giss.com.br/service-ws/nf/nfse-ws"
+    guarulhos_timeout_s: int = 90
+    guarulhos_serie: str = "20001"  # série do RPS só da Central
+    guarulhos_xsd_dir: Path | None = None  # vazio = XSD_DIR/referencia/nfse-guarulhos
     # Pasta com os XSD oficiais baixados manualmente do portal gov.br/nfse
     xsd_dir: Path = Path("./xsd")
     xsd_arquivo_dps: str = "DPS_v1.01.xsd"

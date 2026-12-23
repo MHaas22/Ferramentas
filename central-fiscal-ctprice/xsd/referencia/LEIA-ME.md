@@ -21,6 +21,8 @@ commit indicado abaixo. Conferir os hashes de `SHA256SUMS` com o pacote oficial 
 | `cte/` | PL_CTe_400_NT2026.004 RTC_1.00 — dfe-portal.svrs | 16/10/2026 |
 | `mdfe/` | PL_MDFe_300b_NT012025 — dfe-portal.svrs | 25/04/2026 |
 
+| `nfse-guarulhos/` | "Schemas XSD - Serviços Prestados" v2.04 do GissOnline, baixado da página da prefeitura de Guarulhos em 23/12/2026. **Exceção: esta pasta é usada pela aplicação** para conferir o RPS antes do envio (`GUARULHOS_XSD_DIR` troca o lugar) | 01/10/2026 |
+
 Atenção: em 28/11/2026 a página "Documentação Atual" (produção) do gov.br/nfse lista o pacote
 `esquemas-xsd-v1.01-20260209.zip`; a pasta `nfse/` acima corresponde ao pacote mais novo da produção restrita.
 nfelib commit: d1b0fbe90facd2395503d1d7407cb4dbb742374d (Thu Nov 5 19:07:28 2026 -0300)

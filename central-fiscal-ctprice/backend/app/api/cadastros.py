@@ -405,6 +405,8 @@ class ServiceIn(BaseModel):
     descricao: str = Field(min_length=2, max_length=2000)
     codigo_trib_nacional: str | None = Field(None, pattern=r"^\d{6}$")
     codigo_trib_municipal: str | None = Field(None, pattern=r"^\d{3}$", description="cTribMun: exatamente 3 dígitos (XSD)")
+    codigo_servico_prefeitura: str | None = Field(None, pattern=r"^\d{4,20}$", description="Código do serviço no web "
+                                                  "service da prefeitura (Guarulhos: CNAE + 2 dígitos)")
     nbs: str | None = Field(None, pattern=r"^\d{9}$")
     municipio_incidencia_ibge: str | None = Field(None, pattern=r"^\d{7}$")
     trib_issqn: str = Field("1", pattern=r"^[1-4]$")

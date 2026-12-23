@@ -14,6 +14,8 @@ python -m app.cli painel-execucao ARQ.json → fila de execuções do painel #9_
                                            e devolve os pedidos que mudaram, para gravar de volta no painel
 python -m app.cli teste-prefeitura-cg CNPJ → monta e confere uma DPS de R$ 10 para a HOMOLOGAÇÃO da prefeitura de
                                            Campo Grande (sem valor fiscal); só envia com --enviar
+python -m app.cli conferir-guarulhos CNPJ → confere cadastro, certificado e assinatura com a prefeitura de Guarulhos, só com
+                                           consulta (não emite); --homologacao --enviar manda um RPS de teste
 """
 from __future__ import annotations
 
@@ -271,10 +273,54 @@ def teste_prefeitura_cg():
         print("Consulta pela DPS:", c.consultar_dps(ident))
 
 
+def conferir_guarulhos():
+    """Confere cadastro, certificado e assinatura com a prefeitura de Guarulhos SEM emitir: monta um RPS de R$ 10, valida
+    no XSD e consulta (só leitura) um RPS que não existe. Com --homologacao --enviar, manda o RPS de teste à homologação."""
+    import time
+
+    from .models import Customer, Issuer, ServiceProfile
+    from .services import emission, guarulhos
+    from .services.dps import id_dps, serializar
+    if len(sys.argv) < 3:
+        sys.exit("uso: python -m app.cli conferir-guarulhos <CNPJ> [--homologacao [--enviar]]")
+    amb = "homologacao" if "--homologacao" in sys.argv else "producao"
+    with session_scope() as db:
+        db.execute(text("set transaction read only"))
+        i = db.scalar(select(Issuer).where(Issuer.cnpj == sys.argv[2]))
+        serv = i and db.scalar(select(ServiceProfile).where(ServiceProfile.issuer_id == i.id, ServiceProfile.ativo.is_(True)).limit(1))
+        cust = i and db.scalar(select(Customer).where(Customer.issuer_id == i.id).limit(1))
+        if not (serv and cust):
+            sys.exit("Emissor não encontrado, ou sem serviço e tomador cadastrados")
+        hoje = emission.utcnow().astimezone(emission.tz()).date()
+        sn = emission.montar_snapshot(i, cust, serv, Decimal("10"), hoje.replace(day=1), hoje, "TESTE DE HOMOLOGACAO SEM VALOR FISCAL")
+        falta = guarulhos.pendencias(sn["issuer"], sn["service"])
+        if falta:
+            sys.exit("Cadastro incompleto:\n- " + "\n- ".join(falta))
+        mat = emission.material_certificado(db, i, "producao")
+        serie, numero = get_settings().guarulhos_serie, int(time.time())
+        xml, ref = guarulhos.montar_rps(sn, serie=serie, numero=numero, emissao=hoje)
+        xml = emission.assinar(xml, ref, mat, prefeitura=True)
+        erros = guarulhos.validar_xsd(xml)
+        if erros:
+            sys.exit("O RPS não passou no XSD:\n- " + "\n- ".join(erros))
+        print(f"RPS válido no XSD da prefeitura (serviço {serv.codigo_trib_nacional}, código {serv.codigo_servico_prefeitura})")
+        c = guarulhos.GuarulhosHttp(amb, mat.cert_pem, mat.key_pem, mat.chain_pem, prestador=sn["issuer"])
+        if amb == "homologacao" and "--enviar" in sys.argv:
+            r = c.enviar_dps(serializar(xml))
+            print(f"Resposta da homologação: {r.tipo}; NFS-e {r.numero_nfse or '-'}")
+            for m in r.mensagens:
+                print(f"- {m['codigo']}: {m['descricao']}")
+        q = c.consultar_dps(id_dps(i.municipio_ibge, "CNPJ", i.cnpj, serie, numero))
+        print(f"Consulta em {amb}: {q.situacao} {q.detalhe or ''}".rstrip())
+        if q.situacao == "nao_encontrada":
+            print("Certificado, inscrição municipal e assinatura aceitos pela prefeitura")
+
+
 if __name__ == "__main__":
     cmds = {"gerar-chave": gerar_chave, "bootstrap": bootstrap, "demo": demo, "ciclo": ciclo, "saude": saude, "verificar-hashes": verificar_hashes,
             "registrar-xsd": registrar_xsd, "catalogo": sincronizar_catalogo, "painel-notas": painel_notas,
-            "painel-execucao": painel_execucao, "teste-prefeitura-cg": teste_prefeitura_cg}
+            "painel-execucao": painel_execucao, "teste-prefeitura-cg": teste_prefeitura_cg,
+            "conferir-guarulhos": conferir_guarulhos}
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:
         sys.exit(__doc__)
     cmds[sys.argv[1]]()

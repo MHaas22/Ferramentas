@@ -106,7 +106,7 @@ def _endereco(parent, c: dict):
     _sub(end, "xBairro", c.get("bairro") or "")
 
 
-CAMPO_GRANDE = "5002704"
+CAMPO_GRANDE, GUARULHOS = "5002704", "3518800"
 
 
 def pela_prefeitura(em: dict, ambiente: str) -> bool:
@@ -117,6 +117,14 @@ def pela_prefeitura(em: dict, ambiente: str) -> bool:
         return False
     so = {_doc(c) for c in s.prefeitura_cg_somente_cnpjs.split(",") if c.strip()}
     return not so or _doc(em.get("cnpj")) in so
+
+
+def por_guarulhos(em: dict, ambiente: str) -> bool:
+    """A nota deste emissor vai para o web service da prefeitura de Guarulhos (services/guarulhos.py)?"""
+    s = get_settings()
+    ligado = {"producao": s.guarulhos_producao_habilitada, "homologacao": s.guarulhos_homologacao_habilitada}
+    so = {_doc(c) for c in s.guarulhos_somente_cnpjs.split(",") if c.strip()}
+    return bool(ligado.get(ambiente)) and em.get("municipio_ibge") == GUARULHOS and (not so or _doc(em.get("cnpj")) in so)
 
 
 LEIAUTES = ("nt009", "v101")
@@ -286,8 +294,10 @@ MEI = "2"  # opSimpNac: 1 não optante, 2 MEI, 3 ME/EPP
 
 def validar_para(sn: dict, ambiente: str) -> list[str]:
     """Pendências do snapshot no canal e no leiaute em que a nota deste emissor sai."""
-    pref = pela_prefeitura(sn.get("issuer") or {}, ambiente)
-    return validar_snapshot(sn, leiaute_dps="v101" if pref else leiaute(ambiente), prefeitura=pref)
+    em = sn.get("issuer") or {}
+    pref = pela_prefeitura(em, ambiente)
+    gru = por_guarulhos(em, ambiente)
+    return validar_snapshot(sn, leiaute_dps="v101" if pref or gru else leiaute(ambiente), prefeitura=pref, guarulhos=gru)
 
 
 def _pendencias_prefeitura(em: dict, sv: dict) -> list[str]:
@@ -304,7 +314,8 @@ def _pendencias_prefeitura(em: dict, sv: dict) -> list[str]:
     return e
 
 
-def validar_snapshot(sn: dict, *, leiaute_dps: str = "nt009", prefeitura: bool = False) -> list[str]:
+def validar_snapshot(sn: dict, *, leiaute_dps: str = "nt009", prefeitura: bool = False,
+                     guarulhos: bool = False) -> list[str]:
     e: list[str] = []
     em, to, sv = sn.get("issuer", {}), sn.get("customer", {}), sn.get("service", {})
     ib = sv.get("ibs_cbs") or {}
@@ -321,7 +332,10 @@ def validar_snapshot(sn: dict, *, leiaute_dps: str = "nt009", prefeitura: bool =
             e.append("ME/EPP do Simples Nacional: informe o regime de apuração (regApTribSN) no emissor")
         if em.get("p_tot_trib_sn") in (None, ""):
             e.append("ME/EPP do Simples Nacional: informe o % aproximado dos tributos do Simples (pTotTribSN) no emissor")
-    if prefeitura:
+    if guarulhos:
+        from .guarulhos import pendencias
+        e += pendencias(em, sv)
+    elif prefeitura:
         e += _pendencias_prefeitura(em, sv)
     elif em.get("op_simples_nacional") == "1":
         faltam = [n for n, k in _TOT_TRIB if em.get(k) in (None, "")]
@@ -347,7 +361,7 @@ def validar_snapshot(sn: dict, *, leiaute_dps: str = "nt009", prefeitura: bool =
         e += amarracao.verificar(sv.get("codigo_trib_nacional"), ctm or None, sv.get("nbs") or None,
                                  sv.get("codigos_municipais"))
     from ..fiscal import regras_dps  # regras de negócio do Anexo I que dependem do regime e das partes
-    e += regras_dps.verificar(sn, convenio_ativo=_convenio(prefeitura))
+    e += regras_dps.verificar(sn, convenio_ativo=_convenio(prefeitura or guarulhos))
     cod = sv.get("codigo_trib_nacional") or ""
     if not (cod.isdigit() and len(cod) == 6):
         e.append("Código de tributação nacional (cTribNac) deve ter 6 dígitos — preencha no perfil de serviço")

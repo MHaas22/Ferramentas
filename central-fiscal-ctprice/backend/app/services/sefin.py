@@ -55,6 +55,11 @@ class Consulta:
     situacao: str  # encontrada | nao_encontrada | erro
     chave_acesso: str | None = None
     detalhe: str | None = None
+    # canal que acha a nota antes da chave nacional (Guarulhos)
+    numero_nfse: str | None = None
+    valor: Decimal | None = None
+    tomador: str | None = None
+    xml_nfse: bytes | None = None
 
 
 @dataclass

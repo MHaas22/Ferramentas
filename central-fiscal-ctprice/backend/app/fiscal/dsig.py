@@ -46,18 +46,26 @@ def _cert_b64(cert_pem: bytes) -> str:
 
 def assinar(elemento_assinado, key_pem: bytes, cert_pem: bytes, alg: str = "sha1", exclusivo: bool = False):
     """Assina `elemento_assinado` (que tem atributo Id) e anexa <Signature> ao elemento pai."""
-    sig_alg, dig_alg, hfn, hcls = ALG[alg]
-    c14n_uri = EXC_C14N if exclusivo else C14N
     ident = elemento_assinado.get("Id")
     if not ident:
         raise ValueError("Elemento sem atributo Id")
-    digest = base64.b64encode(hfn(_c14n(elemento_assinado, exclusivo)).digest()).decode()
-    pai = elemento_assinado.getparent()
+    return _anexar(elemento_assinado.getparent(), elemento_assinado, "#" + ident, key_pem, cert_pem, alg, exclusivo)
+
+
+def assinar_documento(raiz, key_pem: bytes, cert_pem: bytes, alg: str = "sha1", exclusivo: bool = False):
+    """Assina a mensagem inteira (URI vazia) e põe a <Signature> como último filho da raiz."""
+    return _anexar(raiz, raiz, "", key_pem, cert_pem, alg, exclusivo)
+
+
+def _anexar(pai, alvo, uri: str, key_pem: bytes, cert_pem: bytes, alg: str, exclusivo: bool):
+    sig_alg, dig_alg, hfn, hcls = ALG[alg]
+    c14n_uri = EXC_C14N if exclusivo else C14N
+    digest = base64.b64encode(hfn(_c14n(alvo, exclusivo)).digest()).decode()
     sig = etree.SubElement(pai, f"{{{DS}}}Signature", nsmap={None: DS})
     si = etree.SubElement(sig, f"{{{DS}}}SignedInfo")
     etree.SubElement(si, f"{{{DS}}}CanonicalizationMethod", Algorithm=c14n_uri)
     etree.SubElement(si, f"{{{DS}}}SignatureMethod", Algorithm=sig_alg)
-    ref = etree.SubElement(si, f"{{{DS}}}Reference", URI="#" + ident)
+    ref = etree.SubElement(si, f"{{{DS}}}Reference", URI=uri)
     tr = etree.SubElement(ref, f"{{{DS}}}Transforms")
     etree.SubElement(tr, f"{{{DS}}}Transform", Algorithm=DS + "enveloped-signature")
     etree.SubElement(tr, f"{{{DS}}}Transform", Algorithm=c14n_uri)
@@ -81,7 +89,14 @@ def verificar(raiz, cert_pem: bytes | None = None) -> x509.Certificate:
     si = sig.find(f"{{{DS}}}SignedInfo")
     ref = si.find(f"{{{DS}}}Reference")
     uri = ref.get("URI", "")[1:]
-    alvo = raiz.xpath("//*[@Id=$i]", i=uri)
+    if uri:
+        alvo = raiz.xpath("//*[@Id=$i]", i=uri)
+    else:  # mensagem inteira, sem a própria assinatura
+        copia = copy.deepcopy(raiz)
+        s = copia.find(f"{{{DS}}}Signature")
+        alvo = [copia] if s is not None else []
+        if alvo:
+            copia.remove(s)
     if not alvo:
         raise AssinaturaInvalida("Elemento referenciado não encontrado")
     exc_si = si.find(f"{{{DS}}}CanonicalizationMethod").get("Algorithm", "").startswith(EXC_C14N)
