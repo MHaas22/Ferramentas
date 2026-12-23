@@ -95,16 +95,18 @@ def verificar_uso(info: CertInfo, cnpj_emissor: str, agora: dt.datetime | None =
         raise CertificadoInvalido("O CNPJ do certificado não pertence ao emissor (raiz diferente).")
 
 
-def assinar(xml: etree._Element, ref_id: str, mat: CertMaterial) -> etree._Element:
+def assinar(xml: etree._Element, ref_id: str, mat: CertMaterial, *, prefeitura: bool = False) -> etree._Element:
     """Assina DPS/pedRegEvento no perfil aceito pela SEFIN Nacional: C14N exclusiva, enveloped + exc-c14n,
     KeyInfo só com o certificado final, Signature sem prefixo logo após o elemento assinado.
-    Algoritmo configurável (NFSE_ASSINATURA_ALGORITMO, padrão sha256)."""
+    Algoritmo configurável (NFSE_ASSINATURA_ALGORITMO, padrão sha256).
+    prefeitura: perfil do emissor de Campo Grande (manual V7, item 4): RSA-SHA1 com C14N inclusiva."""
     from ..config import get_settings
     from ..fiscal import dsig
     alvo = xml.find(f".//*[@Id='{ref_id}']")
     if alvo is None:
         raise ValueError(f"Elemento com Id {ref_id} não encontrado")
-    dsig.assinar(alvo, mat.key_pem, mat.cert_pem, alg=get_settings().nfse_assinatura_algoritmo, exclusivo=True)
+    dsig.assinar(alvo, mat.key_pem, mat.cert_pem, 
+                 alg="sha1" if prefeitura else get_settings().nfse_assinatura_algoritmo, exclusivo=not prefeitura)
     return xml
 
 

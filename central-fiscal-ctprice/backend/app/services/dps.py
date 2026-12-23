@@ -106,6 +106,19 @@ def _endereco(parent, c: dict):
     _sub(end, "xBairro", c.get("bairro") or "")
 
 
+CAMPO_GRANDE = "5002704"
+
+
+def pela_prefeitura(em: dict, ambiente: str) -> bool:
+    """A nota deste emissor vai para o emissor da prefeitura (services/prefeitura_cg.py), e não para a SEFIN Nacional?"""
+    s = get_settings()
+    ligado = {"producao": s.prefeitura_cg_producao_habilitada, "homologacao": s.prefeitura_cg_homologacao_habilitada}
+    if not ligado.get(ambiente) or em.get("municipio_ibge") != CAMPO_GRANDE or em.get("op_simples_nacional") != "1":
+        return False
+    so = {_doc(c) for c in s.prefeitura_cg_somente_cnpjs.split(",") if c.strip()}
+    return not so or _doc(em.get("cnpj")) in so
+
+
 LEIAUTES = ("nt009", "v101")
 
 
@@ -116,15 +129,17 @@ def leiaute(ambiente: str) -> str:
 
 
 def montar_dps(snapshot: dict, *, ambiente: str, serie: str, numero: int, dh_emissao: dt.datetime,
-               leiaute_dps: str | None = None) -> tuple[etree._Element, str]:
+               leiaute_dps: str | None = None, prefeitura: bool | None = None) -> tuple[etree._Element, str]:
     """Gera o XML (não assinado) da DPS a partir do snapshot fiscal do job.
 
     leiaute_dps: "nt009" (produção restrita desde 24/11/2026) ou "v101" (produção, pacote 20260209).
-    Omitido, vem da configuração do ambiente."""
-    lt = leiaute_dps or leiaute(ambiente)
+    Omitido, vem da configuração do ambiente. prefeitura: DPS para o emissor de Campo Grande (omitido, decide pelo
+    emissor); ele usa o leiaute v101 nos dois ambientes."""
+    pref = pela_prefeitura(snapshot.get("issuer") or {}, ambiente) if prefeitura is None else prefeitura
+    lt = "v101" if pref else leiaute_dps or leiaute(ambiente)
     if lt not in LEIAUTES:
         raise DpsInvalida([f"Leiaute de DPS desconhecido: {lt}"])
-    erros = validar_snapshot(snapshot, leiaute_dps=lt)
+    erros = validar_snapshot(snapshot, leiaute_dps=lt, prefeitura=pref)
     if erros:
         raise DpsInvalida(erros)
     s = get_settings()
@@ -148,7 +163,7 @@ def montar_dps(snapshot: dict, *, ambiente: str, serie: str, numero: int, dh_emi
 
     prest = _sub(inf, "prest")
     _sub(prest, "CNPJ", _doc(em["cnpj"]))
-    if em.get("enviar_im_prestador"):  # E0120: IM só quando há informações complementares no CNC NFS-e
+    if em.get("enviar_im_prestador") or pref:  # E0120: IM só quando há informações complementares no CNC NFS-e
         _opt(prest, "IM", em.get("inscricao_municipal"))
     _opt(prest, "fone", _fone(em.get("telefone")))
     _opt(prest, "email", em.get("email"))
@@ -196,13 +211,13 @@ def montar_dps(snapshot: dict, *, ambiente: str, serie: str, numero: int, dh_emi
     _sub(tm, "tribISSQN", sv.get("trib_issqn") or "1")
     _sub(tm, "tpRetISSQN", "2" if sv.get("iss_retido") else "1")
     from ..fiscal.regras_dps import aliquota_permitida
-    if sv.get("aliquota_iss") not in (None, "") and aliquota_permitida(em, sv, get_settings().nfse_convenio_municipal_ativo):
+    if sv.get("aliquota_iss") not in (None, "") and aliquota_permitida(em, sv, _convenio(pref)):
         _sub(tm, "pAliq", str(Decimal(sv["aliquota_iss"]).quantize(Decimal("0.01"))))
     _trib_federal(trib, sv.get("retencoes") or {})
     tot = _sub(trib, "totTrib")
     if em["op_simples_nacional"] == "3":  # ME/EPP: percentual do Simples (indTotTrib é rejeitado, E0712)
         _sub(tot, "pTotTribSN", str(Decimal(em["p_tot_trib_sn"]).quantize(Decimal("0.01"))))
-    elif em["op_simples_nacional"] == "1":  # não optante: % por esfera (indTotTrib é rejeitado, E0713)
+    elif em["op_simples_nacional"] == "1" and not (pref and _sem_tot_trib(em)):  # não optante: % por esfera (indTotTrib é rejeitado, E0713)
         pt = _sub(tot, "pTotTrib")
         for tag, k in (("pTotTribFed", "p_tot_trib_fed"), ("pTotTribEst", "p_tot_trib_est"),
                        ("pTotTribMun", "p_tot_trib_mun")):
@@ -254,10 +269,42 @@ def _ibs_cbs(inf, d: dict, lt: str) -> None:
 
 
 
+_TOT_TRIB = (("federal", "p_tot_trib_fed"), ("estadual", "p_tot_trib_est"), ("municipal", "p_tot_trib_mun"))
+
+
+def _sem_tot_trib(em: dict) -> bool:
+    return any(em.get(k) in (None, "") for _, k in _TOT_TRIB)
+
+
+def _convenio(prefeitura: bool) -> bool:
+    """No emissor próprio do município a alíquota do ISS vai na DPS, como no município sem convênio ativo."""
+    return False if prefeitura else get_settings().nfse_convenio_municipal_ativo
+
+
 MEI = "2"  # opSimpNac: 1 não optante, 2 MEI, 3 ME/EPP
 
 
-def validar_snapshot(sn: dict, *, leiaute_dps: str = "nt009") -> list[str]:
+def validar_para(sn: dict, ambiente: str) -> list[str]:
+    """Pendências do snapshot no canal e no leiaute em que a nota deste emissor sai."""
+    pref = pela_prefeitura(sn.get("issuer") or {}, ambiente)
+    return validar_snapshot(sn, leiaute_dps="v101" if pref else leiaute(ambiente), prefeitura=pref)
+
+
+def _pendencias_prefeitura(em: dict, sv: dict) -> list[str]:
+    """O que o emissor de Campo Grande exige do não optante, além do que a SEFIN pede."""
+    e = []
+    if not em.get("inscricao_municipal"):
+        e.append("Prefeitura de Campo Grande: informe a inscrição municipal no emissor")
+    if not sv.get("nbs"):
+        e.append("Prefeitura de Campo Grande: informe a NBS no perfil de serviço")
+    ib = sv.get("ibs_cbs") or {}
+    if not (ib.get("CST") and ib.get("cClassTrib")):
+        e.append("Prefeitura de Campo Grande: empresa fora do Simples precisa de IBS/CBS (CST, cClassTrib e cIndOp) "
+                 "no perfil de serviço")
+    return e
+
+
+def validar_snapshot(sn: dict, *, leiaute_dps: str = "nt009", prefeitura: bool = False) -> list[str]:
     e: list[str] = []
     em, to, sv = sn.get("issuer", {}), sn.get("customer", {}), sn.get("service", {})
     ib = sv.get("ibs_cbs") or {}
@@ -274,9 +321,10 @@ def validar_snapshot(sn: dict, *, leiaute_dps: str = "nt009") -> list[str]:
             e.append("ME/EPP do Simples Nacional: informe o regime de apuração (regApTribSN) no emissor")
         if em.get("p_tot_trib_sn") in (None, ""):
             e.append("ME/EPP do Simples Nacional: informe o % aproximado dos tributos do Simples (pTotTribSN) no emissor")
-    if em.get("op_simples_nacional") == "1":
-        faltam = [n for n, k in (("federal", "p_tot_trib_fed"), ("estadual", "p_tot_trib_est"),
-                                 ("municipal", "p_tot_trib_mun")) if em.get(k) in (None, "")]
+    if prefeitura:
+        e += _pendencias_prefeitura(em, sv)
+    elif em.get("op_simples_nacional") == "1":
+        faltam = [n for n, k in _TOT_TRIB if em.get(k) in (None, "")]
         if faltam:
             e.append("E0713: emissor não optante do Simples: informe no emissor o % aproximado dos tributos "
                      f"(pTotTrib) {', '.join(faltam)}")
@@ -299,7 +347,7 @@ def validar_snapshot(sn: dict, *, leiaute_dps: str = "nt009") -> list[str]:
         e += amarracao.verificar(sv.get("codigo_trib_nacional"), ctm or None, sv.get("nbs") or None,
                                  sv.get("codigos_municipais"))
     from ..fiscal import regras_dps  # regras de negócio do Anexo I que dependem do regime e das partes
-    e += regras_dps.verificar(sn, convenio_ativo=get_settings().nfse_convenio_municipal_ativo)
+    e += regras_dps.verificar(sn, convenio_ativo=_convenio(prefeitura))
     cod = sv.get("codigo_trib_nacional") or ""
     if not (cod.isdigit() and len(cod) == 6):
         e.append("Código de tributação nacional (cTribNac) deve ter 6 dígitos — preencha no perfil de serviço")

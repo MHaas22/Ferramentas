@@ -39,7 +39,7 @@ from ..models import AuditLog, Certificate, Customer, EmissionJob, FiscalDocumen
 from ..models_fiscal import DfeDocument
 from ..security import limpar_documento
 from . import audit, venda_painel
-from .dps import leiaute, validar_snapshot
+from .dps import validar_para
 from .emission import (
     DESCARTADO, AcaoInvalida, descartar, montar_snapshot, recusa_do_municipio, travar_competencia, travas, tz,
 )
@@ -316,7 +316,7 @@ def _criar(db: Session, ctx, pedido: dict, n: dict, comp: dt.date, issuer: Issue
                       snapshot=snap, valor=valor, criado_por=ctx.user.id)
     db.add(job)
     db.flush()
-    erros = validar_snapshot(snap, leiaute_dps=leiaute(issuer.ambiente))
+    erros = validar_para(snap, issuer.ambiente)
     bloqueio = ("Cadastro incompleto: " + "; ".join(erros)) if erros else _certificado_ok(db, issuer)
     if not bloqueio:
         job.aprovado_por = ctx.user.id  # só para conferir as travas; se algo pedir aprovação, é desfeito abaixo

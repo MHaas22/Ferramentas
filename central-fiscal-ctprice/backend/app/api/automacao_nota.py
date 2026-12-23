@@ -785,7 +785,7 @@ def _ie_nfe(d: dict, dest: dict, tipo: str | None, existente: Customer | None, l
 
 
 def _nota_teste_nfse(db, em: Issuer, c: Customer | None, ctxo: dict, d: dict, lista: _Lista):
-    from ..services.dps import leiaute, validar_snapshot
+    from ..services.dps import validar_para
     from ..services.emission import montar_snapshot
     from .automacao import _hoje
     s = ctxo.get("servico")
@@ -795,7 +795,7 @@ def _nota_teste_nfse(db, em: Issuer, c: Customer | None, ctxo: dict, d: dict, li
     valor = _dec(d.get("valor"))
     desc = (d.get("programacao") or {}).get("descricao_complementar")
     sn = montar_snapshot(em, c, s, valor, hoje.replace(day=1), hoje, desc)
-    erros = validar_snapshot(sn, leiaute_dps=leiaute("producao"))
+    erros = validar_para(sn, "producao")
     for e in erros:
         origem = "tomador" in e.lower() or "e0235" in e.lower()
         lista.falta("nota_teste", f"Nota de teste: {e}", quem="origem" if origem else "central",

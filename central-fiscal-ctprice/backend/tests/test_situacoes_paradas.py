@@ -195,7 +195,7 @@ def test_programacao_com_erro_nao_impede_as_outras(db, monkeypatch):
                         lambda i, *x, **k: 1 / 0 if i.id == a["issuer"].id else original(i, *x, **k))
     assert len(emission.agendar(db, agora=local(2026, 3, 10, 8, 5))) == 1
     monkeypatch.setattr(emission, "montar_snapshot", original)
-    monkeypatch.setattr(emission, "validar_snapshot", lambda *x, **k: ["motivo muito longo " * 60])
+    monkeypatch.setattr(emission, "validar_para", lambda *x, **k: ["motivo muito longo " * 60])
     assert len(emission.agendar(db, agora=local(2026, 3, 10, 8, 5))) == 1
     assert db.scalar(select(EmissionJob).where(EmissionJob.issuer_id == a["issuer"].id)).status == "bloqueado"
     assert b

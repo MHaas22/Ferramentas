@@ -38,7 +38,7 @@ def _pend(msg: str, onde: str, bloqueia: bool = True) -> dict:
 
 def _servicos(db: Session, i: Issuer) -> tuple[list[dict], int]:
     """NFS-e de teste (tomador fictício, sem gravar) por serviço ativo."""
-    from ..services.dps import leiaute, validar_snapshot
+    from ..services.dps import validar_para
     from ..services.emission import montar_snapshot
     tomador = Customer(tipo_documento="CPF", documento="01234567890", razao_social="CONFERENCIA",
                        municipio_ibge=i.municipio_ibge, uf=i.uf, cep="79002000", logradouro="RUA", numero="1", bairro="CENTRO")
@@ -46,7 +46,7 @@ def _servicos(db: Session, i: Issuer) -> tuple[list[dict], int]:
     hoje = utcnow().date()
     for s in db.scalars(select(ServiceProfile).where(ServiceProfile.issuer_id == i.id, ServiceProfile.ativo.is_(True))):
         sn = montar_snapshot(i, tomador, s, Decimal("100.00"), hoje.replace(day=1), hoje, None)
-        erros = [e for e in validar_snapshot(sn, leiaute_dps=leiaute("producao")) if "regApTribSN" not in e]
+        erros = [e for e in validar_para(sn, "producao") if "regApTribSN" not in e]
         if erros:
             rot = f"{s.codigo_trib_nacional[:2]}.{s.codigo_trib_nacional[2:4]}" if s.codigo_trib_nacional else s.nome
             out += [_pend(f"Serviço {rot}: {e}", ONDE_SERVICOS, bloqueia=False) for e in erros]
