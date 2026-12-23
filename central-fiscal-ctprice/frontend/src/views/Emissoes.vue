@@ -12,7 +12,7 @@ import ProgressoEmissao from '../components/ProgressoEmissao.vue'
 import StatusChip from '../components/StatusChip.vue'
 import VerNota from '../components/VerNota.vue'
 import { useEmissores } from '../comum'
-import { AMBIENTE, STATUS, brl, competenciaBR, dataHoraBR, documentoBR, paraDecimal, temNotaParaVer } from '../format'
+import { AMBIENTE, MEIOS_PAG, STATUS, brl, competenciaBR, dataHoraBR, documentoBR, paraDecimal, temNotaParaVer } from '../format'
 import { avisar, falha, pode } from '../store'
 
 const route = useRoute(), router = useRouter()
@@ -87,8 +87,8 @@ async function aprovarLote() {
 const det = ref<any>(null)
 const verNota = ref<any>(null)  // documento da nota aberta na tela
 const canc = reactive({ aberto: false, codigo_motivo: '1', motivo: '' })
-watch(sub, () => { det.value = null; canc.aberto = false; troca.aberto = false })
-async function abrir(j: any) { if (det.value?.id !== j.id) repro.value = null; try { det.value = await api.get(`/api/emissoes/${j.id}`) } catch (e) { falha(e) } }
+watch(sub, () => { det.value = null; canc.aberto = false; troca.aberto = false; venda.aberto = false })
+async function abrir(j: any) { if (det.value?.id !== j.id) { repro.value = null; venda.aberto = false } try { det.value = await api.get(`/api/emissoes/${j.id}`) } catch (e) { falha(e) } }
 const repro = ref<{ correcoes: string[]; pendencias: any[] } | null>(null)
 // Trocar serviço: nota avulsa/do painel ainda não transmitida (a do painel chega com o serviço a conferir)
 const troca = reactive<{ aberto: boolean; lista: any[]; id: string }>({ aberto: false, lista: [], id: '' })
@@ -107,7 +107,28 @@ async function trocarServico() {
     troca.aberto = false; await abrir(det.value); carregar()
   } catch (e) { falha(e) }
 }
-const ROTA_CADASTRO: Record<string, string> = { emissor: 'emissores', tomador: 'tomadores', servico: 'servicos' }
+// Venda do painel (NF-e): produto e forma de pagamento, que o painel não informa; a quantidade sai do preço do produto
+const venda = reactive<{ aberto: boolean; lista: any[]; id: string; meio: string; salvando: boolean }>({ aberto: false, lista: [], id: '', meio: '', salvando: false })
+const podeAjustarVenda = computed(() => !!det.value && det.value.modelo === '55' && det.value.origem === 'painel'
+  && (det.value.status === 'rejeitado' || (['aguardando_aprovacao', 'bloqueado'].includes(det.value.status))))
+async function abrirVenda() {
+  try {
+    const ps = await api.get('/api/produtos' + qs({ issuer_id: det.value.issuer_id }))
+    venda.lista = (ps.itens || ps).filter((p: any) => p.ativo)
+    venda.id = det.value.snapshot?.venda?.product_id || ''; venda.meio = det.value.snapshot?.venda?.meio || ''; venda.aberto = true
+  } catch (e) { falha(e) }
+}
+async function ajustarVenda() {
+  if (venda.salvando) return
+  venda.salvando = true
+  try {
+    const r = await api.post(`/api/emissoes/${det.value.id}/ajustar-venda`, { product_id: venda.id, meio: venda.meio })
+    const falta = r.status === 'bloqueado'
+    avisar(falta ? 'Venda atualizada, mas há pendências: veja o motivo.' : 'Venda atualizada. Confira e aprove.', falta ? 'erro' : 'ok')
+    venda.aberto = false; repro.value = null; await abrir(det.value); carregar()
+  } catch (e) { falha(e) } finally { venda.salvando = false }
+}
+const ROTA_CADASTRO: Record<string, string> = { emissor: 'emissores', tomador: 'tomadores', servico: 'servicos', produto: 'produtos', regra: 'regras' }
 function irCorrigir(p: any) {
   if (!ROTA_CADASTRO[p.onde]) return
   router.push({ path: '/cadastros/' + ROTA_CADASTRO[p.onde], query: p.id ? { editar: p.id } : {} })
@@ -378,6 +399,7 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
               @click="acao('enviar-email', 'E-mail na fila de envio ao tomador.')"><Icon nome="exportar" />{{ det.emails?.some((e: any) => e.status === 'enviado') ? 'Enviar de novo por e-mail' : 'Enviar por e-mail' }}</button>
       <button v-if="det.status === 'autorizado' && (det.modelo || 'NFSE') === 'NFSE' && pode.cancelar()" class="ct-btn sm perigo" @click="canc.aberto = true">Cancelar NFS-e</button>
       <button v-if="podeTrocar && pode.aprovar()" class="ct-btn sm" title="Escolhe outro serviço do emissor para esta nota; ela volta para aprovação" @click="abrirTroca">Trocar serviço</button>
+      <button v-if="podeAjustarVenda && pode.editar()" class="ct-btn sm" title="Escolhe o produto e a forma de pagamento da venda; ela volta para aprovação" @click="abrirVenda">Produto e pagamento</button>
       <button v-if="det.status === 'rejeitado' || (['rascunho', 'aguardando_aprovacao', 'bloqueado'].includes(det.status) && !det.documento?.transmitido_em)"
               class="ct-btn sm perigo" :title="det.rule_id ? 'A programação não gera esta competência de novo sozinha; para voltar a emitir, use Reprogramar (aba Canceladas ou Prévia do mês)' : ''"
               @click="acao('descartar', 'Descartada (sem efeito fiscal).')">Descartar</button>
@@ -393,6 +415,18 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
       </div>
       <div class="ct-actions"><button class="ct-btn ct-btn--primary" :disabled="!troca.id || troca.id === det.snapshot?.service?.id" @click="trocarServico">Trocar e devolver para aprovação</button>
         <button class="ct-btn" @click="troca.aberto = false">Fechar</button></div>
+    </div>
+    <div v-if="venda.aberto" class="mt-4">
+      <div class="ct-fields">
+        <div class="ct-field span-2"><label for="venda-produto">Produto da venda</label><select id="venda-produto" v-model="venda.id" class="ct-select"><option value="">Selecione…</option>
+          <option v-for="p in venda.lista" :key="p.id" :value="p.id">{{ p.descricao }} · NCM {{ p.ncm }} · {{ p.valor_unitario ? `${brl(p.valor_unitario)} por ${p.unidade}` : 'sem preço' }}</option></select>
+          <span v-if="!venda.lista.length" class="ajuda">O emissor não tem produtos ativos. <router-link to="/cadastros/produtos">Cadastre em Cadastros › Produtos</router-link>.</span>
+          <span v-else class="ajuda">A quantidade é o valor do painel dividido pelo preço do produto.</span></div>
+        <div class="ct-field"><label for="venda-meio">Forma de pagamento</label><select id="venda-meio" v-model="venda.meio" class="ct-select"><option value="">Selecione…</option>
+          <option v-for="m in MEIOS_PAG" :key="m[0]" :value="m[0]">{{ m[1] }}</option></select></div>
+      </div>
+      <div class="ct-actions"><button class="ct-btn ct-btn--primary" :disabled="!venda.id || !venda.meio || venda.salvando" @click="ajustarVenda">Refazer e devolver para aprovação</button>
+        <button class="ct-btn" @click="venda.aberto = false">Fechar</button></div>
     </div>
     <div v-if="canc.aberto" class="mt-4">
       <Aviso tipo="warn">O cancelamento é um <b>evento fiscal</b> transmitido ao Sistema Nacional, sujeito a prazos e regras do município. Não é exclusão local.</Aviso>

@@ -211,21 +211,24 @@ def travar_competencia(db: Session, issuer_id, customer_id, competencia: dt.date
         f"nfse:{issuer_id}:{customer_id}:{competencia:%Y-%m}", 0))))
 
 
-def _nota_do_painel(db: Session, issuer: Issuer, cust: Customer, comp: dt.date) -> EmissionJob | None:
+def _nota_do_painel(db: Session, issuer: Issuer, cust: Customer, comp: dt.date,
+                    modelo: str = "NFSE") -> EmissionJob | None:
     """Nota do painel #9_0 do mesmo emissor e tomador na competência (menos a descartada, que nunca saiu)."""
     return db.scalar(select(EmissionJob).where(
         EmissionJob.tenant_id == issuer.tenant_id, EmissionJob.issuer_id == issuer.id,
-        EmissionJob.customer_id == cust.id, EmissionJob.modelo == "NFSE", EmissionJob.origem == "painel",
+        EmissionJob.customer_id == cust.id, EmissionJob.modelo == modelo, EmissionJob.origem == "painel",
         EmissionJob.competencia == comp, EmissionJob.ambiente == issuer.ambiente,
         or_(EmissionJob.status != "cancelado", EmissionJob.status_motivo.is_distinct_from(DESCARTADO)))
         .order_by((EmissionJob.status == "autorizado").desc(), EmissionJob.created_at.desc()).limit(1))
 
 
 def _aviso_nota_do_painel(db: Session, job: EmissionJob) -> str:
-    doc = db.get(FiscalDocument, job.document_id) if job.document_id else None
-    num = f" (NFS-e nº {doc.numero_nfse})" if doc and doc.numero_nfse else ""
+    from .execucao_painel import _numero_chave
+    numero, _ = _numero_chave(db, job)
+    nota, onde = ("NFS-e", "prefeitura") if job.modelo == "NFSE" else ("NF-e", "SEFAZ")
+    num = f" ({nota} nº {numero})" if numero else ""
     if job.status == "cancelado":
-        return f"ATENÇÃO: a nota deste tomador nesta competência{num} saiu pelo painel e foi cancelada na prefeitura"
+        return f"ATENÇÃO: a nota deste tomador nesta competência{num} saiu pelo painel e foi cancelada na {onde}"
     return (f"ATENÇÃO: o painel já {'emitiu' if job.status == 'autorizado' else 'pediu'} nota deste tomador nesta "
             f"competência{num}; aprovar gera uma SEGUNDA nota")
 
@@ -251,6 +254,9 @@ def _criar_job_recorrente(db: Session, rule: RecurrenceRule, issuer: Issuer, oc,
         from . import programacao_dfe
         from ..fiscal.adapters.base import BloqueioFiscal
         snap = programacao_dfe.snapshot(rule, issuer, customer, oc)
+        if modelo == "55" and customer is not None:
+            travar_competencia(db, issuer.id, customer.id, oc.competencia)
+            ja_no_painel = _nota_do_painel(db, issuer, customer, oc.competencia, modelo)
         try:
             programacao_dfe.checar_modelo(db, issuer, modelo)
             erros = []
@@ -1013,7 +1019,11 @@ def _so_nfse(job: EmissionJob) -> None:
 
 def descartar(db: Session, job: EmissionJob) -> None:
     if job.modelo != "NFSE":
-        if job.document_id:
+        from . import programacao_dfe, venda_painel
+        # venda do painel recusada pela SEFAZ (ou parada antes do envio): nenhuma NF-e existe, dá para desistir daqui
+        solta = (venda_painel.do_painel(job) and job.status in ("bloqueado", "rejeitado")
+                 and job.document_id and programacao_dfe.liberar_documento(db, job))
+        if job.document_id and not solta:
             raise AcaoInvalida("O documento DF-e já foi criado: trate-o em Documentos (descartar/cancelar lá)")
     elif job.document_id and job.status != "rejeitado":  # rejeição definitiva da SEFIN: nenhuma NFS-e foi gerada
         doc = db.get(FiscalDocument, job.document_id)
@@ -1282,6 +1292,9 @@ def _reprocessar_dfe(db: Session, job: EmissionJob) -> dict:
     issuer = db.get(Issuer, job.issuer_id)
     rule = db.get(RecurrenceRule, job.rule_id) if job.rule_id else None
     if rule is None:
+        from . import venda_painel
+        if venda_painel.do_painel(job):
+            return venda_painel.refazer(db, job)
         raise AcaoInvalida("Emissão sem programação")
     oc = _ocorrencia_do_job(db, rule, issuer, job)
     if oc is None:
@@ -1303,7 +1316,8 @@ def _reprocessar_dfe(db: Session, job: EmissionJob) -> dict:
 def conferir(db: Session, job: EmissionJob) -> list[dict]:
     """Pendências que o cadastro atual ainda tem para esta nota (sem alterar nada)."""
     if job.modelo != "NFSE":
-        return []
+        from . import venda_painel
+        return venda_painel.pendencias(db, job) if venda_painel.do_painel(job) else []
     issuer, cust, serv, valor, desc, data_em = _dados_atuais(db, job)
     return diagnosticar(montar_snapshot(issuer, cust, serv, valor, job.competencia, data_em, desc), job, issuer.ambiente)
 
