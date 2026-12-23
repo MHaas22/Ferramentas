@@ -274,7 +274,7 @@ def teste_prefeitura_cg():
 
 
 def conferir_guarulhos():
-    """Confere cadastro, certificado e assinatura com a prefeitura de Guarulhos SEM emitir: monta um RPS de R$ 10, valida
+    """Confere cadastro, certificado e assinatura com a prefeitura de Guarulhos SEM emitir: monta um RPS de teste, valida
     no XSD e consulta (só leitura) um RPS que não existe. Com --homologacao --enviar, manda o RPS de teste à homologação."""
     import time
 
@@ -292,7 +292,9 @@ def conferir_guarulhos():
         if not (serv and cust):
             sys.exit("Emissor não encontrado, ou sem serviço e tomador cadastrados")
         hoje = emission.utcnow().astimezone(emission.tz()).date()
-        sn = emission.montar_snapshot(i, cust, serv, Decimal("10"), hoje.replace(day=1), hoje, "TESTE DE HOMOLOGACAO SEM VALOR FISCAL")
+        # PIS/COFINS do serviço é valor fixo: o teste usa a mesma base, senão a do IBS/CBS fica negativa
+        valor = Decimal(str(((serv.retencoes or {}).get("piscofins") or {}).get("vBCPisCofins") or 10))
+        sn = emission.montar_snapshot(i, cust, serv, valor, hoje.replace(day=1), hoje, "TESTE DE HOMOLOGACAO SEM VALOR FISCAL")
         falta = guarulhos.pendencias(sn["issuer"], sn["service"])
         if falta:
             sys.exit("Cadastro incompleto:\n- " + "\n- ".join(falta))
