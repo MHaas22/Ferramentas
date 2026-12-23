@@ -69,7 +69,7 @@ const problemas = computed(() => n('rejeitado') + n('bloqueado') + n('resultado_
     <article v-for="b in blocos" :key="b.k" class="tile hero" :class="{ sozinho: blocos.length === 1 }">
       <span class="rot">{{ b.nome }} · faturamento de {{ nomeMes }}</span>
       <b class="valor-hero">{{ brl(b.autorizado) }}</b>
-      <b class="qtd">{{ b.qtd }} nota(s) autorizada(s) no mês</b>
+      <div class="contas"><span><b>{{ b.hoje || 0 }}</b> emitida(s) hoje</span><span><b>{{ b.qtd || 0 }}</b> no mês</span></div>
       <span v-if="b.variacao !== null" class="var" :class="b.variacao >= 0 ? 'sobe' : 'desce'">
         {{ b.variacao >= 0 ? '+' : '' }}{{ b.variacao }}% sobre o mês anterior ({{ brl(b.anterior) }})</span>
       <span v-else class="rot">Sem notas no mês anterior para comparar</span>
@@ -85,11 +85,10 @@ const problemas = computed(() => n('rejeitado') + n('bloqueado') + n('resultado_
       </div>
     </article>
 
-    <!-- Hoje -->
+    <!-- Fila -->
     <article class="tile largo">
-      <span class="rot">Emitidas hoje</span>
-      <b class="valor"><template v-for="(b, i) in blocos" :key="b.k"><template v-if="i"> · </template>{{ b.hoje }} {{ b.k === 'nfse' ? 'NFS-e' : 'NF-e/NFC-e' }}</template></b>
-      <span class="rot">{{ n('pendente') + n('transmitindo') }} na fila · Total do mês {{ brl(d.faturamento_mes.autorizado) }}</span>
+      <span class="rot">Fila de emissão de serviços (NFS-e)</span>
+      <b class="valor">{{ n('pendente') + n('transmitindo') }} na fila</b>
       <span class="status" :class="d.worker_ativo ? 'ok' : 'erro'">{{ d.worker_ativo ? 'Worker ativo' : 'Worker sem sinal' }}</span>
     </article>
 
@@ -175,7 +174,8 @@ const problemas = computed(() => n('rejeitado') + n('bloqueado') + n('resultado_
   background: var(--ct-card); border: 1px solid var(--ct-line); border-radius: 14px; padding: 16px 18px; box-shadow: var(--ct-shadow) }
 .hero { grid-column: span 2 }
 .hero.sozinho { grid-row: span 4 }
-.qtd { font-size: 16px; font-weight: 700; color: var(--ct-ink); font-variant-numeric: tabular-nums }
+.contas { display: flex; flex-wrap: wrap; gap: 4px 24px; font-size: 15px; color: var(--ct-ink); font-variant-numeric: tabular-nums }
+.contas b { font-size: 22px; font-weight: 800 }
 .largo { grid-column: span 2 }
 .inteiro { grid-column: 1 / -1 }
 .clicavel { cursor: pointer; text-decoration: none; transition: border-color .15s }
