@@ -825,14 +825,14 @@ def _analise(db, em: Issuer, body, valor: Decimal | None, avisos) -> dict:
     """NFS-e: monta e valida a nota de teste como seria emitida (sem gravar). DF-e: valor calculado pelos itens."""
     if body.modelo != "NFSE":
         return {"valor_calculado": str(body.valor) if body.valor is not None else None}
-    from ..services.dps import leiaute, validar_snapshot
+    from ..services.dps import validar_para
     from ..services.emission import montar_snapshot
     c = db.get(Customer, body.customer_id)
     s = db.get(ServiceProfile, body.service_profile_id)
     hoje = _hoje()
     valor = valor or body.valor
     sn = montar_snapshot(em, c, s, valor, hoje.replace(day=1), hoje, body.descricao_complementar)
-    erros = validar_snapshot(sn, leiaute_dps=leiaute("producao"))
+    erros = validar_para(sn, "producao")
     if erros:
         avisos += [f"Nota de teste: {e}" for e in erros]
     if c.tipo_documento == "CNPJ" and not all((c.cep, c.municipio_ibge, c.logradouro)):

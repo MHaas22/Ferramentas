@@ -12,6 +12,8 @@ python -m app.cli painel-notas ARQ.json  → revisão diária do painel de Notas
                                            automático de emissor e tomador; --sem-cadastro só grava o retrato)
 python -m app.cli painel-execucao ARQ.json → fila de execuções do painel #9_0 (tela Notas): emite as notas marcadas
                                            e devolve os pedidos que mudaram, para gravar de volta no painel
+python -m app.cli teste-prefeitura-cg CNPJ → monta e confere uma DPS de R$ 10 para a HOMOLOGAÇÃO da prefeitura de
+                                           Campo Grande (sem valor fiscal); só envia com --enviar
 """
 from __future__ import annotations
 
@@ -20,7 +22,7 @@ import sys
 from decimal import Decimal
 
 from cryptography.fernet import Fernet
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from .config import get_settings
 from .db import session_scope
@@ -217,10 +219,62 @@ def painel_execucao():
     print(json.dumps({"atualizar": mudados}, ensure_ascii=False, default=str))
 
 
+def teste_prefeitura_cg():
+    """Primeiro contato com a prefeitura: uma DPS de homologação (tpAmb 2) com o cadastro e o certificado do emissor.
+    Não cria nota, não usa a numeração e não grava nada na Central."""
+    import time
+
+    from .models import Customer, Issuer, ServiceProfile
+    from .services import emission, prefeitura_cg
+    from .services.dps import DpsInvalida, montar_dps, serializar, validar_xsd
+    if len(sys.argv) < 3:
+        sys.exit("uso: python -m app.cli teste-prefeitura-cg <CNPJ> [--servico cTribNac] [--completar ARQ.json] [--enviar]")
+    opc = {a: sys.argv[k + 1] for k, a in enumerate(sys.argv[:-1]) if a in ("--servico", "--completar")}
+    with session_scope() as db:
+        db.execute(text("set transaction read only"))
+        i = db.scalar(select(Issuer).where(Issuer.cnpj == sys.argv[2]))
+        if i is None:
+            sys.exit("Emissor não encontrado")
+        servs = select(ServiceProfile).where(ServiceProfile.issuer_id == i.id, ServiceProfile.ativo.is_(True))
+        if "--servico" in opc:
+            servs = servs.where(ServiceProfile.codigo_trib_nacional == opc["--servico"])
+        serv, cust = db.scalar(servs.limit(1)), db.scalar(select(Customer).where(Customer.issuer_id == i.id).limit(1))
+        if serv is None or cust is None:
+            sys.exit("O emissor precisa ter um serviço e um tomador cadastrados")
+        agora = emission.utcnow().astimezone(emission.tz()).replace(microsecond=0)
+        sn = emission.montar_snapshot(i, cust, serv, Decimal("10"), agora.date().replace(day=1), agora.date(),
+                                      "TESTE DE HOMOLOGACAO SEM VALOR FISCAL")
+        if "--completar" in opc:  # dados que ainda não estão no cadastro: {"issuer": {...}, "service": {...}}
+            import json
+            with open(opc["--completar"], encoding="utf-8-sig") as f:
+                for grupo, campos in json.load(f).items():
+                    sn[grupo] |= campos
+        try:
+            xml, ident = montar_dps(sn, ambiente="homologacao", serie=get_settings().prefeitura_cg_serie,
+                                    numero=int(time.time()), dh_emissao=agora, prefeitura=True)
+        except DpsInvalida as e:
+            sys.exit("Cadastro incompleto:\n- " + "\n- ".join(e.erros))
+        mat = emission.material_certificado(db, i, "homologacao")
+        xml = emission.assinar(xml, ident, mat, prefeitura=True)
+        erros = validar_xsd(xml, assinado=True, ambiente="producao")
+        if erros:
+            sys.exit("A DPS não passou no XSD:\n- " + "\n- ".join(erros))
+        print(f"DPS {ident} pronta e válida no XSD (homologação, R$ 10,00, serviço {serv.codigo_trib_nacional})")
+        if "--enviar" not in sys.argv:
+            print("Nada foi enviado. Repita com --enviar para mandar à homologação da prefeitura.")
+            return
+        c = prefeitura_cg.PrefeituraCgHttp("homologacao", mat.cert_pem, mat.key_pem, mat.chain_pem)
+        r = c.enviar_dps(serializar(xml))
+        print(f"Resposta: {r.tipo} (HTTP {r.http_status}) chave {r.chave_acesso or '-'}")
+        for m in r.mensagens:
+            print(f"- {m['codigo']}: {m['descricao']}")
+        print("Consulta pela DPS:", c.consultar_dps(ident))
+
+
 if __name__ == "__main__":
     cmds = {"gerar-chave": gerar_chave, "bootstrap": bootstrap, "demo": demo, "ciclo": ciclo, "saude": saude, "verificar-hashes": verificar_hashes,
             "registrar-xsd": registrar_xsd, "catalogo": sincronizar_catalogo, "painel-notas": painel_notas,
-            "painel-execucao": painel_execucao}
+            "painel-execucao": painel_execucao, "teste-prefeitura-cg": teste_prefeitura_cg}
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:
         sys.exit(__doc__)
     cmds[sys.argv[1]]()

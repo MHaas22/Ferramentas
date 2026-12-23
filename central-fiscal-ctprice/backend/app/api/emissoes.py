@@ -15,7 +15,7 @@ from ..db import get_db
 from ..deps import Ctx, tenant_ctx
 from ..models import Customer, EmailJob, EmissionJob, FiscalDocument, FiscalEvent, Issuer, ServiceProfile, Tenant, utcnow
 from ..services import audit, fila_emissao_pdf, programacao_dfe, storage, venda_painel
-from ..services.dps import DpsInvalida, leiaute, montar_dps, serializar, validar_snapshot
+from ..services.dps import DpsInvalida, montar_dps, serializar, validar_para
 from ..services.emission import (
     AcaoInvalida, aprovar, conferir, descartar, enfileirar_email, montar_snapshot, reenviar_mesma_dps, reprocessar, reprogramar, tz,
 )
@@ -263,7 +263,7 @@ def _snapshot_avulsa(db: Session, ctx: Ctx, b: AvulsaIn):
 def simular(b: AvulsaIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
     """Gera a DPS de PRÉ-VISUALIZAÇÃO (número 0, sem assinatura, sem gravar, sem transmitir)."""
     issuer, _, snap = _snapshot_avulsa(db, ctx, b)
-    erros = validar_snapshot(snap, leiaute_dps=leiaute(issuer.ambiente))
+    erros = validar_para(snap, issuer.ambiente)
     xml = None
     if not erros:
         try:
@@ -277,7 +277,7 @@ def simular(b: AvulsaIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session =
 
 def _criar_avulsa(db: Session, ctx: Ctx, b: AvulsaIn, origem: str) -> EmissionJob:
     issuer, cust, snap = _snapshot_avulsa(db, ctx, b)
-    erros = validar_snapshot(snap, leiaute_dps=leiaute(issuer.ambiente))
+    erros = validar_para(snap, issuer.ambiente)
     j = EmissionJob(tenant_id=ctx.tenant_id, issuer_id=issuer.id, customer_id=cust.id, origem=origem,
                     competencia=b.competencia.replace(day=1), ambiente=issuer.ambiente,
                     status="bloqueado" if erros else "rascunho",

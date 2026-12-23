@@ -53,6 +53,16 @@ class Settings(BaseSettings):
     adn_url_homologacao: str = "https://adn.producaorestrita.nfse.gov.br"
     adn_url_producao: str = "https://adn.nfse.gov.br"
     sefin_timeout_s: int = 45
+    # Prefeitura de Campo Grande/MS: emissor próprio para quem está fora do Simples (services/prefeitura_cg.py).
+    # Desligado, essas empresas continuam indo para a SEFIN Nacional. A chave de produção se soma às travas da NFS-e.
+    prefeitura_cg_homologacao_habilitada: bool = False
+    prefeitura_cg_producao_habilitada: bool = False
+    prefeitura_cg_somente_cnpjs: str = ""  # piloto: só estes CNPJs (separados por vírgula); vazio = todos os não optantes
+    prefeitura_cg_url_homologacao: str = "https://nfse2-cgr.dsfweb.com.br/notafiscal-ws"
+    prefeitura_cg_url_producao: str = "https://nfseapi.campogrande.ms.gov.br/notafiscal-ws"
+    prefeitura_cg_timeout_s: int = 90
+    # Série só da Central: 00001 é do emissor web e 10001 já foi usada por outro programa
+    prefeitura_cg_serie: str = "20001"
     # Pasta com os XSD oficiais baixados manualmente do portal gov.br/nfse
     xsd_dir: Path = Path("./xsd")
     xsd_arquivo_dps: str = "DPS_v1.01.xsd"
