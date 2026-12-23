@@ -233,6 +233,8 @@ class ServiceProfile(TimestampMixin, Base):
     descricao: Mapped[str] = mapped_column(String(2000), nullable=False)
     codigo_trib_nacional: Mapped[str | None] = mapped_column(String(6))    # cTribNac
     codigo_trib_municipal: Mapped[str | None] = mapped_column(String(3))   # cTribMun
+    # Código do serviço no cadastro da própria prefeitura, quando o canal dela pede (Guarulhos: CNAE + 2 dígitos)
+    codigo_servico_prefeitura: Mapped[str | None] = mapped_column(String(20))
     nbs: Mapped[str | None] = mapped_column(String(9))
     municipio_incidencia_ibge: Mapped[str | None] = mapped_column(String(7))
     trib_issqn: Mapped[str] = mapped_column(String(1), default="1", nullable=False)   # 1 operação tributável…

@@ -35,9 +35,9 @@ from ..models import (
     Issuer, RecurrenceAdjustment, RecurrenceOverride, RecurrenceRule, ServiceProfile, utcnow,
 )
 from ..security import decrypt
-from . import audit, prefeitura_cg, storage
+from . import audit, guarulhos, prefeitura_cg, storage
 from .certs import CertificadoInvalido, CertMaterial, assinar, carregar_pfx, material_simulacao, verificar_assinatura, verificar_uso
-from .dps import NS, DpsInvalida, montar_dps, pela_prefeitura, serializar, validar_para, validar_xsd, xsd_dir_nfse, xsd_disponivel
+from .dps import NS, DpsInvalida, id_dps, montar_dps, pela_prefeitura, por_guarulhos, serializar, validar_para, validar_xsd, xsd_dir_nfse, xsd_disponivel
 from .scheduling import data_competencia_dps, mes_anterior, ocorrencia_no_mes
 
 log = logging.getLogger("ctprice.emissao")
@@ -70,7 +70,7 @@ def _dict_service(s: ServiceProfile) -> dict:
     return {
         "id": str(s.id), "versao": s.versao, "nome": s.nome, "descricao": s.descricao,
         "codigo_trib_nacional": s.codigo_trib_nacional, "codigo_trib_municipal": s.codigo_trib_municipal,
-        "nbs": s.nbs, "municipio_incidencia_ibge": s.municipio_incidencia_ibge, "trib_issqn": s.trib_issqn,
+        "codigo_servico_prefeitura": s.codigo_servico_prefeitura, "nbs": s.nbs, "municipio_incidencia_ibge": s.municipio_incidencia_ibge, "trib_issqn": s.trib_issqn,
         "aliquota_iss": str(s.aliquota_iss) if s.aliquota_iss is not None else None, "iss_retido": s.iss_retido,
         "retencoes": s.retencoes, "deducoes": s.deducoes, "ibs_cbs": s.ibs_cbs,
         # lista de cTribMun que o município de incidência administra sob o cTribNac (consulta ADN), ou None
@@ -138,7 +138,7 @@ def recusa_do_municipio(db: Session, issuer: Issuer, ambiente: str) -> str | Non
     Não há lista oficial por regime, então vale o que a SEFIN respondeu: a recusa conta por 30 dias (depois a próxima
     nota tenta de novo) e deixa de valer assim que uma nota do mesmo município e regime for autorizada.
     Emissor atendido pelo canal da prefeitura não depende da SEFIN Nacional."""
-    if pela_prefeitura(_dict_issuer(issuer), ambiente):
+    if pela_prefeitura(_dict_issuer(issuer), ambiente) or por_guarulhos(_dict_issuer(issuer), ambiente):
         return None
     iguais = (FiscalDocument.tenant_id == issuer.tenant_id, FiscalDocument.ambiente == ambiente,
               Issuer.municipio_ibge == issuer.municipio_ibge, Issuer.op_simples_nacional == issuer.op_simples_nacional)
@@ -398,6 +398,9 @@ def _canal(doc: FiscalDocument) -> str | None:
 def _cliente(db: Session, doc: FiscalDocument, mat: CertMaterial, client_factory: ClientFactory | None):
     if client_factory is None and doc.ambiente != "simulado" and _canal(doc) == prefeitura_cg.CANAL:
         return prefeitura_cg.PrefeituraCgHttp(doc.ambiente, mat.cert_pem, mat.key_pem, mat.chain_pem)
+    if client_factory is None and doc.ambiente != "simulado" and _canal(doc) == guarulhos.CANAL:
+        return guarulhos.GuarulhosHttp(doc.ambiente, mat.cert_pem, mat.key_pem, mat.chain_pem,
+                                       prestador=_dict_issuer(db.get(Issuer, doc.issuer_id)))
     return (client_factory or cliente_padrao)(db, doc.ambiente, mat)
 
 
@@ -424,6 +427,8 @@ def _alocar_numero(db: Session, issuer: Issuer, ambiente: str, serie: str) -> in
 
 def preparar_documento(db: Session, job: EmissionJob, issuer: Issuer, mat: CertMaterial) -> FiscalDocument:
     """Aloca número, monta, valida, assina e grava XML imutável — tudo numa transação."""
+    if por_guarulhos(job.snapshot.get("issuer") or {}, job.ambiente):
+        return _preparar_guarulhos(db, job, issuer, mat)
     pref = pela_prefeitura(job.snapshot.get("issuer") or {}, job.ambiente)
     serie = get_settings().prefeitura_cg_serie if pref else issuer.serie_dps
     xsd_amb = "producao" if pref else job.ambiente  # a prefeitura usa o pacote v1.01 de produção nos dois ambientes
@@ -442,7 +447,30 @@ def preparar_documento(db: Session, job: EmissionJob, issuer: Issuer, mat: CertM
         erros = validar_xsd(assinado, assinado=True, ambiente=xsd_amb)
         if erros:
             raise DpsInvalida(["XSD (após assinatura): " + e for e in erros[:10]])
-    data = serializar(assinado)
+    return _guardar_documento(db, job, issuer, serializar(assinado), serie=serie, numero=numero, ident=ident,
+                              canal=prefeitura_cg.CANAL if pref else None)
+
+
+def _preparar_guarulhos(db: Session, job: EmissionJob, issuer: Issuer, mat: CertMaterial) -> FiscalDocument:
+    """Em Guarulhos o que se assina e envia é o RPS do web service da prefeitura, conferido no XSD dela."""
+    erros = validar_para(job.snapshot, job.ambiente)
+    if erros:
+        raise DpsInvalida(erros)
+    serie = get_settings().guarulhos_serie
+    numero = _alocar_numero(db, issuer, job.ambiente, serie)
+    xml, ref = guarulhos.montar_rps(job.snapshot, serie=serie, numero=numero, emissao=utcnow().astimezone(tz()).date())
+    assinado = assinar(xml, ref, mat, prefeitura=True)
+    verificar_assinatura(assinado, mat.cert_pem)
+    erros = guarulhos.validar_xsd(assinado)
+    if erros:
+        raise DpsInvalida(["XSD da prefeitura de Guarulhos: " + e for e in erros[:10]])
+    ident = id_dps(issuer.municipio_ibge, "CNPJ", issuer.cnpj, serie, numero)
+    return _guardar_documento(db, job, issuer, serializar(assinado), serie=serie, numero=numero, ident=ident,
+                              canal=guarulhos.CANAL)
+
+
+def _guardar_documento(db: Session, job: EmissionJob, issuer: Issuer, data: bytes, *, serie: str, numero: int, ident: str,
+                       canal: str | None) -> FiscalDocument:
     rel = f"{job.tenant_id}/{issuer.id}/{job.ambiente}/{job.competencia:%Y-%m}/{ident}-dps.xml"
     # o mesmo número pode ter ficado gravado numa preparação interrompida antes do commit: guarda ao lado, sem sobrescrever
     rel = storage.write_new_version(rel, data)
@@ -453,7 +481,7 @@ def preparar_documento(db: Session, job: EmissionJob, issuer: Issuer, mat: CertM
         valor_servico=Decimal(sn["valor"]), tomador_nome=sn["customer"]["razao_social"],
         tomador_documento=sn["customer"].get("documento") or sn["customer"].get("nif"),
         status="transmitindo", xml_dps_path=rel, xml_dps_sha256=storage.sha256(data),
-        ultima_resposta={"canal": prefeitura_cg.CANAL} if pref else None)
+        ultima_resposta={"canal": canal} if canal else None)
     db.add(doc)
     db.flush()
     job.document_id = doc.id
@@ -761,9 +789,12 @@ def _rejeitada_volta_para_aprovacao(db: Session, job: EmissionJob) -> None:
     db.commit()
 
 
-def _autorizar(db: Session, job: EmissionJob, doc: FiscalDocument, chave: str, xml_nfse: bytes | None,
+SEM_CHAVE = "Nota nº {} emitida. A chave nacional e o PDF aparecem aqui assim que o Sistema Nacional os receber"
+
+
+def _autorizar(db: Session, job: EmissionJob, doc: FiscalDocument, chave: str | None, xml_nfse: bytes | None,
                numero: str | None, client) -> None:
-    if xml_nfse is None:
+    if xml_nfse is None and chave:
         xml_nfse = _baixar_xml(client, chave)  # sem o XML a nota fica autorizada, e `buscar_xml_pendente` tenta depois
     base = doc.xml_dps_path.rsplit("/", 1)[0]
     if xml_nfse:
@@ -776,7 +807,7 @@ def _autorizar(db: Session, job: EmissionJob, doc: FiscalDocument, chave: str, x
     doc.chave_acesso, doc.numero_nfse = chave, numero
     doc.status = job.status = "autorizado"
     doc.autorizado_em = utcnow()
-    job.status_motivo = None
+    job.status_motivo = None if chave else SEM_CHAVE.format(numero)
     job.lease_owner = job.lease_until = None
     audit.registrar(db, "job.autorizado", tenant_id=job.tenant_id, entidade="emission_job", entidade_id=job.id,
                     detalhes={"chave": chave, "ambiente": job.ambiente})
@@ -803,7 +834,8 @@ def buscar_xml_pendente(db: Session, client_factory: ClientFactory | None = None
         return 0
     faltam = [d.id for d in db.scalars(select(FiscalDocument).where(
         FiscalDocument.status.in_(("autorizado", "cancelado")), FiscalDocument.xml_nfse_path.is_(None),
-        FiscalDocument.chave_acesso.is_not(None), FiscalDocument.autorizado_em > agora - dt.timedelta(days=30))
+        or_(FiscalDocument.chave_acesso.is_not(None), FiscalDocument.numero_nfse.is_not(None)),
+        FiscalDocument.autorizado_em > agora - dt.timedelta(days=30))
         .order_by(FiscalDocument.updated_at).limit(100))
         if d.updated_at <= agora - max(dt.timedelta(minutes=10), (agora - d.autorizado_em) / 4)][:5]
     n = 0
@@ -813,7 +845,13 @@ def buscar_xml_pendente(db: Session, client_factory: ClientFactory | None = None
         try:
             mat = material_certificado(db, db.get(Issuer, doc.issuer_id), doc.ambiente)
             client = _cliente(db, doc, mat, client_factory)
-            xml = _baixar_xml(client, doc.chave_acesso)
+            if doc.chave_acesso is None:  # Guarulhos: a nota sai com número e a chave nacional chega depois
+                chave, xml = client.nota_nacional(doc.numero_nfse, doc.valor_servico, doc.tomador_documento)
+                if xml:
+                    doc.chave_acesso = chave
+                    db.get(EmissionJob, doc.job_id).status_motivo = None
+            else:
+                xml = _baixar_xml(client, doc.chave_acesso)
             if xml:
                 numero = etree.fromstring(xml).findtext(f".//{{{NS}}}nNFSe")
                 base = doc.xml_dps_path.rsplit("/", 1)[0]
@@ -918,6 +956,13 @@ def _consultar_incerto(db: Session, job: EmissionJob, client_factory: ClientFact
     client = _cliente(db, doc, mat, client_factory)
     cons = client.consultar_dps(doc.id_dps)
     job.consultas_incerto += 1
+    if cons.situacao == "encontrada" and cons.numero_nfse:
+        if (cons.valor, cons.tomador) != (doc.valor_servico, doc.tomador_documento):
+            _bloquear(db, job, f"O RPS {doc.numero_dps} da série {doc.serie} é de outra nota na prefeitura (nº "
+                               f"{cons.numero_nfse}). Revisão manual: confira no portal antes de emitir de novo.", doc)
+            return job
+        _autorizar(db, job, doc, cons.chave_acesso, cons.xml_nfse, cons.numero_nfse, client)
+        return job
     if cons.situacao == "encontrada" and cons.chave_acesso:
         _autorizar(db, job, doc, cons.chave_acesso, None, None, client)
         return job
@@ -1010,8 +1055,15 @@ def _enviar_evento(db: Session, ev: FiscalEvent, client_factory: ClientFactory |
         if ev.xml_pedido_path and storage.exists(ev.xml_pedido_path):
             assinado = storage.read(ev.xml_pedido_path)  # reenvio: o mesmo pedido, nunca um segundo pedido
         else:
-            xml, ident = montar_pedido_cancelamento(doc, issuer, ev.codigo_motivo or "9", ev.motivo)
-            assinado = serializar(assinar(xml, ident, mat, prefeitura=_canal(doc) == prefeitura_cg.CANAL))
+            if _canal(doc) == guarulhos.CANAL:
+                xml, ident = guarulhos.montar_cancelamento(doc.chave_acesso, _dict_issuer(issuer), ev.codigo_motivo or "9")
+            else:
+                xml, ident = montar_pedido_cancelamento(doc, issuer, ev.codigo_motivo or "9", ev.motivo)
+            assinado = assinar(xml, ident, mat, prefeitura=_canal(doc) in (prefeitura_cg.CANAL, guarulhos.CANAL))
+            erros = guarulhos.validar_xsd(assinado) if _canal(doc) == guarulhos.CANAL else []
+            if erros:
+                raise ValueError("XSD da prefeitura de Guarulhos: " + "; ".join(erros[:3]))
+            assinado = serializar(assinado)
             ev.xml_pedido_path = storage.write_once(f"{base}/{doc.chave_acesso}-ped-canc-{ev.id.hex[:8]}.xml", assinado)
     except Exception as e:
         ev.status, ev.resposta = "rejeitado", {"erro": str(e)[:300]}

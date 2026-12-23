@@ -91,7 +91,7 @@ watch(filtro, carregar, { immediate: true })
 function editar(s?: any) {
   Object.assign(form, {
     id: '', issuer_id: filtro.value || emissores.value[0]?.id || '', nome: '', descricao: '', codigo_trib_nacional: '',
-    codigo_trib_municipal: '', nbs: '', municipio_incidencia_ibge: '', trib_issqn: '1', aliquota_iss: '', iss_retido: false,
+    codigo_trib_municipal: '', codigo_servico_prefeitura: '', nbs: '', municipio_incidencia_ibge: '', trib_issqn: '1', aliquota_iss: '', iss_retido: false,
     vigencia_inicio: '', vigencia_fim: '', ativo: true,
   }, s ? Object.fromEntries(Object.entries(s).map(([k, v]) => [k, v ?? ''])) : {})
   nac.sug = null
@@ -148,6 +148,7 @@ async function consultarMunicipais() {
   } catch (e) { falha(e) } finally { adn.rodando = false }
 }
 const emissorMei = () => emissores.value.find((x: any) => x.id === form.issuer_id)?.op_simples_nacional === '2'
+const emissorGuarulhos = () => emissores.value.find((x: any) => x.id === form.issuer_id)?.municipio_ibge === '3518800'
 watch(() => form.issuer_id, () => { if (aberto.value && emissorMei()) { form.codigo_trib_municipal = ''; form.iss_retido = false } })
 const municipaisValidos = () => (nac.sug?.codigos_municipais || []).filter((c: any) => c.codigo !== '000')
 async function conferirCodigo() {
@@ -160,7 +161,7 @@ watch(() => form.codigo_trib_nacional, conferirCodigo)
 function abrirNacional() { nac.aberta = true; if (!nac.itens.length) buscarNacional() }
 async function salvar() {
   const body: any = { ...form }
-  for (const k of ['codigo_trib_nacional', 'codigo_trib_municipal', 'nbs', 'municipio_incidencia_ibge', 'vigencia_inicio', 'vigencia_fim'])
+  for (const k of ['codigo_trib_nacional', 'codigo_trib_municipal', 'codigo_servico_prefeitura', 'nbs', 'municipio_incidencia_ibge', 'vigencia_inicio', 'vigencia_fim'])
     if (body[k] === '') body[k] = null
   body.aliquota_iss = body.aliquota_iss === '' ? null : String(body.aliquota_iss).replace(',', '.')
   try {
@@ -255,6 +256,9 @@ watch([lista, () => rota.query.editar], () => {
           <span v-if="nac.sug?.codigos_municipais" class="ajuda">Lista oficial do município (ADN, Parâmetros Municipais).</span>
           <span v-else-if="nac.sug?.codigo_trib_municipal_origem" class="ajuda">Mesmo código usado em "{{ nac.sug.codigo_trib_municipal_origem }}".</span>
           <button v-if="/^\d{6}$/.test(form.codigo_trib_nacional || '')" type="button" class="ct-btn sm" :disabled="adn.rodando" @click="consultarMunicipais">{{ adn.rodando ? 'Consultando…' : 'Consultar códigos municipais no ADN' }}</button></div>
+        <div v-if="emissorGuarulhos() || form.codigo_servico_prefeitura" class="ct-field"><label>Código do serviço na prefeitura</label>
+          <input v-model="form.codigo_servico_prefeitura" class="ct-input" inputmode="numeric" maxlength="20" pattern="\d{4,20}" title="Só números, como no cadastro da empresa em Guarulhos">
+          <span class="ajuda">Usado só no envio a Guarulhos. É a atividade do cadastro municipal: CNAE mais 2 dígitos, sem pontos (ex.: 493020101).</span></div>
         <div class="ct-field" :class="{ 'span-2': (nac.sug?.nbs_opcoes?.length || 0) > 1 }"><label>NBS (9 dígitos)</label>
           <select v-if="(nac.sug?.nbs_opcoes?.length || 0) > 1" v-model="form.nbs" class="ct-select">
             <option value="">Escolha entre as {{ nac.sug.nbs_opcoes.length }} NBS ligadas a este serviço…</option>
