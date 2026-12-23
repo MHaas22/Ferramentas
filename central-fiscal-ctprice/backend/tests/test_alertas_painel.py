@@ -7,6 +7,8 @@ import uuid
 from app.models import Certificate, EmailJob, utcnow
 
 from .conftest import criar_usuario, login
+from .fiscal_fixtures import cenario_fiscal
+from .test_dfe import emitir
 
 
 def _alerta(client, h, comeco: str) -> dict:
@@ -65,3 +67,40 @@ def test_dashboard_traz_notas_por_dia_e_mes_anterior(client, db, cenario):
     assert [x["dia"] for x in d["notas_por_dia"]] == list(range(1, hoje.day + 1))
     assert d["notas_por_dia"][-1]["qtd"] == 1 and d["notas_por_dia"][-1]["valor"] == "250.00"
     assert d["emitidas_hoje"] == 1
+
+
+def test_dashboard_soma_as_vendas_em_nfe(client, db):
+    """Venda em NF-e entra no faturamento e no contador; homologação, devolução e cancelada não contam."""
+    from app.models_fiscal import DfeDocument
+    from app.services.emission import tz
+    fx = cenario_fiscal(db)
+    criar_usuario(db, fx["tenant"].id)
+    h = login(client, tenant_id=fx["tenant"].id)
+    painel = lambda: client.get("/api/dashboard", headers=h).json()  # noqa: E731
+    antes = painel()
+    assert antes["emitidas_hoje"] == 0 and float(antes["faturamento_mes"]["autorizado"]) == 0
+    doc = emitir(db, fx)
+    assert doc.status == "autorizado"
+    did, total = doc.id, doc.valor_total
+    d = painel()
+    assert d["emitidas_hoje"] == 1 and d["notas_por_dia"][-1] == {**d["notas_por_dia"][-1], "qtd": 1, "valor": str(total)}
+    fat = d["faturamento_mes"]
+    assert (fat["autorizado"], fat["vendas"], float(fat["nfse"])) == (str(total), str(total), 0)
+
+    def muda(**campos):
+        x = db.get(DfeDocument, did)
+        for k, v in campos.items():
+            setattr(x, k, v)
+        db.commit()
+        r = painel()
+        return r["emitidas_hoje"], float(r["faturamento_mes"]["autorizado"]), float(r["faturamento_mes"]["cancelado"])
+
+    ambiente = db.get(DfeDocument, did).ambiente
+    assert muda(ambiente="homologacao") == (0, 0, 0)
+    assert muda(ambiente=ambiente, operacao="devolucao") == (0, 0, 0)
+    assert muda(operacao="venda", tipo_nf="0") == (0, 0, 0)
+    assert muda(tipo_nf="1", status="cancelado") == (0, 0, float(total))
+    ini = utcnow().astimezone(tz()).replace(day=1, hour=12)
+    muda(status="autorizado", dh_emi=ini - dt.timedelta(days=5), autorizado_em=ini - dt.timedelta(days=5))
+    d = painel()
+    assert d["faturamento_mes_anterior"] == str(total) and d["emitidas_hoje"] == 0

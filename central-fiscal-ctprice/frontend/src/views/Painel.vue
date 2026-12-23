@@ -67,11 +67,12 @@ const problemas = computed(() => n('rejeitado') + n('bloqueado') + n('resultado_
   <section v-if="d" class="bento" aria-label="Resumo">
     <!-- Bloco principal -->
     <article class="tile hero">
-      <span class="rot">Faturamento NFS-e de {{ nomeMes }}</span>
+      <span class="rot">Faturamento de {{ nomeMes }}</span>
       <b class="valor-hero">{{ brl(d.faturamento_mes.autorizado) }}</b>
       <span v-if="variacao !== null" class="var" :class="variacao >= 0 ? 'sobe' : 'desce'">
         {{ variacao >= 0 ? '+' : '' }}{{ variacao }}% sobre o mês anterior ({{ brl(d.faturamento_mes_anterior) }})</span>
       <span v-else class="rot">Sem notas no mês anterior para comparar</span>
+      <span class="rot">Serviços (NFS-e) {{ brl(d.faturamento_mes.nfse) }} · Vendas (NF-e e NFC-e) {{ brl(d.faturamento_mes.vendas) }}</span>
       <svg class="barras" :viewBox="`0 0 ${dias.length * 10} 60`" preserveAspectRatio="none" role="img"
            :aria-label="`${notasMes} notas autorizadas no mês, por dia`">
         <rect v-for="x in dias" :key="x.dia" :x="(x.dia - 1) * 10 + 1.5" width="7"
