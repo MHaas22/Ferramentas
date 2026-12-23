@@ -10,6 +10,8 @@ from app.models import AuditLog, FiscalDocument
 from app.services import emission
 
 from .conftest import criar_usuario, login
+from .fiscal_fixtures import cenario_fiscal
+from .test_dfe import emitir
 
 CHAVE = "5" * 50
 
@@ -69,3 +71,46 @@ def test_limite_vale_tambem_para_a_chave_certa(client, doc, monkeypatch):
         assert client.get("/nota/" + "4" * 50).status_code == 404
     r = client.get(f"/nota/{CHAVE}")
     assert r.status_code == 429 and b"%PDF" not in r.content
+
+
+@pytest.fixture
+def nfe(client, db):
+    d = emitir(db, cenario_fiscal(db))
+    assert d.status == "autorizado" and len(d.chave) == 44
+    d.ambiente = "producao"
+    db.commit()
+    return d
+
+
+def test_nfe_abre_o_danfe_sem_login_e_fica_na_auditoria(client, db, nfe):
+    r = client.get(f"/nota/{nfe.chave}")
+    assert r.status_code == 200 and r.content.startswith(b"%PDF") and r.headers["content-type"] == "application/pdf"
+    assert r.headers["content-disposition"] == f'inline; filename="DANFE-{nfe.chave}.pdf"'
+    assert "noindex" in r.headers["x-robots-tag"] and r.headers["cache-control"] == "no-store"
+    log = db.scalar(select(AuditLog).where(AuditLog.acao == "documento.visto_pelo_link"))
+    assert log.entidade == "dfe" and str(log.entidade_id) == str(nfe.id)
+    for caminho in ("danfe", "proc"):  # o resto continua com login
+        assert client.get(f"/api/dfe/{nfe.id}/arquivo/{caminho}").status_code == 401
+
+
+def test_nfe_so_abre_de_producao_emitida_e_modelo_55(client, db, nfe):
+    chave = nfe.chave
+    for c in (chave[:-1], chave + "0", "4" * 44, chave[:-1] + "%0A"):
+        assert client.get(f"/nota/{c}").status_code == 404
+    for campo, valor in (("ambiente", "homologacao"), ("status", "rejeitado"), ("status", "bloqueado"), ("modelo", "65")):
+        antes = getattr(nfe, campo)
+        setattr(nfe, campo, valor)
+        db.commit()
+        assert client.get(f"/nota/{chave}").status_code == 404, (campo, valor)
+        setattr(nfe, campo, antes)
+        db.commit()
+    nfe.status = "cancelado"
+    db.commit()
+    assert client.get(f"/nota/{chave}").status_code == 200
+
+
+def test_nfe_com_arquivo_indisponivel_avisa_sem_erro(client, db, nfe):
+    nfe.xml_proc_path = "sumiu/nao-existe-procNFe.xml"
+    db.commit()
+    r = client.get(f"/nota/{nfe.chave}")
+    assert r.status_code == 404 and "não está disponível" in r.text

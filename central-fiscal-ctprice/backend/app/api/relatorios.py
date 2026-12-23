@@ -44,10 +44,21 @@ def dashboard(ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
     fat_ant = db.scalar(select(func.coalesce(func.sum(FiscalDocument.valor_servico), 0)).where(
         FiscalDocument.tenant_id == t, FiscalDocument.competencia == comp_ant, FiscalDocument.status == "autorizado")) or 0
     inicio_mes = dt.datetime.combine(comp, dt.time.min, tzinfo=tz())
+    # Vendas em NF-e e NFC-e entram na mesma conta das NFS-e (devolução, remessa e homologação não são faturamento)
+    from ..models_fiscal import DfeDocument as _D
+    vendas = (_D.tenant_id == t, _D.modelo.in_(("55", "65")), _D.ambiente != "homologacao", _D.tipo_nf == "1",
+              _D.finalidade == "1", _D.operacao == "venda")
+    vendas_mes = dict(db.execute(select(_D.status, func.coalesce(func.sum(_D.valor_total), 0)).where(
+        *vendas, _D.dh_emi >= inicio_mes).group_by(_D.status)).all())
+    vendas_ant = db.scalar(select(func.coalesce(func.sum(_D.valor_total), 0)).where(
+        *vendas, _D.status == "autorizado", _D.dh_emi < inicio_mes,
+        _D.dh_emi >= dt.datetime.combine(comp_ant, dt.time.min, tzinfo=tz()))) or 0
     por_dia: dict[int, list] = {}
-    for quando, valor in db.execute(select(FiscalDocument.autorizado_em, FiscalDocument.valor_servico).where(
-            FiscalDocument.tenant_id == t, FiscalDocument.status == "autorizado",
-            FiscalDocument.autorizado_em >= inicio_mes)):
+    nfse_dia = db.execute(select(FiscalDocument.autorizado_em, FiscalDocument.valor_servico).where(
+        FiscalDocument.tenant_id == t, FiscalDocument.status == "autorizado", FiscalDocument.autorizado_em >= inicio_mes)).all()
+    vendas_dia = db.execute(select(_D.autorizado_em, _D.valor_total).where(
+        *vendas, _D.status == "autorizado", _D.autorizado_em >= inicio_mes)).all()
+    for quando, valor in (*nfse_dia, *vendas_dia):
         x = por_dia.setdefault(quando.astimezone(tz()).day, [0, Decimal(0)])
         x[0] += 1
         x[1] += Decimal(valor)
@@ -104,7 +115,6 @@ def dashboard(ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
         alertas.append({"nivel": "aviso", "texto": f"{falhas_email} e-mail(s) com falha de envio",
                         "link": "/emissoes?status=&email=falhou", "acao": "Ver as notas"})
     from ..fiscal.dfe import pausa_geral
-    from ..models_fiscal import DfeDocument as _D
     dfe_status = {f"{m}:{st}": n for m, st, n in db.execute(
         select(_D.modelo, _D.status, func.count()).where(_D.tenant_id == t).group_by(_D.modelo, _D.status)).all()}
     dfe_mes = db.scalar(select(func.coalesce(func.sum(_D.valor_total), 0)).where(
@@ -128,9 +138,14 @@ def dashboard(ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
     return {
         "dfe_por_status": dfe_status, "dfe_autorizado_mes": str(dfe_mes), "pausa_geral": pausa_geral(db),
         "competencia": comp.isoformat(), "por_status": por_status,
-        "faturamento_mes": {"autorizado": str(mes.get("autorizado", 0)), "cancelado": str(mes.get("cancelado", 0)),
-                            "pendente": str(sum(Decimal(v) for k, v in mes.items() if k not in ("autorizado", "cancelado", "rejeitado")))},
-        "faturamento_mes_anterior": str(fat_ant), "notas_por_dia": notas_por_dia,
+        "faturamento_mes": {
+            "autorizado": str(mes.get("autorizado", 0) + vendas_mes.get("autorizado", 0)),
+            "nfse": str(mes.get("autorizado", 0)), "vendas": str(vendas_mes.get("autorizado", 0)),
+            "cancelado": str(mes.get("cancelado", 0) + vendas_mes.get("cancelado", 0)),
+            "pendente": str(sum(Decimal(v) for k, v in mes.items() if k not in ("autorizado", "cancelado", "rejeitado"))
+                            + sum(Decimal(vendas_mes.get(k, 0)) for k in ("pendente", "transmitindo", "aguardando_retorno",
+                                                                      "resultado_incerto", "contingencia_offline")))},
+        "faturamento_mes_anterior": str(fat_ant + vendas_ant), "notas_por_dia": notas_por_dia,
         "emitidas_hoje": por_dia.get(local.day, [0])[0],
         "certificados": certs, "proximas": proximas[:8], "worker_ativo": worker_ok, "alertas": alertas,
     }
