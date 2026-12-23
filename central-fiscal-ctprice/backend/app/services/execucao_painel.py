@@ -40,7 +40,9 @@ from ..models_fiscal import DfeDocument
 from ..security import limpar_documento
 from . import audit, venda_painel
 from .dps import leiaute, validar_snapshot
-from .emission import DESCARTADO, AcaoInvalida, descartar, montar_snapshot, travar_competencia, travas, tz
+from .emission import (
+    DESCARTADO, AcaoInvalida, descartar, montar_snapshot, recusa_do_municipio, travar_competencia, travas, tz,
+)
 from .numeros import NumeroAmbiguo, ler_numero
 
 ORIGEM = "painel"
@@ -318,7 +320,7 @@ def _criar(db: Session, ctx, pedido: dict, n: dict, comp: dt.date, issuer: Issue
     bloqueio = ("Cadastro incompleto: " + "; ".join(erros)) if erros else _certificado_ok(db, issuer)
     if not bloqueio:
         job.aprovado_por = ctx.user.id  # só para conferir as travas; se algo pedir aprovação, é desfeito abaixo
-        bloqueio = travas(job, issuer, None)
+        bloqueio = travas(job, issuer, None) or recusa_do_municipio(db, issuer, job.ambiente)
     if bloqueio or escolher:
         job.status = "bloqueado"
         job.status_motivo = ("Painel: " + "; ".join([bloqueio] if bloqueio else []) +
