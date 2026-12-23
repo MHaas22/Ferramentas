@@ -25,7 +25,7 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from lxml import etree
-from sqlalchemy import and_, func, or_, select, text, update
+from sqlalchemy import String, and_, cast, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -127,6 +127,28 @@ def travas(job: EmissionJob, issuer: Issuer, rule: RecurrenceRule | None) -> str
     if rule is None and not job.aprovado_por:
         return "Emissão avulsa em produção exige aprovação"
     return None
+
+
+CANAL_NAO_LIBERADO = "E0039"  # o município não liberou o Emissor Nacional para este contribuinte
+RECUSA_VALE_DIAS = 30
+
+
+def recusa_do_municipio(db: Session, issuer: Issuer, ambiente: str) -> str | None:
+    """Motivo para nem enviar: a SEFIN já recusou com E0039 uma nota do mesmo município e regime tributário.
+    Não há lista oficial por regime, então vale o que a SEFIN respondeu: a recusa conta por 30 dias (depois a próxima
+    nota tenta de novo) e deixa de valer assim que uma nota do mesmo município e regime for autorizada."""
+    iguais = (FiscalDocument.tenant_id == issuer.tenant_id, FiscalDocument.ambiente == ambiente,
+              Issuer.municipio_ibge == issuer.municipio_ibge, Issuer.op_simples_nacional == issuer.op_simples_nacional)
+    recusa = db.scalar(select(func.max(FiscalDocument.transmitido_em)).join(Issuer, Issuer.id == FiscalDocument.issuer_id)
+                       .where(*iguais, FiscalDocument.status == "rejeitado",
+                              FiscalDocument.transmitido_em > utcnow() - dt.timedelta(days=RECUSA_VALE_DIAS),
+                              cast(FiscalDocument.ultima_resposta, String).contains(f'"{CANAL_NAO_LIBERADO}"')))
+    if recusa is None or db.scalar(select(FiscalDocument.id).join(Issuer, Issuer.id == FiscalDocument.issuer_id)
+                                   .where(*iguais, FiscalDocument.autorizado_em > recusa).limit(1)):
+        return None
+    regime = "fora do Simples Nacional" if issuer.op_simples_nacional == "1" else "deste regime tributário"
+    return (f"{CANAL_NAO_LIBERADO}: em {recusa.astimezone(tz()):%d/%m/%Y} a SEFIN recusou empresa {regime} neste município, que "
+            "não a liberou no Emissor Nacional. Emita no sistema da prefeitura e descarte esta nota aqui")
 
 
 # ============================================================================ agendador
@@ -469,6 +491,8 @@ def _transmitir(db: Session, job: EmissionJob, client_factory: ClientFactory | N
     doc = db.get(FiscalDocument, job.document_id) if job.document_id else None
 
     motivo = travas(job, issuer, rule)
+    if not motivo and (doc is None or doc.transmitido_em is None):
+        motivo = recusa_do_municipio(db, issuer, job.ambiente)
     if motivo:
         _bloquear(db, job, motivo, doc)
         return job
@@ -1005,6 +1029,9 @@ def aprovar(db: Session, job: EmissionJob, user_id, role: str) -> None:
     erros = validar_snapshot(job.snapshot, leiaute_dps=leiaute(job.ambiente)) if job.modelo == "NFSE" else []
     if erros:
         raise AcaoInvalida("Cadastro incompleto: " + "; ".join(erros))
+    recusa = recusa_do_municipio(db, db.get(Issuer, job.issuer_id), job.ambiente) if job.modelo == "NFSE" else None
+    if recusa:
+        raise AcaoInvalida(recusa)
     job.status, job.status_motivo = "pendente", None
     job.aprovado_por, job.aprovado_em = user_id, utcnow()
     job.next_attempt_at = utcnow()
@@ -1101,6 +1128,7 @@ ONDE = {
     "tomador": "Cadastros › Tomadores",
     "servico": "Cadastros › Serviços (NFS-e)",
     "nota": "a própria nota: descarte e crie de novo com o valor certo",
+    "prefeitura": "sistema da prefeitura, fora da Central",
 }
 
 
@@ -1117,14 +1145,17 @@ def _onde(msg: str) -> str:
     return "servico"
 
 
-def diagnosticar(snapshot: dict, job: EmissionJob, ambiente: str) -> list[dict]:
-    """Pendências do cadastro com o lugar onde corrigir (emissor, tomador, serviço ou a própria nota)."""
+def diagnosticar(db: Session, snapshot: dict, job: EmissionJob, ambiente: str) -> list[dict]:
+    """Pendências da nota com o lugar onde corrigir (emissor, tomador, serviço, a própria nota ou a prefeitura)."""
     ids = {"emissor": str(job.issuer_id), "tomador": str(job.customer_id) if job.customer_id else None,
            "servico": (snapshot.get("service") or {}).get("id"), "nota": str(job.id)}
     out = []
     for e in validar_snapshot(snapshot, leiaute_dps=leiaute(ambiente)):
         onde = _onde(e)
         out.append({"mensagem": e, "onde": onde, "onde_rotulo": ONDE[onde], "id": ids[onde]})
+    recusa = recusa_do_municipio(db, db.get(Issuer, job.issuer_id), ambiente)
+    if recusa:
+        out.append({"mensagem": recusa, "onde": "prefeitura", "onde_rotulo": ONDE["prefeitura"], "id": None})
     return out
 
 
@@ -1233,7 +1264,7 @@ def reprocessar(db: Session, job: EmissionJob) -> dict:
     job.valor = Decimal(valor)
     job.ambiente = issuer.ambiente
     job.tentativas = 0
-    pend = diagnosticar(job.snapshot, job, job.ambiente)
+    pend = diagnosticar(db, job.snapshot, job, job.ambiente)
     if pend:
         job.status = "bloqueado"
         job.status_motivo = ("Reprocessada com pendências. Corrija e reprocesse de novo: "
@@ -1271,7 +1302,7 @@ def trocar_servico(db: Session, job: EmissionJob, service_id) -> None:
         job.snapshot["painel"] = painel
     job.ambiente, job.tentativas = issuer.ambiente, 0
     job.aprovado_por = job.aprovado_em = None
-    pend = diagnosticar(job.snapshot, job, job.ambiente)
+    pend = diagnosticar(db, job.snapshot, job, job.ambiente)
     if pend:
         job.status = "bloqueado"
         job.status_motivo = (f"Serviço trocado para {serv.nome}, com pendências: "
@@ -1319,7 +1350,7 @@ def conferir(db: Session, job: EmissionJob) -> list[dict]:
         from . import venda_painel
         return venda_painel.pendencias(db, job) if venda_painel.do_painel(job) else []
     issuer, cust, serv, valor, desc, data_em = _dados_atuais(db, job)
-    return diagnosticar(montar_snapshot(issuer, cust, serv, valor, job.competencia, data_em, desc), job, issuer.ambiente)
+    return diagnosticar(db, montar_snapshot(issuer, cust, serv, valor, job.competencia, data_em, desc), job, issuer.ambiente)
 
 
 def reenviar_mesma_dps(db: Session, job: EmissionJob, role: str) -> None:
