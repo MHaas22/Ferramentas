@@ -96,4 +96,9 @@ Reservado. Quando o usuário enviar a planilha, este passo vai dizer onde ela fi
    - Depois `action: "publish"` com o mesmo `url`, `file_path` = `icms-st-ms/Calculadora_ICMS-ST_MS.html` e `label` = `Dados AAAA-MM-DD`.
      Não passe `icon` nem `capabilities` (a página mantém os que já tem).
    - Republique só quando algum dado mudou além das datas de conferência.
+   - Se a ferramenta Artifact não existir na sessão, use o servidor `claude-artifacts`: `get_artifact` com o link
+     (slug `9a923f0c-fcc9-40f5-8cca-d427fb2d2e19`; a página é pública, então passe `shared_live: "public"` e
+     `artifact_title: "Calculadora ICMS-ST MS"`) e depois `publish_files` com `files: [{as: "index.html", path: <caminho absoluto
+     do Calculadora_ICMS-ST_MS.html>}]`, `base_version` = versão retornada e `label` = `Dados AAAA-MM-DD`.
+     Para mudanças pequenas, `edit_version` com trechos exatos da linha `window.ICMS_DADOS` também serve.
 6. Termine com um resumo curto em português: o que foi conferido, o que mudou (com o ato), o que ficou pendente e as fontes que falharam.
