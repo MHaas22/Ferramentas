@@ -2,6 +2,10 @@
 
 Registro automático de cada atualização da base da calculadora (mais recente no topo).
 
+## 2026-12-24
+- PMPF: passa a referir o Ato COTEPE/PMPF nº 33, de 23/12/2026 (DOU 24/12/2026), com vigência a partir de 01/01/2027. Valores de MS alterados: QAV 7,7790 → 8,1005; AEHC 4,1361 → 4,2593; GNV 4,4399 → 4,3939 (redução).
+- Subanexo I, alíquota interna (17%) e FECOMP (2%): sem alteração.
+
 ## 2026-12-12
 - Alíquota interna: publicada a Lei nº 6.666, de 10/12/2026 (DOE-MS 11/12/2026), que eleva a alíquota modal (Lei nº 1.810/1997, art. 41, III) de 17% para 19% com efeitos a partir de 11/03/2027. A calculadora mantém 17% até 10/03/2027; troca agendada no ROTINA-ATUALIZACAO.md.
 - PMPF, Subanexo I e FECOMP: sem alteração.

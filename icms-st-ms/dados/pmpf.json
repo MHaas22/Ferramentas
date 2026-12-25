@@ -1,24 +1,24 @@
 {
-  "atualizado_em": "2026-12-23",
-  "ato": "Ato COTEPE/PMPF nº 32, de 9 de dezembro de 2026",
-  "publicacao": "2026-12-10",
-  "vigencia_inicio": "2026-12-16",
-  "url": "https://www.confaz.fazenda.gov.br/legislacao/atos-pmpf/2026/ato-cotepe-pmpf-32-26",
+  "atualizado_em": "2026-12-24",
+  "ato": "Ato COTEPE/PMPF nº 33, de 23 de dezembro de 2026",
+  "publicacao": "2026-12-24",
+  "vigencia_inicio": "2027-01-01",
+  "url": "https://www.confaz.fazenda.gov.br/legislacao/atos-pmpf/2026/ato-cotepe-pmpf-33-26",
   "uf": "MS",
   "itens": [
     {
       "produto": "QAV · querosene de aviação",
-      "valor": 7.779,
+      "valor": 8.1005,
       "unidade": "litro"
     },
     {
       "produto": "AEHC · etanol hidratado combustível",
-      "valor": 4.1361,
+      "valor": 4.2593,
       "unidade": "litro"
     },
     {
       "produto": "GNV · gás natural veicular",
-      "valor": 4.4399,
+      "valor": 4.3939,
       "unidade": "m³"
     }
   ],
