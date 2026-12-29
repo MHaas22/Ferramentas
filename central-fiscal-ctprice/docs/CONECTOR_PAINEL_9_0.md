@@ -98,9 +98,9 @@ async function desistirNaCentral(pedido, notaId) {
 cada página como `<img src="data:image/png;base64,...">`. Não grave as imagens no banco do painel.
 
 **Abrir sem o conector:** quem é convidado de outra organização não tem o conector no painel. Para todos, a janela do
-olhinho mostra também o link `https://ctprice-nfe.duckdns.org/nota/<chave>`, que abre o PDF na tela (NFS-e e NF-e), sem login. Quem tem o
+olhinho mostra também o link `https://ctprice-nfe.duckdns.org/nota/<chave>`, que mostra a nota na tela (NFS-e e NF-e) com o botão **Baixar PDF**, sem login. Quem tem o
 link vê aquela nota; não há lista nem busca. Só nota de produção, com limite por IP, fora dos buscadores e registrada na
-auditoria (`documento.visto_pelo_link`).
+auditoria (`documento.visto_pelo_link` e `documento.baixado_pelo_link`).
 
 Só interromper o pedido na fila do painel não desiste da nota na Central.
 

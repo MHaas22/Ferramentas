@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import datetime as dt
 import io
+import threading
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -279,18 +280,22 @@ def _qr_png(url: str) -> ImageReader:
 
 
 # ------------------------------------------------------------------ geração
+_PDFIUM = threading.Lock()  # o PDFium não aceita uso por duas threads ao mesmo tempo
+
+
 def imagens(pdf: bytes, dpi: int = 130) -> list[bytes]:
-    """As páginas do DANFSe em PNG, para telas que não abrem PDF (o painel roda isolado dentro do Claude)."""
+    """As páginas do PDF em PNG, para o painel (roda isolado dentro do Claude) e para a página pública da nota."""
     import pypdfium2
     saida = []
-    doc = pypdfium2.PdfDocument(pdf)
-    try:
-        for pagina in doc:
-            b = io.BytesIO()
-            pagina.render(scale=dpi / 72).to_pil().convert("RGB").quantize(32).save(b, "PNG", optimize=True)
-            saida.append(b.getvalue())
-    finally:
-        doc.close()
+    with _PDFIUM:
+        doc = pypdfium2.PdfDocument(pdf)
+        try:
+            for pagina in doc:
+                b = io.BytesIO()
+                pagina.render(scale=dpi / 72).to_pil().convert("RGB").quantize(32).save(b, "PNG", optimize=True)
+                saida.append(b.getvalue())
+        finally:
+            doc.close()
     return saida
 
 

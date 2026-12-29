@@ -41,28 +41,47 @@ def doc(client, db, cenario):
 
 def test_abre_na_tela_sem_login_fora_dos_buscadores_e_na_auditoria(client, db, doc):
     r = client.get(f"/nota/{CHAVE}")
-    assert r.status_code == 200 and r.content.startswith(b"%PDF") and r.headers["content-type"] == "application/pdf"
-    assert r.headers["content-disposition"].startswith("inline")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
+    assert 'src="data:image/png;base64,iVBOR' in r.text and f'href="/nota/{CHAVE}/pdf"' in r.text and "Baixar PDF" in r.text
+    assert "default-src 'none'" in r.headers["content-security-policy"]
     assert "noindex" in r.headers["x-robots-tag"] and r.headers["cache-control"] == "no-store"
     assert r.headers["referrer-policy"] == "no-referrer"
     assert db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.acao == "documento.visto_pelo_link")) == 1
     assert client.get(f"/api/documentos/{doc.id}/danfse").status_code == 401  # o resto continua com login
 
 
+def test_baixar_pdf_sem_login_e_na_auditoria(client, db, doc):
+    r = client.get(f"/nota/{CHAVE}/pdf")
+    assert r.status_code == 200 and r.content.startswith(b"%PDF") and r.headers["content-type"] == "application/pdf"
+    assert r.headers["content-disposition"] == f'attachment; filename="DANFSe-{CHAVE}.pdf"'
+    assert "noindex" in r.headers["x-robots-tag"] and r.headers["cache-control"] == "no-store"
+    assert db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.acao == "documento.baixado_pelo_link")) == 1
+
+
+def test_sem_a_imagem_abre_o_pdf(client, doc, monkeypatch):
+    def falha(_pdf):
+        raise RuntimeError("PDFium")
+    monkeypatch.setattr(nota_publica.danfse, "imagens", falha)
+    r = client.get(f"/nota/{CHAVE}")
+    assert r.status_code == 200 and r.content.startswith(b"%PDF") and r.headers["content-disposition"].startswith("inline")
+
+
 def test_so_abre_nota_de_producao_emitida_e_com_a_chave_inteira(client, db, doc):
     for c in ("4" * 50, "5" * 49, "5" * 51, "x", "%25", "5" * 49 + "%0A"):
         r = client.get(f"/nota/{c}")
         assert r.status_code == 404 and b"%PDF" not in r.content
+        assert client.get(f"/nota/{c}/pdf").status_code == 404
     for campo, valor in (("ambiente", "homologacao"), ("status", "rejeitado")):
         antes = getattr(doc, campo)
         setattr(doc, campo, valor)
         db.commit()
-        assert client.get(f"/nota/{CHAVE}").status_code == 404
+        assert client.get(f"/nota/{CHAVE}").status_code == client.get(f"/nota/{CHAVE}/pdf").status_code == 404
         setattr(doc, campo, antes)
         db.commit()
     doc.status = "cancelado"
     db.commit()
-    assert client.get(f"/nota/{CHAVE}").status_code == 200
+    r = client.get(f"/nota/{CHAVE}")
+    assert r.status_code == 200 and "(cancelada)" in r.text
 
 
 def test_limite_vale_tambem_para_a_chave_certa(client, doc, monkeypatch):
@@ -71,6 +90,7 @@ def test_limite_vale_tambem_para_a_chave_certa(client, doc, monkeypatch):
         assert client.get("/nota/" + "4" * 50).status_code == 404
     r = client.get(f"/nota/{CHAVE}")
     assert r.status_code == 429 and b"%PDF" not in r.content
+    assert client.get(f"/nota/{CHAVE}/pdf").status_code == 429
 
 
 @pytest.fixture
@@ -84,8 +104,9 @@ def nfe(client, db):
 
 def test_nfe_abre_o_danfe_sem_login_e_fica_na_auditoria(client, db, nfe):
     r = client.get(f"/nota/{nfe.chave}")
-    assert r.status_code == 200 and r.content.startswith(b"%PDF") and r.headers["content-type"] == "application/pdf"
-    assert r.headers["content-disposition"] == f'inline; filename="DANFE-{nfe.chave}.pdf"'
+    assert r.status_code == 200 and "data:image/png;base64," in r.text and f"Nota fiscal nº {nfe.numero}" in r.text
+    pdf = client.get(f"/nota/{nfe.chave}/pdf")
+    assert pdf.content.startswith(b"%PDF") and pdf.headers["content-disposition"] == f'attachment; filename="DANFE-{nfe.chave}.pdf"'
     assert "noindex" in r.headers["x-robots-tag"] and r.headers["cache-control"] == "no-store"
     log = db.scalar(select(AuditLog).where(AuditLog.acao == "documento.visto_pelo_link"))
     assert log.entidade == "dfe" and str(log.entidade_id) == str(nfe.id)
