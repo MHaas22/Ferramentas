@@ -6,7 +6,7 @@ import uuid
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -399,6 +399,22 @@ def editar_tomador(cid: uuid.UUID, body: CustomerIn, ctx: Ctx = Depends(tenant_c
 
 
 # ================================================================== serviços
+class ObraIn(BaseModel):
+    """Grupo obra da DPS (TCInfoObra): a obra é identificada por cObra ou por cCIB, nunca pelos dois."""
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    cObra: str | None = Field(None, max_length=30, description="CNO ou CEI")
+    cCIB: str | None = Field(None, pattern=r"^([A-Za-z0-9]{8})?$", description="Cadastro Imobiliário Brasileiro")
+    inscImobFisc: str | None = Field(None, max_length=30, description="Inscrição imobiliária na prefeitura")
+
+    @model_validator(mode="after")
+    def _uma_identificacao(self):
+        if self.cObra and self.cCIB:
+            raise ValueError("Dados da obra: informe o CNO/CEI ou o CIB, não os dois")
+        if self.inscImobFisc and not (self.cObra or self.cCIB):
+            raise ValueError("Dados da obra: a inscrição imobiliária precisa vir com o CNO/CEI ou o CIB")
+        return self
+
+
 class ServiceIn(BaseModel):
     issuer_id: uuid.UUID
     nome: str = Field(min_length=2, max_length=120)
@@ -415,9 +431,14 @@ class ServiceIn(BaseModel):
     retencoes: dict = {}
     deducoes: dict = {}
     ibs_cbs: dict = {}
+    obra: ObraIn = Field(default_factory=ObraIn)
     vigencia_inicio: dt.date | None = None
     vigencia_fim: dt.date | None = None
     ativo: bool = True
+
+    @field_serializer("obra")
+    def _obra_json(self, v: ObraIn) -> dict:
+        return {k: x for k, x in v.model_dump().items() if x}
 
     @field_validator("codigo_trib_nacional")
     @classmethod

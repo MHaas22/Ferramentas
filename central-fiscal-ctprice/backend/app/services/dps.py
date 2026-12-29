@@ -210,6 +210,14 @@ def montar_dps(snapshot: dict, *, ambiente: str, serie: str, numero: int, dh_emi
     else:
         _opt(cs, "cNBS", sv.get("nbs"))
         _sub(cs, "xDescServ", snapshot["descricao"][:2000])
+    ob = sv.get("obra") or {}
+    if ob:  # TCInfoObra: inscImobFisc opcional e depois uma única identificação da obra
+        g = _sub(serv, "obra")
+        _opt(g, "inscImobFisc", ob.get("inscImobFisc"))
+        if ob.get("cObra"):
+            _sub(g, "cObra", ob["cObra"])
+        else:
+            _opt(g, "cCIB", ob.get("cCIB"))
 
     val = _sub(inf, "valores")
     vsp = _sub(val, "vServPrest")
@@ -362,6 +370,8 @@ def validar_snapshot(sn: dict, *, leiaute_dps: str = "nt009", prefeitura: bool =
                                  sv.get("codigos_municipais"))
     from ..fiscal import regras_dps  # regras de negócio do Anexo I que dependem do regime e das partes
     e += regras_dps.verificar(sn, convenio_ativo=_convenio(prefeitura or guarulhos))
+    if not guarulhos:  # o web service de Guarulhos tem leiaute próprio, sem este grupo
+        e += regras_dps.verificar_obra(sv)
     cod = sv.get("codigo_trib_nacional") or ""
     if not (cod.isdigit() and len(cod) == 6):
         e.append("Código de tributação nacional (cTribNac) deve ter 6 dígitos — preencha no perfil de serviço")
