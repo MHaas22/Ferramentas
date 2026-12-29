@@ -244,6 +244,8 @@ class ServiceProfile(TimestampMixin, Base):
     retencoes: Mapped[dict] = mapped_column(JSONType, default=dict, nullable=False)
     deducoes: Mapped[dict] = mapped_column(JSONType, default=dict, nullable=False)
     ibs_cbs: Mapped[dict] = mapped_column(JSONType, default=dict, nullable=False)
+    # Grupo obra da DPS: cObra (CNO/CEI) ou cCIB, mais inscImobFisc opcional
+    obra: Mapped[dict] = mapped_column(JSONType, default=dict, server_default=text("'{}'"), nullable=False)
     vigencia_inicio: Mapped[dt.date | None] = mapped_column(Date)
     vigencia_fim: Mapped[dt.date | None] = mapped_column(Date)
     revisado_por: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))

@@ -18,6 +18,20 @@ MEI, ME_EPP, NAO_OPTANTE = "2", "3", "1"
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
+# E0370: o grupo obra é obrigatório nestes códigos; nos demais é proibido (E0372), salvo no 99.01.01
+OBRA_OBRIGATORIA = frozenset(("070201", "070202", "070401", "070501", "070502", "070601", "070602", "070701",
+                              "070801", "071701", "071901", "141403", "141404"))
+
+
+def verificar_obra(sv: dict) -> list[str]:
+    cod, obra = sv.get("codigo_trib_nacional") or "", sv.get("obra") or {}
+    if cod in OBRA_OBRIGATORIA and not (obra.get("cObra") or obra.get("cCIB")):
+        return ["E0370: este serviço exige os dados da obra: informe o CNO/CEI (ou o CIB) no perfil de serviço"]
+    if obra and cod not in OBRA_OBRIGATORIA and cod != "990101":
+        return ["E0372: este serviço não admite dados da obra: apague-os no perfil de serviço"]
+    return []
+
+
 def _tem(v) -> bool:
     return v not in (None, "", {}, [])
 

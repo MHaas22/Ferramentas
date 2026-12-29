@@ -72,7 +72,7 @@ def _dict_service(s: ServiceProfile) -> dict:
         "codigo_trib_nacional": s.codigo_trib_nacional, "codigo_trib_municipal": s.codigo_trib_municipal,
         "codigo_servico_prefeitura": s.codigo_servico_prefeitura, "nbs": s.nbs, "municipio_incidencia_ibge": s.municipio_incidencia_ibge, "trib_issqn": s.trib_issqn,
         "aliquota_iss": str(s.aliquota_iss) if s.aliquota_iss is not None else None, "iss_retido": s.iss_retido,
-        "retencoes": s.retencoes, "deducoes": s.deducoes, "ibs_cbs": s.ibs_cbs,
+        "retencoes": s.retencoes, "deducoes": s.deducoes, "ibs_cbs": s.ibs_cbs, "obra": s.obra or {},
         # lista de cTribMun que o município de incidência administra sob o cTribNac (consulta ADN), ou None
         "codigos_municipais": _codigos_municipais(s),
     }

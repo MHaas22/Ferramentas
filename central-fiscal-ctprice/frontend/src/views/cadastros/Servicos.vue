@@ -16,6 +16,9 @@ const filtro = ref('')
 const lista = ref<any[]>([])
 const form = reactive<any>({})
 const aberto = ref(false)
+// Códigos em que a SEFIN exige os dados da obra (E0370): mesma lista de backend/app/fiscal/regras_dps.py
+const CODIGOS_OBRA = ['070201', '070202', '070401', '070501', '070502', '070601', '070602', '070701', '070801', '071701', '071901', '141403', '141404']
+const obra = reactive({ cObra: '', cCIB: '', inscImobFisc: '' })
 const json = reactive({ retencoes: '{}', deducoes: '{}', ibs_cbs: '{}' })
 
 const busca = ref('')
@@ -95,6 +98,7 @@ function editar(s?: any) {
     vigencia_inicio: '', vigencia_fim: '', ativo: true,
   }, s ? Object.fromEntries(Object.entries(s).map(([k, v]) => [k, v ?? ''])) : {})
   nac.sug = null
+  Object.assign(obra, { cObra: '', cCIB: '', inscImobFisc: '' }, s?.obra || {})
   json.retencoes = JSON.stringify(s?.retencoes || {}, null, 1)
   json.deducoes = JSON.stringify(s?.deducoes || {}, null, 1)
   json.ibs_cbs = JSON.stringify(s?.ibs_cbs || {}, null, 1)
@@ -167,6 +171,7 @@ async function salvar() {
   try {
     body.retencoes = JSON.parse(json.retencoes || '{}'); body.deducoes = JSON.parse(json.deducoes || '{}'); body.ibs_cbs = JSON.parse(json.ibs_cbs || '{}')
   } catch { return falha('Os campos de retenções/deduções/IBS-CBS devem ser JSON válido') }
+  body.obra = { cObra: obra.cObra || null, cCIB: obra.cCIB || null, inscImobFisc: obra.inscImobFisc || null }
   for (const k of ['id', 'tenant_id', 'versao', 'revisado_por', 'revisado_em', 'created_at', 'updated_at']) delete body[k]
   try {
     if (form.id) await api.put(`/api/servicos/${form.id}`, body)
@@ -269,6 +274,14 @@ watch([lista, () => rota.query.editar], () => {
         <div class="ct-field"><label>Município de incidência (IBGE)</label><input v-model="form.municipio_incidencia_ibge" class="ct-input" pattern="\d{7}" placeholder="padrão: do emissor">
           <span v-if="nac.sug?.local_incidencia_excecao" class="ajuda" style="color:var(--ct-warn)">Atenção: neste serviço o ISS é devido no {{ nac.sug.local_incidencia_excecao }} (LC 116, art. 3º). Ajuste se for outro município.</span>
           <span v-else-if="nac.sug" class="ajuda">Município do emissor (regra geral da LC 116, art. 3º).</span></div>
+        <template v-if="CODIGOS_OBRA.includes(form.codigo_trib_nacional) || obra.cObra || obra.cCIB || obra.inscImobFisc">
+          <div class="ct-field"><label>Obra: CNO ou CEI</label><input v-model.trim="obra.cObra" class="ct-input" maxlength="30">
+            <span class="ajuda">Este serviço só é autorizado com a identificação da obra (E0370). Vai em todas as notas deste perfil: para outra obra, crie outro serviço.</span></div>
+          <div class="ct-field"><label>Obra: CIB</label><input v-model.trim="obra.cCIB" class="ct-input" pattern="[A-Za-z0-9]{8}" title="8 caracteres" maxlength="8">
+            <span class="ajuda">Só quando a obra não tem CNO nem CEI.</span></div>
+          <div class="ct-field"><label>Obra: inscrição imobiliária</label><input v-model.trim="obra.inscImobFisc" class="ct-input" maxlength="30">
+            <span class="ajuda">Opcional.</span></div>
+        </template>
         <div class="ct-field"><label>Tributação ISSQN (tribISSQN)</label><select v-model="form.trib_issqn" class="ct-select">
           <option value="1">1 — Operação tributável</option><option value="2">2 — Imunidade</option><option value="3">3 — Exportação</option><option value="4">4 — Não incidência</option></select></div>
         <div class="ct-field"><label>Alíquota ISS (%)</label><input v-model="form.aliquota_iss" class="ct-input num" inputmode="decimal" placeholder="0,00"></div>
