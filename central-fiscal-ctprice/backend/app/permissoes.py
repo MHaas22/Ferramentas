@@ -28,6 +28,8 @@ _DFE = r"dfe|dfe-inutilizacoes|transporte|recebidos|produtos|transportadores|vei
 _REGRAS: list[tuple[re.Pattern, tuple[str, ...] | None, tuple[str, ...]]] = [
     (re.compile(r"^emissoes/([^/]+/(aprovar|reprocessar)|aprovar-lote)$"), None, ("aprovar",)),
     (re.compile(r"^emissoes/[^/]+/cancelar-nfse$"), None, ("cancelar",)),
+    (re.compile(r"^pedidos/[^/]+/autorizar$"), None, ("aprovar",)),
+    (re.compile(r"^pedidos(/|$)"), None, ("emissoes",)),
     (re.compile(r"^emissores/[^/]+/habilitacoes"), None, ("dfe",)),
     (re.compile(rf"^({_CADASTROS})(/|\.|$)"), ("GET", "HEAD"), _LEITURA_CADASTRO),
     (re.compile(rf"^({_CADASTROS})(/|\.|$)"), None, ("cadastros",)),

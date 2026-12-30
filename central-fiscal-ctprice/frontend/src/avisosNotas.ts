@@ -1,8 +1,8 @@
 /** Texto dos avisos de nota (autorizada, rejeitada, cancelamento homologado ou recusado). */
 export interface AvisoNota {
-  tipo: 'autorizada' | 'rejeitada' | 'cancelada' | 'cancelamento_recusado'
+  tipo: 'autorizada' | 'rejeitada' | 'cancelada' | 'cancelamento_recusado' | 'pedido'
   quando: string
-  job_id: string
+  job_id: string  // no aviso de pedido, o id do pedido
   numero?: string | null
   tomador?: string | null
   valor?: string | number | null
@@ -15,6 +15,7 @@ const TITULO: Record<AvisoNota['tipo'], string> = {
   rejeitada: 'NFS-e rejeitada',
   cancelada: 'Cancelamento homologado',
   cancelamento_recusado: 'Cancelamento recusado',
+  pedido: 'Pedido de nota recebido',
 }
 
 export function tituloAviso(a: AvisoNota): string {
@@ -33,4 +34,4 @@ export function textoAviso(a: AvisoNota): string {
   return partes.join(' · ')
 }
 
-export const classeAviso = (a: AvisoNota) => (a.tipo === 'autorizada' || a.tipo === 'cancelada' ? 'ok' : 'erro')
+export const classeAviso = (a: AvisoNota) => (['autorizada', 'cancelada', 'pedido'].includes(a.tipo) ? 'ok' : 'erro')

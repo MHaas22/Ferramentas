@@ -44,7 +44,7 @@ function fechar(id: string) {
 }
 function abrir(a: AvisoNota & { id: string }) {
   fechar(a.id)
-  router.push({ path: '/emissoes', query: { abrir: a.job_id } })
+  router.push({ path: a.tipo === 'pedido' ? '/emissoes/pedidos' : '/emissoes', query: { abrir: a.job_id } })
 }
 const podePedir = () => 'Notification' in window && Notification.permission === 'default'
 async function pedirPermissao() { try { await Notification.requestPermission() } catch { /* ignora */ } }
@@ -73,7 +73,7 @@ onBeforeUnmount(() => { window.clearInterval(timer); document.removeEventListene
       </div>
       <p v-if="textoAviso(a)">{{ textoAviso(a) }}</p>
       <div class="aviso-nota__acoes">
-        <button class="ct-btn sm" type="button" @click="abrir(a)">Abrir a nota</button>
+        <button class="ct-btn sm" type="button" @click="abrir(a)">{{ a.tipo === 'pedido' ? 'Abrir o pedido' : 'Abrir a nota' }}</button>
         <button v-if="podePedir()" class="ct-btn sm" type="button" title="Mostra o aviso também quando a Central estiver em outra aba"
                 @click="pedirPermissao">Avisar fora da aba</button>
       </div>

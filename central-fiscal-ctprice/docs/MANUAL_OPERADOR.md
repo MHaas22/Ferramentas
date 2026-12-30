@@ -46,6 +46,13 @@ Ative o MFA em **Administração › Minha conta**.
 
 **Nota sem tomador informado.** Em *Nova emissão › Avulsa*, escolha **Tomador não informado**. A NFS-e sai sem os dados do tomador. Vale só para o Emissor Nacional e não pode ter ISS retido.
 
+**Pedidos recebidos (link).** Quem precisa de nota abre `/pedir-nota`, entra com o CNPJ da empresa e o código dela, e preenche o pedido. Nada é emitido pelo link.
+
+- **Códigos**: em *NFS-e · NF-e › Pedidos recebidos › Acesso das empresas*, o administrador gera, troca ou desativa o código de cada empresa. *Copiar mensagem* traz o link e o código prontos para enviar. Quem tem o código também vê os últimos 10 pedidos da empresa.
+- **Conferir**: escolha ou corrija serviço, valor, competência e descrição. **Autorizar emissão** cria a nota e já a aprova. Se faltar algo no cadastro, nada é criado e o pedido continua aberto.
+- **Devolver**: escreva o motivo. Ele aparece na página do link; a Central não envia mensagem.
+- Nota ou pedido igual (mesmo cliente, mês e valor) aparece como aviso e exige confirmação. Notas emitidas fora da Central não entram nessa conferência.
+
 ## 5. Documentos e e-mail
 
 - Downloads: XML da DPS assinada, XML da NFS-e e **DANFSe (PDF)**, gerado pela Central a partir do XML da NFS-e (NT 008/2026).

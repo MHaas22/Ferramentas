@@ -32,6 +32,8 @@ export const router = createRouter({
     { path: '/cadastros/:sub?', component: () => import('./views/Cadastros.vue') },
     // Programações foram para Cadastros › Programações (links antigos continuam funcionando)
     { path: '/recorrencias/:sub?', redirect: to => ({ path: '/cadastros/programacoes', query: to.params.sub === 'previa' ? { ver: 'previa' } : {} }) },
+    { path: '/pedir-nota', component: () => import('./views/PedirNota.vue'), meta: { publica: true, solta: true } },
+    { path: '/emissoes/pedidos', component: () => import('./views/Pedidos.vue') },
     { path: '/emissoes/:sub?', component: () => import('./views/Emissoes.vue') },
     { path: '/notas', redirect: () => (liberado('emissoes') ? '/emissoes' : '/dfe') },
     { path: '/nfse', redirect: '/notas' },
