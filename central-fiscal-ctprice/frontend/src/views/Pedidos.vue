@@ -3,13 +3,12 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, qs } from '../api'
-import Aviso from '../components/Aviso.vue'
 import CtCard from '../components/CtCard.vue'
 import Icon from '../components/Icon.vue'
 import Modal from '../components/Modal.vue'
 import NotasSubnav from '../components/NotasSubnav.vue'
 import { AMBIENTE, brl, competenciaBR, dataHoraBR, documentoBR, paraDecimal } from '../format'
-import { SITUACAO_PEDIDO, mensagemDeAcesso } from '../pedidos'
+import { SITUACAO_PEDIDO, mensagemDoLink } from '../pedidos'
 import { avisar, falha, pode } from '../store'
 
 const route = useRoute(), router = useRouter()
@@ -76,20 +75,19 @@ function devolver() {
   decidir('devolver', { motivo: dev.motivo }, 'Pedido devolvido.')
 }
 
-// ------------------------------------------------------------------ códigos das empresas (administrador)
+// ------------------------------------------------------------------ link e empresas liberadas (administrador)
 const origem = location.origin, link = origem + '/pedir-nota'
-const acessos = ref<any[]>([]), busca = ref(''), trocar = ref<any>(null)
+const acessos = ref<any[]>([]), busca = ref('')
 async function carregarAcessos() { try { acessos.value = await api.get('/api/pedidos/acessos') } catch (e) { falha(e) } }
 if (pode.admin()) carregarAcessos()
 const visiveis = computed(() => {
   const t = busca.value.trim().toLowerCase(), n = t.replace(/\D/g, '')
   return acessos.value.filter(a => !t || a.emissor.toLowerCase().includes(t) || (n.length > 2 && a.cnpj.includes(n)))
 })
-async function mudarAcesso(a: any, acao: 'codigo' | 'desativar') {
+async function mudarAcesso(a: any) {
   try {
-    const r = await api.post(`/api/pedidos/acessos/${a.issuer_id}/${acao}`)
-    acessos.value = acessos.value.map(x => (x.issuer_id === r.issuer_id ? r : x)); trocar.value = null
-    avisar(acao === 'codigo' ? 'Código gerado. Use Copiar mensagem para enviar à empresa.' : 'Acesso desativado.')
+    a.liberado = (await api.put(`/api/pedidos/acessos/${a.issuer_id}`, { liberado: !a.liberado })).liberado
+    avisar(a.liberado ? 'Empresa liberada para pedir nota pelo link.' : 'Empresa bloqueada: o link não aceita mais o CNPJ dela.')
   } catch (e) { falha(e) }
 }
 async function copiar(texto: string, msg: string) {
@@ -123,25 +121,20 @@ async function copiar(texto: string, msg: string) {
       </table></div>
     </CtCard>
 
-    <CtCard v-if="pode.admin()" titulo="Acesso das empresas" sub="O link é o mesmo para todas. Cada empresa entra com o CNPJ e o próprio código." icone="cadeado">
+    <CtCard v-if="pode.admin()" titulo="Link para pedir nota" sub="O link é o mesmo para todas as empresas. Quem pede entra só com o CNPJ." icone="cadeado">
       <div class="flex flex-wrap items-center gap-3 mb-4"><b class="mono" style="overflow-wrap:anywhere">{{ link }}</b>
-        <button class="ct-btn sm" @click="copiar(link, 'Link copiado.')">Copiar link</button></div>
+        <button class="ct-btn sm" @click="copiar(link, 'Link copiado.')">Copiar link</button>
+        <button class="ct-btn sm" @click="copiar(mensagemDoLink(origem), 'Mensagem copiada, com o link.')">Copiar mensagem</button></div>
       <div class="ct-field mb-4"><label for="busca-acesso">Buscar empresa</label>
         <div class="ct-search"><input id="busca-acesso" v-model="busca" class="ct-input" placeholder="Nome ou CNPJ"><Icon nome="busca" /></div></div>
       <div class="ct-table-wrap" style="max-height:420px;overflow-y:auto"><table class="ct-table">
-        <thead><tr><th>Empresa</th><th>Código</th><th>Último uso</th><th></th></tr></thead>
+        <thead><tr><th>Empresa</th><th>Pedidos pelo link</th><th>Último pedido</th><th></th></tr></thead>
         <tbody>
           <tr v-for="a in visiveis" :key="a.issuer_id">
             <td><b>{{ a.emissor }}</b><br><small class="mono" style="color:var(--ct-muted)">{{ documentoBR(a.cnpj) }}</small></td>
-            <td><b v-if="a.ativo" class="mono" style="font-size:15px;white-space:nowrap">{{ a.codigo }}</b><span v-else style="color:var(--ct-muted)">Sem acesso</span></td>
-            <td>{{ a.ultimo_uso_em ? dataHoraBR(a.ultimo_uso_em) : '—' }}</td>
-            <td class="acoes">
-              <template v-if="a.ativo">
-                <button class="ct-btn sm" @click="copiar(mensagemDeAcesso(a.emissor, documentoBR(a.cnpj), a.codigo, origem), 'Mensagem copiada, com o link e o código.')">Copiar mensagem</button>
-                <button class="ct-btn sm ml-1" @click="trocar = a">Trocar ou desativar</button>
-              </template>
-              <button v-else class="ct-btn sm" @click="mudarAcesso(a, 'codigo')"><Icon nome="mais" />Gerar código</button>
-            </td>
+            <td><span class="ct-chip st" :class="a.liberado ? 'st-ok' : 'st-neutro'">{{ a.liberado ? 'Liberado' : 'Bloqueado' }}</span></td>
+            <td>{{ a.ultimo_pedido_em ? dataHoraBR(a.ultimo_pedido_em) : '—' }}</td>
+            <td class="acoes"><button class="ct-btn sm" @click="mudarAcesso(a)">{{ a.liberado ? 'Bloquear' : 'Liberar' }}</button></td>
           </tr>
           <tr v-if="!visiveis.length"><td colspan="4" class="vazio">Nenhuma empresa encontrada.</td></tr>
         </tbody>
@@ -149,18 +142,12 @@ async function copiar(texto: string, msg: string) {
     </CtCard>
   </section>
 
-  <Modal v-if="trocar" titulo="Trocar ou desativar o código" @fechar="trocar = null">
-    <p><b>{{ trocar.emissor }}</b></p>
-    <Aviso tipo="warn">O código atual deixa de valer na hora. Se trocar, envie o novo a quem pede nota por esta empresa.</Aviso>
-    <div class="ct-actions mt-4"><button class="ct-btn ct-btn--primary" @click="mudarAcesso(trocar, 'codigo')">Trocar código</button>
-      <button class="ct-btn perigo" @click="mudarAcesso(trocar, 'desativar')">Desativar acesso</button></div>
-  </Modal>
-
   <Modal v-if="det" :titulo="`Pedido ${det.protocolo}`" largo @fechar="det = null">
     <ul v-if="det.avisos.length" class="grid gap-2 mb-3"><li v-for="a in det.avisos" :key="a" class="ct-warn">{{ a }}</li></ul>
     <p><b>Quem emite:</b> {{ det.emissor }} ({{ documentoBR(det.emissor_cnpj) }}) <span v-if="det.ambiente !== 'producao'" class="selo-amb" :class="det.ambiente">{{ AMBIENTE[det.ambiente] }}</span></p>
     <p class="mt-1"><b>Para quem:</b> {{ det.tomador }}<template v-if="det.tomador_documento"> ({{ documentoBR(det.tomador_documento) }})</template><template v-if="det.tomador_email"> · {{ det.tomador_email }}</template></p>
     <p class="mt-1"><b>Quem pediu:</b> {{ det.solicitante }} · {{ det.contato }} · {{ dataHoraBR(det.enviado_em) }}</p>
+    <p v-if="det.status === 'recebido'" class="ajuda">O link não confirma quem está pedindo. Na dúvida, fale com a empresa antes de autorizar.</p>
 
     <template v-if="det.status === 'recebido'">
       <div class="ct-fields mt-4">
@@ -185,7 +172,7 @@ async function copiar(texto: string, msg: string) {
 
     <div v-if="dev.aberto" class="ct-field mt-3"><label for="c-motivo">Motivo da devolução</label>
       <textarea id="c-motivo" v-model="dev.motivo" class="ct-input" rows="2" maxlength="500"></textarea>
-      <span class="ajuda">Quem pediu vê este texto na página do link. A Central não manda mensagem.</span></div>
+      <span class="ajuda">Quem pediu vê este texto na página do link, no aparelho em que fez o pedido. A Central não manda mensagem.</span></div>
     <div aria-live="polite"><div v-if="erro" class="ct-alert mt-3">{{ erro }}</div></div>
     <div v-if="det.status === 'recebido' && pode.editar()" class="ct-actions mt-4">
       <template v-if="!dev.aberto">

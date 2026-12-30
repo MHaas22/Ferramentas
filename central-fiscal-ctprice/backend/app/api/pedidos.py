@@ -1,14 +1,15 @@
 """Pedido de nota pelo link (/pedir-nota): quem precisa da nota preenche, a CT Price confere e autoriza.
 
-Decisão do Michael (30/12/2026): link único para todos, com um código por empresa, porque o CNPJ é público e sozinho
-não prova nada. Nada é emitido pelo link: o pedido espera em NFS-e › Pedidos recebidos até alguém autorizar.
-Rotas /api/publico/*: sem login, com limite por IP; CNPJ sem acesso e código errado dão a mesma resposta.
+Decisão do Michael (30/12/2026): link único para todos, só com o CNPJ da empresa, sem código. Como o CNPJ é público, a
+página não revela nada da empresa além do nome e dos serviços: nem clientes cadastrados, nem pedidos de outras pessoas.
+Quem pediu acompanha pela chave_envio (UUID sorteado e guardado no aparelho).
+Nada é emitido pelo link: o pedido espera em NFS-e › Pedidos recebidos até alguém autorizar.
+Rotas /api/publico/*: sem login, com limite por IP.
 """
 from __future__ import annotations
 
 import datetime as dt
 import re
-import secrets
 import uuid
 from decimal import Decimal
 
@@ -22,9 +23,8 @@ from sqlalchemy.orm import Session
 from ..config import get_settings
 from ..db import get_db
 from ..deps import Ctx, rate_limit, tenant_ctx
-from ..models import (Customer, EmissionJob, FiscalDocument, Issuer, PedidoAcesso, PedidoNota, RecurrenceRule,
-                      ServiceProfile, utcnow)
-from ..security import consteq, decrypt, encrypt, limpar_documento, tipo_documento
+from ..models import Customer, EmissionJob, FiscalDocument, Issuer, PedidoNota, RecurrenceRule, ServiceProfile, utcnow
+from ..security import limpar_documento, tipo_documento
 from ..services import audit, cnpj_publico
 from ..services.emission import AcaoInvalida, aprovar, tz
 from .common import owned
@@ -32,9 +32,8 @@ from .emissoes import AvulsaIn, _criar_avulsa
 
 router = APIRouter(tags=["pedidos"])
 
-LETRAS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # sem 0/O e 1/I/L, que se confundem ao ditar o código
 LIMITE_IP, JANELA_IP_S = 60, 300
-LIMITE_EMPRESA, JANELA_EMPRESA_S = 100, 3600
+LIMITE_ENVIO_IP, LIMITE_ENVIO_EMPRESA, JANELA_ENVIO_S = 40, 100, 3600
 MESES_ATRAS = 12
 _CAMPOS_CARTAO = ("razao_social", "cep", "logradouro", "numero", "complemento", "bairro", "municipio_ibge",
                   "municipio_nome", "uf")
@@ -48,10 +47,6 @@ def _espacos(v: str | None) -> str | None:
     return re.sub(r"\s+", " ", v).strip() or None if v else None
 
 
-def _codigo_limpo(v: str) -> str:
-    return re.sub(r"[^A-Z0-9]", "", v.upper())
-
-
 # ------------------------------------------------------------------ página pública
 @router.get("/pedir-nota", include_in_schema=False)
 def pagina():
@@ -60,31 +55,25 @@ def pagina():
 
 class AcessoIn(BaseModel):
     cnpj: str = Field(max_length=30)
-    codigo: str = Field(max_length=30)
 
 
-def _entrar(db: Session, request: Request, b: AcessoIn) -> tuple[PedidoAcesso, Issuer, str | None]:
-    ip = request.client.host if request.client else None
-    rate_limit(f"pedido:{ip or '?'}", LIMITE_IP, JANELA_IP_S)
-    codigo = _codigo_limpo(b.codigo)
-    for a, em in db.execute(select(PedidoAcesso, Issuer).join(Issuer, Issuer.id == PedidoAcesso.issuer_id).where(
-            Issuer.cnpj == limpar_documento(b.cnpj), Issuer.ativo, PedidoAcesso.ativo)):
-        if consteq(decrypt(a.codigo_cifrado).decode(), codigo):
-            return a, em, ip
-    # 403, e não 401: 401 levaria a página para o login da Central
-    raise HTTPException(403, "CNPJ ou código da empresa não confere. Confira com a CT Price.")
+def _entrar(db: Session, request: Request, b: AcessoIn) -> tuple[Issuer, str]:
+    ip = request.client.host if request.client else "?"
+    rate_limit(f"pedido:{ip}", LIMITE_IP, JANELA_IP_S)
+    em = db.scalar(select(Issuer).where(Issuer.cnpj == limpar_documento(b.cnpj), Issuer.ativo, Issuer.aceita_pedido_link)
+                   .order_by(Issuer.created_at).limit(1))
+    if em is None:  # 403, e não 401: 401 levaria a página para o login da Central
+        raise HTTPException(403, "Esta empresa não está liberada para pedir nota por aqui. Confira o CNPJ ou fale com a CT Price.")
+    return em, ip
 
 
-def _tomador(db: Session, em: Issuer, documento: str) -> dict:
-    """Dados do cliente: primeiro o cadastro do próprio emissor, depois o cartão CNPJ. CPF não tem consulta pública."""
+def _tomador(documento: str) -> dict:
+    """Dados do cliente pelo cartão CNPJ, que é público. O cadastro da Central não é consultado: revelaria quem é cliente."""
     doc = limpar_documento(documento)
     tipo = tipo_documento(doc)
     if not tipo:
         raise HTTPException(422, "CNPJ ou CPF do cliente inválido")
-    c = _cliente(db, em, doc)
-    if c:
-        return {"documento": doc, "tipo_documento": tipo, "razao_social": c.razao_social, "cadastrado": True}
-    d = {"documento": doc, "tipo_documento": tipo, "razao_social": None, "cadastrado": False}
+    d = {"documento": doc, "tipo_documento": tipo, "razao_social": None}
     s = get_settings()
     if tipo == "CNPJ" and doc.isdigit() and s.cnpj_consulta_habilitada:
         try:
@@ -115,22 +104,30 @@ def _situacao(p: PedidoNota, j: EmissionJob | None) -> str:
 
 @router.post("/api/publico/pedidos/empresa")
 def abrir_empresa(b: AcessoIn, request: Request, db: Session = Depends(get_db)):
-    a, em, _ = _entrar(db, request, b)
-    a.ultimo_uso_em = utcnow()
+    em, _ = _entrar(db, request, b)
     servicos = db.scalars(select(ServiceProfile).where(ServiceProfile.tenant_id == em.tenant_id, ServiceProfile.issuer_id == em.id,
                                                        ServiceProfile.ativo).order_by(ServiceProfile.nome))
-    pedidos = []
-    for p in db.scalars(select(PedidoNota).where(PedidoNota.tenant_id == em.tenant_id, PedidoNota.issuer_id == em.id)
-                        .order_by(PedidoNota.created_at.desc()).limit(10)):
+    return {"empresa": em.razao_social, "municipio": em.municipio_nome, "uf": em.uf,
+            "servicos": [{"id": str(s.id), "nome": s.nome} for s in servicos]}
+
+
+class SituacaoIn(AcessoIn):
+    chaves: list[uuid.UUID] = Field(max_length=10)
+
+
+@router.post("/api/publico/pedidos/situacao")
+def situacao(b: SituacaoIn, request: Request, db: Session = Depends(get_db)):
+    """Pedidos feitos neste aparelho. Só responde por quem tem a chave de cada envio; o CNPJ sozinho não mostra nada."""
+    em, _ = _entrar(db, request, b)
+    out = []
+    for p in db.scalars(select(PedidoNota).where(PedidoNota.tenant_id == em.tenant_id, PedidoNota.issuer_id == em.id,
+                                                 PedidoNota.chave_envio.in_(b.chaves)).order_by(PedidoNota.created_at.desc())):
         j, doc = _nota(db, p)
         sit = _situacao(p, j)
-        pedidos.append({"protocolo": p.protocolo, "enviado_em": p.created_at, "cliente": p.tomador.get("razao_social"),
-                        "valor": str(p.valor), "competencia": p.competencia, "situacao": sit,
-                        "motivo": p.motivo_devolucao, "numero": doc.numero_nfse if doc and sit == "emitida" else None,
-                        "link": f"/nota/{doc.chave_acesso}" if doc and sit == "emitida" and doc.ambiente == "producao" else None})
-    out = {"empresa": em.razao_social, "municipio": em.municipio_nome, "uf": em.uf,
-           "servicos": [{"id": str(s.id), "nome": s.nome} for s in servicos], "pedidos": pedidos}
-    db.commit()
+        out.append({"protocolo": p.protocolo, "enviado_em": p.created_at, "cliente": p.tomador.get("razao_social"),
+                    "valor": str(p.valor), "competencia": p.competencia, "situacao": sit,
+                    "motivo": p.motivo_devolucao, "numero": doc.numero_nfse if doc and sit == "emitida" else None,
+                    "link": f"/nota/{doc.chave_acesso}" if doc and sit == "emitida" and doc.ambiente == "producao" else None})
     return out
 
 
@@ -140,9 +137,9 @@ class TomadorIn(AcessoIn):
 
 @router.post("/api/publico/pedidos/tomador")
 def consultar_tomador(b: TomadorIn, request: Request, db: Session = Depends(get_db)):
-    _, em, _ = _entrar(db, request, b)
-    d = _tomador(db, em, b.documento)
-    return {k: d.get(k) for k in ("razao_social", "municipio_nome", "uf", "cadastrado")}
+    _entrar(db, request, b)
+    d = _tomador(b.documento)
+    return {k: d.get(k) for k in ("razao_social", "municipio_nome", "uf")}
 
 
 class DadosNota(BaseModel):
@@ -201,18 +198,20 @@ class PedidoIn(AcessoIn, DadosNota):
 
 @router.post("/api/publico/pedidos")
 def enviar(b: PedidoIn, request: Request, db: Session = Depends(get_db)):
-    a, em, ip = _entrar(db, request, b)
+    em, ip = _entrar(db, request, b)
     repetido = db.scalar(select(PedidoNota).where(PedidoNota.chave_envio == b.chave_envio, PedidoNota.issuer_id == em.id))
     if repetido:
         return {"protocolo": repetido.protocolo}
-    rate_limit(f"pedido-empresa:{em.id}", LIMITE_EMPRESA, JANELA_EMPRESA_S)
+    rate_limit(f"pedido-envio:{ip}", LIMITE_ENVIO_IP, JANELA_ENVIO_S)
+    rate_limit(f"pedido-empresa:{em.id}", LIMITE_ENVIO_EMPRESA, JANELA_ENVIO_S)
     serv = db.get(ServiceProfile, b.service_profile_id) if b.service_profile_id else None
     if b.service_profile_id and (serv is None or serv.issuer_id != em.id or not serv.ativo):
         raise HTTPException(422, "Serviço não encontrado. Recarregue a página.")
     tomador = {}
     if not b.sem_tomador:
-        tomador = _tomador(db, em, b.documento)
-        tomador["razao_social"] = tomador["razao_social"] or _espacos(b.nome_cliente)
+        tomador = _tomador(b.documento)
+        if not tomador["razao_social"]:
+            tomador |= {"razao_social": _espacos(b.nome_cliente), "nome_digitado": True}
         if not tomador["razao_social"]:
             raise HTTPException(422, "Informe o nome do cliente")
         tomador["email"] = b.email_cliente
@@ -221,7 +220,6 @@ def enviar(b: PedidoIn, request: Request, db: Session = Depends(get_db)):
                    competencia=b.competencia, valor=b.valor, descricao=b.descricao, solicitante=b.solicitante,
                    contato=b.contato, ip=ip)
     db.add(p)
-    a.ultimo_uso_em = utcnow()
     try:
         db.flush()
     except IntegrityError:  # dois envios iguais ao mesmo tempo
@@ -265,6 +263,9 @@ def _avisos(db: Session, p: PedidoNota) -> list[str]:
     out = _repetidas(db, p, p.valor, p.competencia)
     if not p.sem_tomador:
         c = _cliente(db, db.get(Issuer, p.issuer_id), p.tomador["documento"])
+        nome = p.tomador["razao_social"]
+        if c and p.tomador.get("nome_digitado") and c.razao_social.casefold() != nome.casefold():
+            out.append(f"Quem pediu escreveu “{nome}”, mas este documento está cadastrado como “{c.razao_social}”")
         if c is None:
             out.append("Cliente novo: será cadastrado ao autorizar" + (
                 "" if p.tomador.get("logradouro") else ". O nome foi digitado por quem pediu e não há endereço"))
@@ -277,9 +278,10 @@ def _avisos(db: Session, p: PedidoNota) -> list[str]:
 def _pedido_out(db: Session, p: PedidoNota) -> dict:
     em = db.get(Issuer, p.issuer_id)
     j, doc = _nota(db, p)
+    c = None if p.sem_tomador else _cliente(db, em, p.tomador["documento"])  # a nota sai com o nome do cadastro
     return {"id": str(p.id), "protocolo": p.protocolo, "enviado_em": p.created_at, "issuer_id": str(em.id), "emissor": em.razao_social,
             "emissor_cnpj": em.cnpj, "ambiente": em.ambiente, "sem_tomador": p.sem_tomador,
-            "tomador": "Tomador não informado" if p.sem_tomador else p.tomador.get("razao_social"),
+            "tomador": "Tomador não informado" if p.sem_tomador else c.razao_social if c else p.tomador.get("razao_social"),
             "tomador_documento": p.tomador.get("documento"), "tomador_email": p.tomador.get("email"),
             "service_profile_id": str(p.service_profile_id) if p.service_profile_id else None, "servico_nome": p.servico_nome,
             "competencia": p.competencia, "valor": str(p.valor), "descricao": p.descricao, "solicitante": p.solicitante,
@@ -376,45 +378,25 @@ def devolver(pid: uuid.UUID, b: DevolverIn, ctx: Ctx = Depends(tenant_ctx("fisca
     return _pedido_out(db, p)
 
 
-# ------------------------------------------------------------------ códigos das empresas (administrador)
-def _acesso_out(em: Issuer, a: PedidoAcesso | None) -> dict:
-    cod = decrypt(a.codigo_cifrado).decode() if a and a.ativo else None
-    return {"issuer_id": str(em.id), "emissor": em.razao_social, "cnpj": em.cnpj, "ativo": bool(cod),
-            "codigo": f"{cod[:4]}-{cod[4:]}" if cod else None, "ultimo_uso_em": a.ultimo_uso_em if a else None}
+# ------------------------------------------------------------------ empresas que aceitam pedido pelo link (administrador)
+class AcessoEmpresaIn(BaseModel):
+    liberado: bool
 
 
 @router.get("/api/pedidos/acessos")
 def listar_acessos(ctx: Ctx = Depends(tenant_ctx("admin")), db: Session = Depends(get_db)):
-    q = select(Issuer, PedidoAcesso).outerjoin(PedidoAcesso, PedidoAcesso.issuer_id == Issuer.id).where(
-        Issuer.tenant_id == ctx.tenant_id, Issuer.ativo).order_by(Issuer.razao_social)
-    return [_acesso_out(em, a) for em, a in db.execute(q)]
+    ultimo = dict(db.execute(select(PedidoNota.issuer_id, func.max(PedidoNota.created_at)).where(
+        PedidoNota.tenant_id == ctx.tenant_id).group_by(PedidoNota.issuer_id)).all())
+    return [{"issuer_id": str(em.id), "emissor": em.razao_social, "cnpj": em.cnpj, "liberado": em.aceita_pedido_link,
+             "ultimo_pedido_em": ultimo.get(em.id)}
+            for em in db.scalars(select(Issuer).where(Issuer.tenant_id == ctx.tenant_id, Issuer.ativo).order_by(Issuer.razao_social))]
 
 
-@router.post("/api/pedidos/acessos/{iid}/codigo")
-def gerar_codigo(iid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx("admin")), db: Session = Depends(get_db)):
-    """Cria ou troca o código da empresa. O anterior deixa de valer na hora."""
+@router.put("/api/pedidos/acessos/{iid}")
+def mudar_acesso(iid: uuid.UUID, b: AcessoEmpresaIn, ctx: Ctx = Depends(tenant_ctx("admin")), db: Session = Depends(get_db)):
     em = owned(db, Issuer, iid, ctx.tenant_id)
-    a = db.scalar(select(PedidoAcesso).where(PedidoAcesso.tenant_id == ctx.tenant_id, PedidoAcesso.issuer_id == em.id).with_for_update())
-    if a is None:
-        a = PedidoAcesso(tenant_id=ctx.tenant_id, issuer_id=em.id)
-        db.add(a)
-    a.codigo_cifrado = encrypt("".join(secrets.choice(LETRAS) for _ in range(8)).encode())
-    a.ativo, a.criado_por = True, ctx.user.id
-    audit.registrar(db, "pedido.codigo_gerado", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="issuer", entidade_id=em.id, ip=ctx.ip)
-    try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        raise HTTPException(409, "O código desta empresa acabou de ser gerado. Atualize a lista.") from None
-    return _acesso_out(em, a)
-
-
-@router.post("/api/pedidos/acessos/{iid}/desativar")
-def desativar(iid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx("admin")), db: Session = Depends(get_db)):
-    em = owned(db, Issuer, iid, ctx.tenant_id)
-    a = db.scalar(select(PedidoAcesso).where(PedidoAcesso.tenant_id == ctx.tenant_id, PedidoAcesso.issuer_id == em.id))
-    if a:
-        a.ativo = False
-        audit.registrar(db, "pedido.codigo_desativado", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="issuer", entidade_id=em.id, ip=ctx.ip)
-        db.commit()
-    return _acesso_out(em, a)
+    em.aceita_pedido_link = b.liberado
+    audit.registrar(db, "pedido.empresa_liberada" if b.liberado else "pedido.empresa_bloqueada", tenant_id=ctx.tenant_id,
+                    user_id=ctx.user.id, entidade="issuer", entidade_id=em.id, ip=ctx.ip)
+    db.commit()
+    return {"liberado": em.aceita_pedido_link}

@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import func, select
 
 from app.api import pedidos
-from app.models import AuditLog, Customer, EmissionJob, Issuer, Membership, PedidoAcesso, PedidoNota
+from app.models import AuditLog, Customer, EmissionJob, Issuer, Membership, PedidoNota
 from app.services import cnpj_publico, emission
 
 from .conftest import criar_cenario, criar_usuario, login
@@ -33,15 +33,8 @@ def h(client, db, cenario):
     return login(client, tenant_id=cenario["tenant"].id)
 
 
-@pytest.fixture
-def codigo(client, h, cenario):
-    r = client.post(f"/api/pedidos/acessos/{cenario['issuer'].id}/codigo", headers=h)
-    assert r.status_code == 200, r.text
-    return r.json()["codigo"]
-
-
-def corpo(cenario, codigo, **k):
-    return {"cnpj": "11.222.333/0001-81", "codigo": codigo, "chave_envio": str(uuid.uuid4()), "documento": "11.444.777/0001-61",
+def corpo(cenario, **k):
+    return {"cnpj": "11.222.333/0001-81", "chave_envio": str(uuid.uuid4()), "documento": "11.444.777/0001-61",
             "service_profile_id": str(cenario["service"].id), "valor": "2500.00", "competencia": dt.date.today().replace(day=1).isoformat(),
             "descricao": "Serviços do mês", "solicitante": "Pessoa Exemplo", "contato": "pessoa@exemplo.com.br"} | k
 
@@ -61,40 +54,52 @@ def test_link_leva_a_pagina(client):
     assert r.status_code == 302 and r.headers["location"] == "/#/pedir-nota"
 
 
-def test_so_entra_com_cnpj_e_codigo_certos(client, db, h, cenario, codigo):
-    ir = lambda c, k: client.post("/api/publico/pedidos/empresa", json={"cnpj": c, "codigo": k})  # noqa: E731
-    r = ir(EMISSOR, codigo.lower().replace("-", " "))
+def situacao(client, *chaves):
+    r = client.post("/api/publico/pedidos/situacao", json={"cnpj": EMISSOR, "chaves": [str(c) for c in chaves]})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_entra_so_com_o_cnpj_e_o_administrador_pode_bloquear(client, db, h, cenario):
+    ir = lambda c: client.post("/api/publico/pedidos/empresa", json={"cnpj": c})  # noqa: E731
+    r = ir("11.222.333/0001-81")
     assert r.status_code == 200 and r.json()["empresa"] == "Empresa A LTDA"
-    assert r.json()["servicos"] == [{"id": str(cenario["service"].id), "nome": "Honorários"}]
-    errado, desconhecido = ir(EMISSOR, "AAAA-AAAA"), ir(CLIENTE, codigo)
-    assert errado.status_code == desconhecido.status_code == 403 and errado.json() == desconhecido.json()
-    # o código fica cifrado no banco
-    assert codigo.replace("-", "").encode() not in db.scalar(select(PedidoAcesso.codigo_cifrado))
-    # trocar o código derruba o anterior; desativar derruba o novo
-    novo = client.post(f"/api/pedidos/acessos/{cenario['issuer'].id}/codigo", headers=h).json()["codigo"]
-    assert ir(EMISSOR, codigo).status_code == 403 and ir(EMISSOR, novo).status_code == 200
-    r = client.post(f"/api/pedidos/acessos/{cenario['issuer'].id}/desativar", headers=h).json()
-    assert r["ativo"] is False and r["codigo"] is None and ir(EMISSOR, novo).status_code == 403
+    assert r.json()["servicos"] == [{"id": str(cenario["service"].id), "nome": "Honorários"}] and "pedidos" not in r.json()
+    assert ir(CLIENTE).status_code == 403
+    mudar = lambda v: client.put(f"/api/pedidos/acessos/{cenario['issuer'].id}", headers=h, json={"liberado": v})  # noqa: E731
+    assert mudar(False).json() == {"liberado": False} and client.get("/api/pedidos/acessos", headers=h).json()[0]["liberado"] is False
+    assert ir(EMISSOR).status_code == 403
+    assert client.post("/api/publico/pedidos", json=corpo(cenario)).status_code == 403
+    assert mudar(True).status_code == 200 and ir(EMISSOR).status_code == 200
+    assert {"pedido.empresa_bloqueada", "pedido.empresa_liberada"} <= set(db.scalars(select(AuditLog.acao)))
 
 
-def test_tentativas_seguidas_sao_barradas(client, codigo, monkeypatch):
-    monkeypatch.setattr(pedidos, "LIMITE_IP", 3)
-    rs = [client.post("/api/publico/pedidos/empresa", json={"cnpj": EMISSOR, "codigo": "X"}).status_code for _ in range(4)]
-    assert rs == [403, 403, 403, 429]
-    assert client.post("/api/publico/pedidos/empresa", json={"cnpj": EMISSOR, "codigo": codigo}).status_code == 429
+def test_consultas_e_envios_seguidos_sao_barrados(client, cenario, monkeypatch):
+    monkeypatch.setattr(pedidos, "LIMITE_ENVIO_IP", 2)
+    assert [client.post("/api/publico/pedidos", json=corpo(cenario)).status_code for _ in range(3)] == [200, 200, 429]
+    monkeypatch.setattr(pedidos, "LIMITE_IP", 5)
+    assert [client.post("/api/publico/pedidos/empresa", json={"cnpj": CLIENTE}).status_code for _ in range(3)] == [403, 403, 429]
 
 
-def test_cliente_vem_do_cadastro_ou_do_cartao(client, cenario, codigo):
-    ver = lambda d: client.post("/api/publico/pedidos/tomador", json={"cnpj": EMISSOR, "codigo": codigo, "documento": d})  # noqa: E731
-    assert ver("012.345.678-90").json() == {"razao_social": "TOMADOR TESTE", "municipio_nome": None, "uf": None, "cadastrado": True}
-    assert ver(CLIENTE).json()["razao_social"] == "CLIENTE MODELO LTDA"
-    assert ver("529.982.247-25").json()["razao_social"] is None
+def test_o_cnpj_sozinho_nao_revela_clientes_nem_pedidos(client, h, cenario):
+    ver = lambda d: client.post("/api/publico/pedidos/tomador", json={"cnpj": EMISSOR, "documento": d})  # noqa: E731
+    vazio = {"razao_social": None, "municipio_nome": None, "uf": None}
+    assert ver("012.345.678-90").json() == vazio == ver("529.982.247-25").json()  # cadastrado e desconhecido: mesma resposta
+    assert ver(CLIENTE).json()["razao_social"] == "CLIENTE MODELO LTDA"  # cartão CNPJ, que é público
     assert ver("123").status_code == 422
-    assert client.post("/api/publico/pedidos/tomador", json={"cnpj": EMISSOR, "codigo": "X", "documento": CLIENTE}).status_code == 403
+    # cadastrado sem consulta pública: a página mostra só o que a pessoa digitou; a Central mostra o cadastro e avisa
+    b = corpo(cenario, documento="012.345.678-90")
+    assert client.post("/api/publico/pedidos", json=b).status_code == 422
+    n = pedir(client, b | {"nome_cliente": "Nome Digitado"})
+    assert situacao(client, uuid.uuid4()) == []
+    ped = situacao(client, b["chave_envio"], uuid.uuid4())
+    assert [(p["protocolo"], p["cliente"], p["situacao"]) for p in ped] == [(n, "Nome Digitado", "recebido")]
+    p = client.get("/api/pedidos", headers=h).json()["itens"][0]
+    assert p["tomador"] == "TOMADOR TESTE" and any("Nome Digitado" in a for a in p["avisos"])
 
 
-def test_pedido_nao_emite_nada_ate_autorizar(client, db, h, cenario, codigo):
-    b = corpo(cenario, codigo, email_cliente="financeiro@exemplo.com.br")
+def test_pedido_nao_emite_nada_ate_autorizar(client, db, h, cenario):
+    b = corpo(cenario, email_cliente="financeiro@exemplo.com.br")
     n = pedir(client, b)
     assert pedir(client, b) == n  # segundo clique: mesmo protocolo
     assert db.scalar(select(func.count()).select_from(PedidoNota)) == 1
@@ -117,15 +122,15 @@ def test_pedido_nao_emite_nada_ate_autorizar(client, db, h, cenario, codigo):
     assert c.logradouro == "Rua B" and c.email == "financeiro@exemplo.com.br"  # nunca o e-mail do cartão CNPJ
     assert client.post(f"/api/pedidos/{p['id']}/autorizar", headers=h, json=final(p)).status_code == 409
     assert emission.processar_um(db).status == "autorizado"
-    ped = client.post("/api/publico/pedidos/empresa", json={"cnpj": EMISSOR, "codigo": codigo}).json()["pedidos"][0]
+    ped = situacao(client, b["chave_envio"])[0]
     assert ped["situacao"] == "emitida" and ped["numero"] and ped["link"] is None  # link só para nota de produção
     acoes = set(db.scalars(select(AuditLog.acao)))
-    assert {"pedido.recebido", "pedido.autorizado", "job.aprovado", "pedido.codigo_gerado"} <= acoes
+    assert {"pedido.recebido", "pedido.autorizado", "job.aprovado"} <= acoes
 
 
-def test_sem_se_identificar_e_cliente_sem_consulta(client, db, h, cenario, codigo):
-    pedir(client, corpo(cenario, codigo, documento=None, sem_tomador=True))
-    b = corpo(cenario, codigo, documento="529.982.247-25")
+def test_sem_se_identificar_e_cliente_sem_consulta(client, db, h, cenario):
+    pedir(client, corpo(cenario, documento=None, sem_tomador=True))
+    b = corpo(cenario, documento="529.982.247-25")
     r = client.post("/api/publico/pedidos", json=b)
     assert r.status_code == 422 and "nome do cliente" in r.json()["detail"]
     pedir(client, b | {"nome_cliente": "Cliente  Pessoa Física"})
@@ -136,9 +141,10 @@ def test_sem_se_identificar_e_cliente_sem_consulta(client, db, h, cenario, codig
     assert nomes == {"Tomador não informado", "Cliente Pessoa Física"}
 
 
-def test_nota_repetida_pede_confirmacao(client, db, h, cenario, codigo):
-    pedir(client, corpo(cenario, codigo))
-    pedir(client, corpo(cenario, codigo))
+def test_nota_repetida_pede_confirmacao(client, db, h, cenario):
+    pedir(client, corpo(cenario))
+    b = corpo(cenario)
+    pedir(client, b)
     p1, p2 = client.get("/api/pedidos", headers=h).json()["itens"]
     assert any("também está aberto" in a for a in p1["avisos"])
     assert client.post(f"/api/pedidos/{p1['id']}/autorizar", headers=h, json=final(p1)).status_code == 409
@@ -148,12 +154,12 @@ def test_nota_repetida_pede_confirmacao(client, db, h, cenario, codigo):
     assert r.status_code == 409 and "Já existe nota" in r.json()["detail"]
     r = client.post(f"/api/pedidos/{p2['id']}/devolver", headers=h, json={"motivo": "Pedido repetido"})
     assert r.json()["status"] == "devolvido"
-    ped = client.post("/api/publico/pedidos/empresa", json={"cnpj": EMISSOR, "codigo": codigo}).json()["pedidos"][0]
+    ped = situacao(client, b["chave_envio"])[0]
     assert ped["situacao"] == "devolvido" and ped["motivo"] == "Pedido repetido"
 
 
-def test_falha_ao_autorizar_nao_deixa_nada_pela_metade(client, db, h, cenario, codigo):
-    pedir(client, corpo(cenario, codigo))
+def test_falha_ao_autorizar_nao_deixa_nada_pela_metade(client, db, h, cenario):
+    pedir(client, corpo(cenario))
     db.get(Issuer, cenario["issuer"].id).op_simples_nacional = "1"  # não optante sem pTotTrib: a nota não valida
     db.commit()
     p = client.get("/api/pedidos", headers=h).json()["itens"][0]
@@ -168,15 +174,15 @@ def test_falha_ao_autorizar_nao_deixa_nada_pela_metade(client, db, h, cenario, c
 @pytest.mark.parametrize("campo", [
     {"valor": "0"}, {"valor": "-5"}, {"descricao": "  "}, {"competencia": "2099-01-01"}, {"competencia": "2020-01-01"},
     {"sem_tomador": True}, {"documento": None}, {"email_cliente": "a@b.com, c@d.com"}, {"service_profile_id": str(uuid.uuid4())}])
-def test_dados_invalidos_sao_recusados(client, cenario, codigo, campo):
-    assert client.post("/api/publico/pedidos", json=corpo(cenario, codigo, **campo)).status_code == 422
+def test_dados_invalidos_sao_recusados(client, cenario, campo):
+    assert client.post("/api/publico/pedidos", json=corpo(cenario, **campo)).status_code == 422
 
 
-def test_cada_empresa_e_cada_usuario_no_seu_lugar(client, db, h, cenario, codigo):
+def test_cada_empresa_e_cada_usuario_no_seu_lugar(client, db, h, cenario):
     outra = criar_cenario(db, "Empresa B", CLIENTE)
-    r = client.post("/api/publico/pedidos", json=corpo(cenario, codigo, service_profile_id=str(outra["service"].id)))
+    r = client.post("/api/publico/pedidos", json=corpo(cenario, service_profile_id=str(outra["service"].id)))
     assert r.status_code == 422  # serviço de outra empresa
-    pedir(client, corpo(cenario, codigo))
+    pedir(client, corpo(cenario))
     p = client.get("/api/pedidos", headers=h).json()["itens"][0]
     criar_usuario(db, outra["tenant"].id, email="b@teste.com")
     client.cookies.clear()
@@ -184,8 +190,8 @@ def test_cada_empresa_e_cada_usuario_no_seu_lugar(client, db, h, cenario, codigo
     hb = login(client, "b@teste.com", tenant_id=outra["tenant"].id)
     assert client.get("/api/pedidos", headers=hb).json()["itens"] == []
     assert client.post(f"/api/pedidos/{p['id']}/autorizar", headers=hb, json=final(p)).status_code == 404
-    assert client.post(f"/api/pedidos/acessos/{cenario['issuer'].id}/codigo", headers=hb).status_code == 404
-    # fiscal sem o módulo de aprovação vê, mas não autoriza; e não mexe nos códigos
+    assert client.put(f"/api/pedidos/acessos/{cenario['issuer'].id}", headers=hb, json={"liberado": False}).status_code == 404
+    # fiscal sem o módulo de aprovação vê, mas não autoriza; e não mexe nas empresas liberadas
     u = criar_usuario(db, cenario["tenant"].id, email="f@teste.com", role="fiscal")
     db.scalar(select(Membership).where(Membership.user_id == u.id)).permissoes = ["emissoes"]
     db.commit()

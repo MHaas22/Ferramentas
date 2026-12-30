@@ -41,9 +41,24 @@ export function errosDoPedido(f: FormPedido): Record<string, string> {
   return e
 }
 
-/** Texto pronto para mandar à empresa junto com o link. */
-export function mensagemDeAcesso(empresa: string, cnpj: string, codigo: string, origem: string): string {
-  return `Para pedir a emissão de nota fiscal de ${empresa}, acesse ${origem}/pedir-nota\n`
-    + `CNPJ: ${cnpj}\nCódigo da empresa: ${codigo}\n`
-    + 'Passe o código só a quem pode pedir nota. A CT Price confere cada pedido antes de emitir.'
+/** Texto pronto para mandar a quem pede nota; serve para todas as empresas. */
+export function mensagemDoLink(origem: string): string {
+  return `Para pedir a emissão de nota fiscal, acesse ${origem}/pedir-nota\n`
+    + 'Informe o CNPJ da sua empresa e preencha os dados da nota. A CT Price confere cada pedido antes de emitir.'
+}
+
+// Chaves dos pedidos feitos neste aparelho: só com elas a página mostra a situação, porque o CNPJ é público.
+const GUARDADOS = 'ctprice-pedidos'
+type Guarda = Pick<Storage, 'getItem' | 'setItem'>
+function lerTudo(g: Guarda): Record<string, string[]> {
+  try { const v = JSON.parse(g.getItem(GUARDADOS) || '{}'); return v && typeof v === 'object' ? v : {} } catch { return {} }
+}
+export function chavesGuardadas(cnpj: string, g: Guarda = localStorage): string[] {
+  const v = lerTudo(g)[cnpj]
+  return Array.isArray(v) ? v : []
+}
+export function guardarChave(cnpj: string, chave: string, g: Guarda = localStorage): void {
+  const t = lerTudo(g)
+  t[cnpj] = [chave, ...chavesGuardadas(cnpj, g)].slice(0, 10)
+  try { g.setItem(GUARDADOS, JSON.stringify(t)) } catch { /* navegação sem armazenamento: o pedido vale, só não aparece na lista */ }
 }
