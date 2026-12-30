@@ -259,6 +259,18 @@ def test_sem_se_identificar_e_cliente_sem_consulta(client, db, h, cenario):
     assert nomes == {"Tomador não informado", "Cliente Pessoa Física"}
 
 
+def test_resumo_do_painel_traz_as_situacoes_e_os_abertos_primeiro(client, db, h, cenario):
+    for n in range(6):
+        pedir(client, corpo(cenario, valor=f"{100 + n}.00"))
+    ps = client.get("/api/pedidos", headers=h).json()["itens"]
+    novo = ps[-1]
+    assert client.post(f"/api/pedidos/{novo['id']}/devolver", headers=h, json={"motivo": "pedido de teste"}).status_code == 200
+    assert client.post(f"/api/pedidos/{ps[0]['id']}/autorizar", headers=h, json=final(ps[0])).status_code == 200
+    r = client.get("/api/pedidos/resumo", headers=h).json()
+    assert r["por_status"] == {"recebido": 4, "autorizado": 1, "devolvido": 1}
+    assert [p["protocolo"] for p in r["itens"]] == [p["protocolo"] for p in reversed(ps[1:5])] + [novo["protocolo"]]
+
+
 def test_nota_repetida_pede_confirmacao(client, db, h, cenario):
     pedir(client, corpo(cenario))
     b = corpo(cenario)
