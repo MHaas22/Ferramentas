@@ -37,7 +37,7 @@ from ..models import (
 from ..security import decrypt
 from . import audit, guarulhos, prefeitura_cg, storage
 from .certs import CertificadoInvalido, CertMaterial, assinar, carregar_pfx, material_simulacao, verificar_assinatura, verificar_uso
-from .dps import NS, DpsInvalida, id_dps, montar_dps, pela_prefeitura, por_guarulhos, serializar, validar_para, validar_xsd, xsd_dir_nfse, xsd_disponivel
+from .dps import NS, SEM_TOMADOR, DpsInvalida, id_dps, montar_dps, pela_prefeitura, por_guarulhos, serializar, validar_para, validar_xsd, xsd_dir_nfse, xsd_disponivel
 from .scheduling import data_competencia_dps, mes_anterior, ocorrencia_no_mes
 
 log = logging.getLogger("ctprice.emissao")
@@ -60,7 +60,9 @@ def _dict_issuer(i: Issuer) -> dict:
         for k in ("p_tot_trib_fed", "p_tot_trib_est", "p_tot_trib_mun")}
 
 
-def _dict_customer(c: Customer) -> dict:
+def _dict_customer(c: Customer | None) -> dict:
+    if c is None:  # nota avulsa sem tomador informado
+        return {"tipo_documento": SEM_TOMADOR, "razao_social": "Tomador não informado"}
     return {k: getattr(c, k) for k in (
         "external_id", "tipo_documento", "documento", "nif", "cod_pais", "razao_social", "email", "emails_copia",
         "telefone", "cep", "logradouro", "numero", "complemento", "bairro", "municipio_ibge", "uf", "cidade_exterior")}
@@ -85,7 +87,7 @@ def _codigos_municipais(s: ServiceProfile) -> list[dict] | None:
     return amarracao.codigos_municipais(db, s.municipio_incidencia_ibge, s.codigo_trib_nacional) if db else None
 
 
-def montar_snapshot(issuer: Issuer, customer: Customer, service: ServiceProfile, valor: Decimal,
+def montar_snapshot(issuer: Issuer, customer: Customer | None, service: ServiceProfile, valor: Decimal,
                     competencia: dt.date, data_emissao: dt.date, descricao_extra: str | None) -> dict:
     desc = service.descricao
     if descricao_extra:
@@ -1210,7 +1212,7 @@ def _dados_atuais(db: Session, job: EmissionJob):
         desc = (oc.descricao_extra if oc else None) or rule.descricao_complementar
         data_em = oc.data if oc else job.agendado_para.astimezone(tz()).date()
     else:
-        cust = db.get(Customer, job.customer_id)
+        cust = db.get(Customer, job.customer_id) if job.customer_id else None
         serv = db.get(ServiceProfile, uuid.UUID(job.snapshot["service"]["id"]))
         valor, desc, data_em = job.valor, job.snapshot.get("descricao_extra"), utcnow().astimezone(tz()).date()
     return issuer, cust, serv, valor, desc, data_em

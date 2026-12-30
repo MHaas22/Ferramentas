@@ -324,3 +324,47 @@ def test_cadastro_guarda_telefone_so_com_digitos():
     assert i.telefone == "6733137300"
     c = CustomerIn(issuer_id=_u.uuid4(), razao_social="Tomador Fictício", telefone=" - ")
     assert c.telefone is None
+
+
+def test_avulsa_sem_tomador_informado(client, db, cenario):
+    """O grupo toma é opcional na DPS: a nota sai sem ele, mas só quando a pessoa pede, nunca por esquecimento."""
+    from app.services import emission
+    from .test_danfse import _texto
+    criar_usuario(db, cenario["tenant"].id)
+    h = login(client, tenant_id=cenario["tenant"].id)
+    corpo = {"issuer_id": str(cenario["issuer"].id), "service_profile_id": str(cenario["service"].id),
+             "valor": "250.00", "competencia": "2026-11-01"}
+    assert client.post("/api/emissoes/avulsa", headers=h, json=corpo).status_code == 422
+    assert client.post("/api/emissoes/avulsa", headers=h, json=corpo | {
+        "sem_tomador": True, "customer_id": str(cenario["customer"].id)}).status_code == 422
+    corpo["sem_tomador"] = True
+    sim = client.post("/api/emissoes/simular", headers=h, json=corpo).json()
+    assert sim["valido"] and "<toma>" not in sim["xml_previa"]
+    j = client.post("/api/emissoes/avulsa", headers=h, json=corpo).json()
+    assert j["status"] == "rascunho" and j["tomador"] == "Tomador não informado" and not j["tomador_documento"]
+    # trocar o serviço e reprocessar refazem a nota com o cadastro atual: continua sem tomador
+    r = client.post(f"/api/emissoes/{j['id']}/trocar-servico", headers=h, json={"service_profile_id": str(cenario["service"].id)})
+    assert r.json()["status"] == "aguardando_aprovacao", r.text
+    job = db.get(EmissionJob, uuid.UUID(j["id"]))
+    job.status = "bloqueado"
+    db.commit()
+    assert client.post(f"/api/emissoes/{j['id']}/reprocessar", headers=h).json()["status"] == "aguardando_aprovacao"
+    assert client.get("/api/emissoes/relatorio.pdf", headers=h).status_code == 200
+    assert client.post(f"/api/emissoes/{j['id']}/aprovar", headers=h).json()["status"] == "pendente"
+    job = emission.processar_um(db)
+    assert job.status == "autorizado" and job.customer_id is None
+    did = client.get(f"/api/emissoes/{j['id']}", headers=h).json()["documento"]["id"]
+    pdf = client.get(f"/api/documentos/{did}/danfse", headers=h)
+    assert pdf.status_code == 200 and "TOMADOR/ADQUIRENTE DA OPERAÇÃO NÃO IDENTIFICADO" in " ".join(_texto(pdf.content).split())
+
+
+def test_sem_tomador_nao_sai_com_iss_retido_nem_pela_prefeitura(db, cenario):
+    import datetime as dt
+    from decimal import Decimal
+    from app.services import dps, emission
+    sn = emission.montar_snapshot(cenario["issuer"], None, cenario["service"], Decimal("10"), dt.date(2026, 11, 1),
+                                  dt.date(2026, 11, 28), None)
+    assert not dps.validar_snapshot(sn)
+    assert any("informe o tomador" in e for e in dps.validar_snapshot(sn, prefeitura=True))
+    sn["service"]["iss_retido"] = True
+    assert any(e.startswith("E0204") for e in dps.validar_snapshot(sn))

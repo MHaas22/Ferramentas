@@ -186,10 +186,12 @@ watch(() => av.issuer_id, async v => {
   } catch (e) { falha(e) }
 })
 watch(emissores, v => { if (!av.issuer_id && v.length) av.issuer_id = v[0].id }, { immediate: true })
+const SEM_TOMADOR = 'sem-tomador'
 function corpo(customer_id = av.customer_id, valorTxt = av.valor) {
   const valor = paraDecimal(valorTxt)
   if (!valor) throw new Error('Valor inválido. Use o formato 1.500,00')
-  return { issuer_id: av.issuer_id, customer_id, service_profile_id: av.service_profile_id, valor,
+  const sem = customer_id === SEM_TOMADOR
+  return { issuer_id: av.issuer_id, customer_id: sem ? null : customer_id, sem_tomador: sem, service_profile_id: av.service_profile_id, valor,
     competencia: av.competencia + '-01', descricao_complementar: av.descricao_complementar || null }
 }
 async function simular() { try { sim.value = await api.post('/api/emissoes/simular', corpo()) } catch (e) { falha(e) } }
@@ -291,6 +293,7 @@ const MOTIVOS = [{ v: '1', t: '1 — Erro na emissão' }, { v: '2', t: '2 — Se
           <span v-if="!servicos.some(x => x.ativo)" class="ajuda" style="color:var(--ct-warn)">Este emissor ainda não tem serviços prestados. <router-link to="/cadastros/emissores">Atribua em Cadastros › Emissores</router-link> (editar o emissor › Serviços prestados).</span>
           <span v-else class="ajuda">Só aparecem os serviços atribuídos a este emissor.</span></div>
         <div v-if="modo === 'avulsa'" class="ct-field"><label>Tomador</label><select v-model="av.customer_id" class="ct-select"><option value="">Selecione…</option>
+          <option :value="SEM_TOMADOR">Tomador não informado</option>
           <option v-for="c in tomadores" :key="c.id" :value="c.id">{{ c.razao_social }}</option></select></div>
         <div class="ct-field"><label>{{ modo === 'lote' ? 'Valor padrão (R$)' : 'Valor (R$)' }}</label><input v-model="av.valor" class="ct-input num" inputmode="decimal" placeholder="0,00"></div>
         <div class="ct-field"><label>Competência</label><input v-model="av.competencia" class="ct-input" type="month"></div>

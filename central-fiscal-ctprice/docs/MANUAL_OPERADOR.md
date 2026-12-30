@@ -44,6 +44,8 @@ Ative o MFA em **Administração › Minha conta**.
 
 **Descartar ≠ cancelar.** Descartar só vale para o que nunca foi transmitido e não tem efeito fiscal. NFS-e autorizada só é cancelada por **evento fiscal** (botão *Cancelar NFS-e*, com motivo), sujeito às regras/prazos do município.
 
+**Nota sem tomador informado.** Em *Nova emissão › Avulsa*, escolha **Tomador não informado**. A NFS-e sai sem os dados do tomador. Vale só para o Emissor Nacional e não pode ter ISS retido.
+
 ## 5. Documentos e e-mail
 
 - Downloads: XML da DPS assinada, XML da NFS-e e **DANFSe (PDF)**, gerado pela Central a partir do XML da NFS-e (NT 008/2026).

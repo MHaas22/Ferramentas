@@ -106,6 +106,13 @@ def _endereco(parent, c: dict):
     _sub(end, "xBairro", c.get("bairro") or "")
 
 
+SEM_TOMADOR = "NAO_INFORMADO"  # tipo_documento da nota sem tomador: a DPS sai sem o grupo toma (opcional no XSD)
+
+
+def sem_tomador(to: dict) -> bool:
+    return to.get("tipo_documento") == SEM_TOMADOR
+
+
 CAMPO_GRANDE, GUARULHOS = "5002704", "3518800"
 
 
@@ -181,15 +188,16 @@ def montar_dps(snapshot: dict, *, ambiente: str, serie: str, numero: int, dh_emi
         _opt(reg, "regApTribSN", em.get("reg_ap_trib_sn"))
     _sub(reg, "regEspTrib", em.get("reg_especial_trib") or "0")
 
-    toma = _sub(inf, "toma")
-    if to["tipo_documento"] == "EXTERIOR":
-        _sub(toma, "NIF", to.get("nif"))
-    else:
-        _sub(toma, to["tipo_documento"], _doc(to["documento"]))
-    _sub(toma, "xNome", to["razao_social"])
-    _endereco(toma, to)
-    _opt(toma, "fone", _fone(to.get("telefone")))
-    _opt(toma, "email", to.get("email"))
+    if not sem_tomador(to):
+        toma = _sub(inf, "toma")
+        if to["tipo_documento"] == "EXTERIOR":
+            _sub(toma, "NIF", to.get("nif"))
+        else:
+            _sub(toma, to["tipo_documento"], _doc(to["documento"]))
+        _sub(toma, "xNome", to["razao_social"])
+        _endereco(toma, to)
+        _opt(toma, "fone", _fone(to.get("telefone")))
+        _opt(toma, "email", to.get("email"))
 
     # Leiaute NT 009 (produção restrita, XSD 24/11/2026): indDest sai do grupo IBSCBS e passa a ser filho
     # obrigatório de infDPS, logo após toma. 0 = destinatário é o próprio tomador.
@@ -350,9 +358,14 @@ def validar_snapshot(sn: dict, *, leiaute_dps: str = "nt009", prefeitura: bool =
         if faltam:
             e.append("E0713: emissor não optante do Simples: informe no emissor o % aproximado dos tributos "
                      f"(pTotTrib) {', '.join(faltam)}")
-    if not to.get("razao_social"):
+    if sem_tomador(to):
+        if prefeitura or guarulhos:
+            e.append("Nota sem tomador informado só sai pelo Emissor Nacional: neste canal da prefeitura, informe o tomador")
+    elif not to.get("razao_social"):
         e.append("Tomador sem nome/razão social")
-    if to.get("tipo_documento") == "EXTERIOR":
+    if sem_tomador(to):
+        pass
+    elif to.get("tipo_documento") == "EXTERIOR":
         if not to.get("nif"):
             e.append("Tomador no exterior sem NIF")
     elif not to.get("documento"):
