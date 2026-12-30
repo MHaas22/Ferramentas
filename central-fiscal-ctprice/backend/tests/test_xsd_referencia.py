@@ -388,3 +388,10 @@ def test_nao_optante_sem_ptottrib_bloqueia_antes_de_numerar(db, cenario):
     assert emission.processar_um(db, fabrica(), agora=AGORA) is None
     job = db.query(EmissionJob).one()
     assert job.status == "bloqueado" and "E0713" in job.status_motivo and "estadual, municipal" in job.status_motivo
+
+
+@pytest.mark.parametrize("lt,xsd", [("nt009", "nfse/DPS_v1.01.xsd"), ("v101", "nfse-producao/DPS_v1.01.xsd")])
+def test_dps_sem_tomador_valida_no_xsd(db, cenario, lt, xsd):
+    el = _dps_direto({**cenario, "customer": None}, lt)
+    assert_valido(el, xsd)
+    assert el.find(".//{*}toma") is None

@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -237,18 +237,25 @@ def ac_email(jid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Sessi
 # ------------------------------------------------------------------ avulsa / lote / simulação
 class AvulsaIn(BaseModel):
     issuer_id: uuid.UUID
-    customer_id: uuid.UUID
+    customer_id: uuid.UUID | None = None
+    sem_tomador: bool = False  # nota sem tomador informado: precisa ser pedida, não basta esquecer o tomador
     service_profile_id: uuid.UUID
     valor: Decimal = Field(gt=0, max_digits=15, decimal_places=2)
     competencia: dt.date
     descricao_complementar: str | None = Field(None, max_length=1000)
 
+    @model_validator(mode="after")
+    def _tomador_ou_sem(self):
+        if self.sem_tomador == (self.customer_id is not None):
+            raise ValueError("Escolha o tomador ou marque a nota como sem tomador informado")
+        return self
+
 
 def _snapshot_avulsa(db: Session, ctx: Ctx, b: AvulsaIn):
     issuer = owned(db, Issuer, b.issuer_id, ctx.tenant_id)
-    cust = owned(db, Customer, b.customer_id, ctx.tenant_id)
+    cust = owned(db, Customer, b.customer_id, ctx.tenant_id) if b.customer_id else None
     serv = owned(db, ServiceProfile, b.service_profile_id, ctx.tenant_id)
-    if cust.issuer_id != issuer.id or serv.issuer_id != issuer.id:
+    if (cust is not None and cust.issuer_id != issuer.id) or serv.issuer_id != issuer.id:
         raise HTTPException(422, "Tomador e serviço devem pertencer ao emissor")
     if not serv.ativo:
         raise HTTPException(422, "Serviço não está entre os serviços prestados por este emissor (inativo)")
@@ -278,7 +285,7 @@ def simular(b: AvulsaIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session =
 def _criar_avulsa(db: Session, ctx: Ctx, b: AvulsaIn, origem: str) -> EmissionJob:
     issuer, cust, snap = _snapshot_avulsa(db, ctx, b)
     erros = validar_para(snap, issuer.ambiente)
-    j = EmissionJob(tenant_id=ctx.tenant_id, issuer_id=issuer.id, customer_id=cust.id, origem=origem,
+    j = EmissionJob(tenant_id=ctx.tenant_id, issuer_id=issuer.id, customer_id=cust.id if cust else None, origem=origem,
                     competencia=b.competencia.replace(day=1), ambiente=issuer.ambiente,
                     status="bloqueado" if erros else "rascunho",
                     status_motivo=("Cadastro incompleto: " + "; ".join(erros)) if erros else None,
