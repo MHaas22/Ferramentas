@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import uuid
 
 import pytest
@@ -9,7 +10,7 @@ from sqlalchemy import func, select
 
 from app.api import pedidos
 from app.models import AuditLog, Customer, EmissionJob, Issuer, Membership, PedidoNota
-from app.services import cnpj_publico, emission
+from app.services import cnpj_publico, emission, hub
 
 from .conftest import criar_cenario, criar_usuario, login
 
@@ -65,12 +66,13 @@ def test_entra_so_com_o_cnpj_e_o_administrador_pode_bloquear(client, db, h, cena
     r = ir("11.222.333/0001-81")
     assert r.status_code == 200 and r.json()["empresa"] == "Empresa A LTDA"
     assert r.json()["servicos"] == [{"id": str(cenario["service"].id), "nome": "Honorários"}] and "pedidos" not in r.json()
-    assert ir(CLIENTE).status_code == 403
+    assert r.json()["liberada"] is True and ir("123").status_code == 422
+    assert ir(CLIENTE).json() == {"liberada": False, "empresa": "CLIENTE MODELO LTDA", "municipio": "CAMPO GRANDE", "uf": "MS", "servicos": []}
     mudar = lambda v: client.put(f"/api/pedidos/acessos/{cenario['issuer'].id}", headers=h, json={"liberado": v})  # noqa: E731
     assert mudar(False).json() == {"liberado": False} and client.get("/api/pedidos/acessos", headers=h).json()[0]["liberado"] is False
-    assert ir(EMISSOR).status_code == 403
-    assert client.post("/api/publico/pedidos", json=corpo(cenario)).status_code == 403
-    assert mudar(True).status_code == 200 and ir(EMISSOR).status_code == 200
+    r = ir(EMISSOR).json()  # bloqueada: nada do cadastro aparece
+    assert r["liberada"] is False and r["empresa"] is None and r["servicos"] == []
+    assert mudar(True).status_code == 200 and ir(EMISSOR).json()["liberada"] is True
     assert {"pedido.empresa_bloqueada", "pedido.empresa_liberada"} <= set(db.scalars(select(AuditLog.acao)))
 
 
@@ -78,7 +80,7 @@ def test_consultas_e_envios_seguidos_sao_barrados(client, cenario, monkeypatch):
     monkeypatch.setattr(pedidos, "LIMITE_ENVIO_IP", 2)
     assert [client.post("/api/publico/pedidos", json=corpo(cenario)).status_code for _ in range(3)] == [200, 200, 429]
     monkeypatch.setattr(pedidos, "LIMITE_IP", 5)
-    assert [client.post("/api/publico/pedidos/empresa", json={"cnpj": CLIENTE}).status_code for _ in range(3)] == [403, 403, 429]
+    assert [client.post("/api/publico/pedidos/empresa", json={"cnpj": CLIENTE}).status_code for _ in range(3)] == [200, 200, 429]
 
 
 def test_o_cnpj_sozinho_nao_revela_clientes_nem_pedidos(client, h, cenario):
@@ -96,6 +98,122 @@ def test_o_cnpj_sozinho_nao_revela_clientes_nem_pedidos(client, h, cenario):
     assert [(p["protocolo"], p["cliente"], p["situacao"]) for p in ped] == [(n, "Nome Digitado", "recebido")]
     p = client.get("/api/pedidos", headers=h).json()["itens"][0]
     assert p["tomador"] == "TOMADOR TESTE" and any("Nome Digitado" in a for a in p["avisos"])
+
+
+NOVA = "19131243000197"
+
+
+def test_empresa_sem_cadastro_pede_e_espera_a_liberacao(client, db, h, cenario):
+    b = corpo(cenario, cnpj=NOVA, service_profile_id=None)
+    r = client.post("/api/publico/pedidos", json=b)
+    assert r.status_code == 422 and "nome da empresa" in r.json()["detail"]
+    b["nome_empresa"] = "Empresa Nova"
+    r = client.post("/api/publico/pedidos", json=b)
+    assert r.status_code == 200 and r.json()["aguarda_liberacao"] is True
+    assert client.post("/api/publico/pedidos", json=b).json() == r.json()  # segundo clique
+    pedir(client, corpo(cenario, cnpj=NOVA, service_profile_id=None, nome_empresa="Empresa Nova", valor="10.00"))
+    sit = lambda: client.post("/api/publico/pedidos/situacao", json={"cnpj": NOVA, "chaves": [b["chave_envio"]]}).json()[0]  # noqa: E731
+    assert sit()["situacao"] == "credenciar"
+    lista = lambda s: client.get(f"/api/pedidos?status={s}", headers=h).json()  # noqa: E731
+    assert lista("recebido")["itens"] == [] and lista("recebido")["credenciar"] == 2
+    assert client.get("/api/pedidos/abertos", headers=h).json() == {"abertos": 2}
+    p = lista("credenciar")["itens"][0]
+    assert p["emissor"] == "Empresa Nova" and p["issuer_id"] is None and p["pode_liberar"] is False and "não cadastrada" in p["avisos"][0]
+    aviso = client.get("/api/notificacoes?desde=2026-01-01T00:00:00Z", headers=h).json()["itens"][-1]
+    assert aviso["tomador"] == "Empresa Nova" and aviso["mensagem"] == "Empresa aguardando liberação"
+    # sem cadastro não libera; sem liberar não autoriza
+    liberar = lambda: client.post(f"/api/pedidos/{p['id']}/liberar", headers=h)  # noqa: E731
+    assert liberar().status_code == 409
+    r = client.post(f"/api/pedidos/{p['id']}/autorizar", headers=h, json=final(p, service_profile_id=str(cenario["service"].id)))
+    assert r.status_code == 409 and "liberar a empresa" in r.json()["detail"]
+    em = Issuer(tenant_id=cenario["tenant"].id, cnpj=NOVA, razao_social="EMPRESA NOVA LTDA", municipio_ibge="5002704", uf="MS", ativo=False)
+    db.add(em)
+    db.commit()
+    assert "inativo" in liberar().json()["detail"]
+    em.ativo = True
+    db.commit()
+    p = lista("credenciar")["itens"][0]
+    assert p["pode_liberar"] is True and p["emissor"] == "EMPRESA NOVA LTDA" and any("certificado" in a for a in p["avisos"])
+    r = liberar()
+    assert r.status_code == 200 and r.json()["liberados"] == 2 and r.json()["status"] == "recebido" and r.json()["issuer_id"] == str(em.id)
+    assert liberar().status_code == 409 and lista("credenciar")["itens"] == [] and len(lista("recebido")["itens"]) == 2
+    assert sit()["situacao"] == "recebido"
+    assert db.scalar(select(func.count()).select_from(EmissionJob)) == 0  # liberar não emite
+
+
+def _hub(*cnpjs, **extra):
+    return [{"id": f"hub-{c}", "data": {"cnpj": c, "razao": f"EMPRESA {c}", "origem": "hubstrom"} | extra} for c in cnpjs]
+
+
+def test_so_empresa_do_hub_pede_liberacao_ou_e_cadastrada(client, db, h, cenario):
+    t = cenario["tenant"].id
+    novo = {"cnpj": NOVA, "razao_social": "EMPRESA NOVA LTDA", "municipio_ibge": "5002704", "uf": "MS", "op_simples_nacional": "2"}
+    b = corpo(cenario, cnpj=NOVA, service_profile_id=None, nome_empresa="Empresa Nova")
+    pedir(client, b)  # sem base carregada a regra não se aplica
+    hub.carregar(db, t, _hub(EMISSOR, CLIENTE))
+    db.commit()
+    entrar = lambda c: client.post("/api/publico/pedidos/empresa", json={"cnpj": c})  # noqa: E731
+    r = entrar(NOVA)
+    assert r.status_code == 403 and "base de clientes" in r.json()["detail"]
+    assert client.post("/api/publico/pedidos", json=b | {"chave_envio": str(uuid.uuid4())}).status_code == 403
+    assert entrar(CLIENTE).json()["liberada"] is False and entrar(EMISSOR).json()["liberada"] is True
+    p = client.get("/api/pedidos?status=credenciar", headers=h).json()["itens"][0]
+    assert p["pode_liberar"] is False and p["pode_cadastrar"] is False and "HUB" in p["avisos"][0]
+    r = client.post("/api/emissores", headers=h, json=novo)
+    assert r.status_code == 409 and "HUB" in r.json()["detail"]
+    hub.carregar(db, t, _hub(EMISSOR, CLIENTE, NOVA))
+    db.commit()
+    assert client.get("/api/pedidos?status=credenciar", headers=h).json()["itens"][0]["pode_cadastrar"] is True
+    r = client.post("/api/emissores", headers=h, json=novo)
+    assert r.status_code == 200, r.text
+    assert client.post(f"/api/pedidos/{p['id']}/liberar", headers=h).status_code == 200
+
+
+def test_base_do_hub_e_trocada_por_inteiro_e_recusa_lista_cortada(db, cenario):
+    t = cenario["tenant"].id
+    r = hub.carregar(db, t, _hub(EMISSOR, CLIENTE, NOVA) + _hub("11222333000262", origem="exemplo") + _hub("123"))
+    assert r == {"ativas": 3, "novas": 3, "sairam": 0, "ignoradas": 2}
+    with pytest.raises(hub.ListaRecusada):
+        hub.carregar(db, t, _hub(EMISSOR))
+    assert hub.na_base(db, t, NOVA)
+    r = hub.carregar(db, t, _hub(EMISSOR, CLIENTE) + _hub(NOVA, inativa=True))
+    assert r["novas"] == 0 and not hub.na_base(db, t, NOVA) and hub.na_base(db, t, CLIENTE)
+    linhas = "\n".join("aviso " + json.dumps(x) for x in _hub(EMISSOR, NOVA))
+    assert [i["data"]["cnpj"] for i in hub.ler(linhas)] == [EMISSOR, NOVA]
+    assert len(hub.ler(json.dumps({"empresas": _hub(EMISSOR)}))) == 1
+    with pytest.raises(hub.ListaRecusada):
+        hub.ler(linhas[:-10])
+
+
+def test_empresa_bloqueada_espera_e_segue_ate_a_emissao(client, db, h, cenario):
+    db.get(Issuer, cenario["issuer"].id).aceita_pedido_link = False
+    db.commit()
+    b = corpo(cenario, nome_empresa="Empresa A")
+    assert client.post("/api/publico/pedidos", json=b).json()["aguarda_liberacao"] is True
+    p = client.get("/api/pedidos?status=credenciar", headers=h).json()["itens"][0]
+    assert p["pode_liberar"] is True and p["service_profile_id"] is None
+    assert client.post(f"/api/pedidos/{p['id']}/liberar", headers=h).status_code == 200
+    r = client.post(f"/api/pedidos/{p['id']}/autorizar", headers=h, json=final(p, service_profile_id=str(cenario["service"].id)))
+    assert r.status_code == 200, r.text
+    assert emission.processar_um(db).status == "autorizado" and situacao(client, b["chave_envio"])[0]["situacao"] == "emitida"
+
+
+def test_so_o_administrador_libera_ou_recusa_empresa(client, db, h, cenario):
+    b = corpo(cenario, cnpj=NOVA, service_profile_id=None, nome_empresa="Empresa Nova")
+    pedir(client, b)
+    p = client.get("/api/pedidos?status=credenciar", headers=h).json()["itens"][0]
+    criar_usuario(db, cenario["tenant"].id, email="f@teste.com", role="fiscal")
+    client.cookies.clear()
+    hf = login(client, "f@teste.com", tenant_id=cenario["tenant"].id)
+    assert client.post(f"/api/pedidos/{p['id']}/liberar", headers=hf).status_code == 403
+    assert client.post(f"/api/pedidos/{p['id']}/devolver", headers=hf, json={"motivo": "Não atendemos"}).status_code == 403
+    client.cookies.clear()
+    ha = login(client, tenant_id=cenario["tenant"].id)
+    r = client.post(f"/api/pedidos/{p['id']}/devolver", headers=ha, json={"motivo": "Não atendemos"})
+    assert r.status_code == 200 and r.json()["emissor"] == "Empresa Nova"
+    assert client.get("/api/pedidos?status=devolvido", headers=ha).json()["itens"][0]["emissor_cnpj"] == NOVA
+    s = client.post("/api/publico/pedidos/situacao", json={"cnpj": NOVA, "chaves": [b["chave_envio"]]}).json()[0]
+    assert s["situacao"] == "devolvido" and s["motivo"] == "Não atendemos"
 
 
 def test_pedido_nao_emite_nada_ate_autorizar(client, db, h, cenario):

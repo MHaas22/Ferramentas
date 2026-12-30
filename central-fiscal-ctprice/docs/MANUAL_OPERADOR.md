@@ -50,6 +50,8 @@ Ative o MFA em **Administração › Minha conta**.
 
 - **Empresas**: todas as ativas já podem pedir. Em *NFS-e · NF-e › Pedidos recebidos › Link para pedir nota*, o administrador copia o link e bloqueia ou libera cada empresa.
 - **Quem pede não é identificado**: o CNPJ é público. Na dúvida, fale com a empresa antes de autorizar. A página não mostra clientes cadastrados nem pedidos de outras pessoas; quem pediu acompanha só pelo aparelho que usou.
+- **Empresa não liberada** (sem cadastro ou bloqueada): a pessoa solicita a liberação e já preenche a nota. O pedido fica em *Empresas a liberar*. O administrador cadastra a empresa, se preciso, e clica em **Liberar empresa**: os pedidos dela passam para *Aguardando*, onde seguem a conferência normal. **Recusar** encerra o pedido com o motivo.
+- **Base do HUB**: só empresa que está na base do HUB do escritório pode pedir a liberação ou ser cadastrada como emissora (tela, planilha ou link). A base é a lista de empresas do painel, copiada com `python -m app.cli hub-empresas ARQ`. Empresa nova no HUB só vale aqui depois dessa cópia.
 - **Conferir**: escolha ou corrija serviço, valor, competência e descrição. **Autorizar emissão** cria a nota e já a aprova. Se faltar algo no cadastro, nada é criado e o pedido continua aberto.
 - **Devolver**: escreva o motivo. Ele aparece na página do link, no aparelho de quem pediu; a Central não envia mensagem.
 - Nota ou pedido igual (mesmo cliente, mês e valor) aparece como aviso e exige confirmação. Notas emitidas fora da Central não entram nessa conferência.

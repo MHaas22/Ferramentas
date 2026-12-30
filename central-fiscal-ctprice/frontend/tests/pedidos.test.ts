@@ -17,6 +17,10 @@ describe('pedido de nota pelo link', () => {
     expect(Object.keys(e)).toEqual(['documento', 'email_cliente', 'servico', 'valor', 'descricao', 'solicitante', 'contato'])
     expect(errosDoPedido({ ...bom, pede_nome: true }).nome_cliente).toBeTruthy()
   })
+  it('empresa não liberada sem consulta pública pede o nome dela', () => {
+    expect(Object.keys(errosDoPedido({ ...bom, pede_empresa: true, nome_empresa: ' ' }))).toEqual(['nome_empresa'])
+    expect(errosDoPedido({ ...bom, pede_empresa: true, nome_empresa: 'Empresa Nova' })).toEqual({})
+  })
   it('reconhece CPF, CNPJ e CNPJ com letras', () => {
     expect(['529.982.247-25', '11.444.777/0001-61', '12.ABC.345/01DE-35', '1234'].map(cnpjOuCpfCompleto)).toEqual([true, true, true, false])
   })

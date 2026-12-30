@@ -4,6 +4,8 @@ Decisão do Michael (30/12/2026): link único para todos, só com o CNPJ da empr
 página não revela nada da empresa além do nome e dos serviços: nem clientes cadastrados, nem pedidos de outras pessoas.
 Quem pediu acompanha pela chave_envio (UUID sorteado e guardado no aparelho).
 Nada é emitido pelo link: o pedido espera em NFS-e › Pedidos recebidos até alguém autorizar.
+Empresa não cadastrada ou bloqueada também pede: o pedido fica em "credenciar" até o administrador liberar a empresa.
+A exceção é a empresa fora da base do HUB do escritório (services/hub.py): essa não pede nem é cadastrada.
 Rotas /api/publico/*: sem login, com limite por IP.
 """
 from __future__ import annotations
@@ -23,9 +25,10 @@ from sqlalchemy.orm import Session
 from ..config import get_settings
 from ..db import get_db
 from ..deps import Ctx, rate_limit, tenant_ctx
-from ..models import Customer, EmissionJob, FiscalDocument, Issuer, PedidoNota, RecurrenceRule, ServiceProfile, utcnow
+from ..models import (Certificate, Customer, EmissionJob, FiscalDocument, Issuer, PedidoNota, RecurrenceRule, ServiceProfile,
+                      Tenant, utcnow)
 from ..security import limpar_documento, tipo_documento
-from ..services import audit, cnpj_publico
+from ..services import audit, cnpj_publico, hub
 from ..services.emission import AcaoInvalida, aprovar, tz
 from .common import owned
 from .emissoes import AvulsaIn, _criar_avulsa
@@ -57,14 +60,30 @@ class AcessoIn(BaseModel):
     cnpj: str = Field(max_length=30)
 
 
-def _entrar(db: Session, request: Request, b: AcessoIn) -> tuple[Issuer, str]:
+def _entrar(db: Session, request: Request, b: AcessoIn) -> tuple[str, Issuer | None, bool, str]:
+    """CNPJ limpo, emissor (se cadastrado), se ele está liberado para o link, e o IP."""
     ip = request.client.host if request.client else "?"
     rate_limit(f"pedido:{ip}", LIMITE_IP, JANELA_IP_S)
-    em = db.scalar(select(Issuer).where(Issuer.cnpj == limpar_documento(b.cnpj), Issuer.ativo, Issuer.aceita_pedido_link)
-                   .order_by(Issuer.created_at).limit(1))
-    if em is None:  # 403, e não 401: 401 levaria a página para o login da Central
-        raise HTTPException(403, "Esta empresa não está liberada para pedir nota por aqui. Confira o CNPJ ou fale com a CT Price.")
-    return em, ip
+    cnpj = limpar_documento(b.cnpj)
+    if tipo_documento(cnpj) != "CNPJ":
+        raise HTTPException(422, "CNPJ da empresa inválido. Confira os números.")
+    em = _emissor(db, cnpj)
+    return cnpj, em, bool(em and em.ativo and em.aceita_pedido_link), ip
+
+
+def _emissor(db: Session, cnpj: str, tenant_id=None) -> Issuer | None:
+    st = select(Issuer).where(Issuer.cnpj == cnpj)
+    if tenant_id:
+        st = st.where(Issuer.tenant_id == tenant_id)
+    return db.scalar(st.order_by(Issuer.ativo.desc(), Issuer.created_at).limit(1))
+
+
+def _escritorio(db: Session, em: Issuer | None, cnpj: str) -> uuid.UUID:
+    """De qual escritório é o pedido da empresa não liberada. Sem cadastro, vai para o primeiro (aqui só existe um)."""
+    tid = em.tenant_id if em else db.scalar(select(Tenant.id).where(Tenant.ativo).order_by(Tenant.created_at).limit(1))
+    if tid is None or not hub.na_base(db, tid, cnpj):
+        raise HTTPException(403, "Este CNPJ não está na base de clientes da CT Price. Confira o número ou fale com a CT Price.")
+    return tid
 
 
 def _tomador(documento: str) -> dict:
@@ -98,16 +117,20 @@ def _nota(db: Session, p: PedidoNota) -> tuple[EmissionJob | None, FiscalDocumen
 
 
 def _situacao(p: PedidoNota, j: EmissionJob | None) -> str:
-    """recebido, devolvido, em_emissao, emitida, em_analise ou cancelada."""
+    """credenciar, recebido, devolvido, em_emissao, emitida, em_analise ou cancelada."""
     return p.status if p.status != "autorizado" or j is None else SITUACAO_JOB.get(j.status, "em_emissao")
 
 
 @router.post("/api/publico/pedidos/empresa")
 def abrir_empresa(b: AcessoIn, request: Request, db: Session = Depends(get_db)):
-    em, _ = _entrar(db, request, b)
+    cnpj, em, liberada, _ = _entrar(db, request, b)
+    if not liberada:  # só o que é público no cartão CNPJ
+        _escritorio(db, em, cnpj)
+        d = _tomador(cnpj)
+        return {"liberada": False, "empresa": d["razao_social"], "municipio": d.get("municipio_nome"), "uf": d.get("uf"), "servicos": []}
     servicos = db.scalars(select(ServiceProfile).where(ServiceProfile.tenant_id == em.tenant_id, ServiceProfile.issuer_id == em.id,
                                                        ServiceProfile.ativo).order_by(ServiceProfile.nome))
-    return {"empresa": em.razao_social, "municipio": em.municipio_nome, "uf": em.uf,
+    return {"liberada": True, "empresa": em.razao_social, "municipio": em.municipio_nome, "uf": em.uf,
             "servicos": [{"id": str(s.id), "nome": s.nome} for s in servicos]}
 
 
@@ -118,10 +141,9 @@ class SituacaoIn(AcessoIn):
 @router.post("/api/publico/pedidos/situacao")
 def situacao(b: SituacaoIn, request: Request, db: Session = Depends(get_db)):
     """Pedidos feitos neste aparelho. Só responde por quem tem a chave de cada envio; o CNPJ sozinho não mostra nada."""
-    em, _ = _entrar(db, request, b)
+    cnpj, *_ = _entrar(db, request, b)
     out = []
-    for p in db.scalars(select(PedidoNota).where(PedidoNota.tenant_id == em.tenant_id, PedidoNota.issuer_id == em.id,
-                                                 PedidoNota.chave_envio.in_(b.chaves)).order_by(PedidoNota.created_at.desc())):
+    for p in db.scalars(select(PedidoNota).where(PedidoNota.emissor_cnpj == cnpj, PedidoNota.chave_envio.in_(b.chaves)).order_by(PedidoNota.created_at.desc())):
         j, doc = _nota(db, p)
         sit = _situacao(p, j)
         out.append({"protocolo": p.protocolo, "enviado_em": p.created_at, "cliente": p.tomador.get("razao_social"),
@@ -173,6 +195,7 @@ class PedidoIn(AcessoIn, DadosNota):
     documento: str | None = Field(None, max_length=30)
     nome_cliente: str | None = Field(None, max_length=200)
     email_cliente: str | None = Field(None, max_length=254)
+    nome_empresa: str | None = Field(None, max_length=200)  # empresa não liberada e sem consulta pública
     solicitante: str = Field(min_length=2, max_length=120)
     contato: str = Field(min_length=8, max_length=160)
 
@@ -198,15 +221,23 @@ class PedidoIn(AcessoIn, DadosNota):
 
 @router.post("/api/publico/pedidos")
 def enviar(b: PedidoIn, request: Request, db: Session = Depends(get_db)):
-    em, ip = _entrar(db, request, b)
-    repetido = db.scalar(select(PedidoNota).where(PedidoNota.chave_envio == b.chave_envio, PedidoNota.issuer_id == em.id))
-    if repetido:
-        return {"protocolo": repetido.protocolo}
+    cnpj, em, liberada, ip = _entrar(db, request, b)
+    ja_enviado = select(PedidoNota).where(PedidoNota.chave_envio == b.chave_envio, PedidoNota.emissor_cnpj == cnpj)
+    if repetido := db.scalar(ja_enviado):
+        return _enviado(repetido)
     rate_limit(f"pedido-envio:{ip}", LIMITE_ENVIO_IP, JANELA_ENVIO_S)
-    rate_limit(f"pedido-empresa:{em.id}", LIMITE_ENVIO_EMPRESA, JANELA_ENVIO_S)
-    serv = db.get(ServiceProfile, b.service_profile_id) if b.service_profile_id else None
-    if b.service_profile_id and (serv is None or serv.issuer_id != em.id or not serv.ativo):
-        raise HTTPException(422, "Serviço não encontrado. Recarregue a página.")
+    rate_limit(f"pedido-empresa:{cnpj}", LIMITE_ENVIO_EMPRESA, JANELA_ENVIO_S)
+    serv = None
+    if liberada:
+        serv = db.get(ServiceProfile, b.service_profile_id) if b.service_profile_id else None
+        if b.service_profile_id and (serv is None or serv.issuer_id != em.id or not serv.ativo):
+            raise HTTPException(422, "Serviço não encontrado. Recarregue a página.")
+        tenant_id, nome = em.tenant_id, em.razao_social
+    else:
+        tenant_id = _escritorio(db, em, cnpj)
+        nome = _tomador(cnpj)["razao_social"] or _espacos(b.nome_empresa)
+        if not nome:
+            raise HTTPException(422, "Informe o nome da empresa")
     tomador = {}
     if not b.sem_tomador:
         tomador = _tomador(b.documento)
@@ -215,7 +246,8 @@ def enviar(b: PedidoIn, request: Request, db: Session = Depends(get_db)):
         if not tomador["razao_social"]:
             raise HTTPException(422, "Informe o nome do cliente")
         tomador["email"] = b.email_cliente
-    p = PedidoNota(tenant_id=em.tenant_id, issuer_id=em.id, chave_envio=b.chave_envio, sem_tomador=b.sem_tomador, tomador=tomador,
+    p = PedidoNota(tenant_id=tenant_id, issuer_id=em.id if liberada else None, emissor_cnpj=cnpj, emissor_nome=nome,
+                   status="recebido" if liberada else "credenciar", chave_envio=b.chave_envio, sem_tomador=b.sem_tomador, tomador=tomador,
                    service_profile_id=serv.id if serv else None, servico_nome=serv.nome if serv else None,
                    competencia=b.competencia, valor=b.valor, descricao=b.descricao, solicitante=b.solicitante,
                    contato=b.contato, ip=ip)
@@ -224,14 +256,18 @@ def enviar(b: PedidoIn, request: Request, db: Session = Depends(get_db)):
         db.flush()
     except IntegrityError:  # dois envios iguais ao mesmo tempo
         db.rollback()
-        p = db.scalar(select(PedidoNota).where(PedidoNota.chave_envio == b.chave_envio, PedidoNota.issuer_id == em.id))
+        p = db.scalar(ja_enviado)
         if p is None:
             raise HTTPException(409, "Não foi possível registrar o pedido. Recarregue a página.") from None
-        return {"protocolo": p.protocolo}
-    audit.registrar(db, "pedido.recebido", tenant_id=em.tenant_id, entidade="pedido_nota", entidade_id=p.id, ip=ip,
-                    detalhes={"protocolo": p.protocolo, "valor": str(p.valor)})
+        return _enviado(p)
+    audit.registrar(db, "pedido.recebido", tenant_id=tenant_id, entidade="pedido_nota", entidade_id=p.id, ip=ip,
+                    detalhes={"protocolo": p.protocolo, "valor": str(p.valor), "status": p.status})
     db.commit()
-    return {"protocolo": p.protocolo}
+    return _enviado(p)
+
+
+def _enviado(p: PedidoNota) -> dict:
+    return {"protocolo": p.protocolo, "aguarda_liberacao": p.status == "credenciar"}
 
 
 # ------------------------------------------------------------------ Central: conferir, autorizar e devolver
@@ -275,19 +311,46 @@ def _avisos(db: Session, p: PedidoNota) -> list[str]:
     return out
 
 
+def _impede_liberar(db: Session, p: PedidoNota, em: Issuer | None) -> str | None:
+    if not hub.na_base(db, p.tenant_id, p.emissor_cnpj):
+        return hub.FORA
+    if em is None:
+        return "Empresa ainda não cadastrada na Central: cadastre antes de liberar"
+    if not em.ativo:
+        return "O cadastro desta empresa está inativo: reative em Cadastros › Emissores antes de liberar"
+    return None
+
+
+def _falta_para_emitir(db: Session, p: PedidoNota, em: Issuer | None) -> list[str]:
+    """O que o administrador vê antes de liberar a empresa."""
+    if impede := _impede_liberar(db, p, em):
+        return [impede]
+    out = []
+    if not db.scalar(select(Certificate.id).where(Certificate.issuer_id == em.id, Certificate.ativo, Certificate.not_after > utcnow()).limit(1)):
+        out.append("Falta o certificado A1 válido")
+    if not db.scalar(select(ServiceProfile.id).where(ServiceProfile.issuer_id == em.id, ServiceProfile.ativo).limit(1)):
+        out.append("Falta atribuir os serviços da empresa")
+    if em.ambiente != "producao":
+        out.append("A empresa não está em produção: a nota sairia sem validade")
+    return out or ["Cadastro pronto: só falta liberar"]
+
+
 def _pedido_out(db: Session, p: PedidoNota) -> dict:
-    em = db.get(Issuer, p.issuer_id)
+    esperando = p.status == "credenciar"
+    em = _emissor(db, p.emissor_cnpj, p.tenant_id) if esperando else db.get(Issuer, p.issuer_id) if p.issuer_id else None
     j, doc = _nota(db, p)
-    c = None if p.sem_tomador else _cliente(db, em, p.tomador["documento"])  # a nota sai com o nome do cadastro
-    return {"id": str(p.id), "protocolo": p.protocolo, "enviado_em": p.created_at, "issuer_id": str(em.id), "emissor": em.razao_social,
-            "emissor_cnpj": em.cnpj, "ambiente": em.ambiente, "sem_tomador": p.sem_tomador,
+    c = None if p.sem_tomador or em is None else _cliente(db, em, p.tomador["documento"])  # a nota sai com o nome do cadastro
+    return {"id": str(p.id), "protocolo": p.protocolo, "enviado_em": p.created_at, "issuer_id": str(em.id) if em else None,
+            "emissor": em.razao_social if em else p.emissor_nome, "emissor_cnpj": p.emissor_cnpj, "ambiente": em.ambiente if em else None,
+            "pode_liberar": esperando and _impede_liberar(db, p, em) is None,
+            "pode_cadastrar": esperando and em is None and hub.na_base(db, p.tenant_id, p.emissor_cnpj), "sem_tomador": p.sem_tomador,
             "tomador": "Tomador não informado" if p.sem_tomador else c.razao_social if c else p.tomador.get("razao_social"),
             "tomador_documento": p.tomador.get("documento"), "tomador_email": p.tomador.get("email"),
             "service_profile_id": str(p.service_profile_id) if p.service_profile_id else None, "servico_nome": p.servico_nome,
             "competencia": p.competencia, "valor": str(p.valor), "descricao": p.descricao, "solicitante": p.solicitante,
             "contato": p.contato, "status": p.status, "situacao": _situacao(p, j), "motivo_devolucao": p.motivo_devolucao,
             "job_id": str(p.job_id) if p.job_id else None, "numero_nfse": doc.numero_nfse if doc else None,
-            "avisos": _avisos(db, p) if p.status == "recebido" else []}
+            "avisos": _falta_para_emitir(db, p, em) if esperando else _avisos(db, p) if p.status == "recebido" else []}
 
 
 @router.get("/api/pedidos")
@@ -295,26 +358,28 @@ def listar(status: str = "recebido", ctx: Ctx = Depends(tenant_ctx()), db: Sessi
     st = select(PedidoNota).where(PedidoNota.tenant_id == ctx.tenant_id)
     if status:
         st = st.where(PedidoNota.status == status)
-    ordem = PedidoNota.created_at if status == "recebido" else PedidoNota.created_at.desc()
-    return {"abertos": _abertos(db, ctx.tenant_id), "itens": [_pedido_out(db, p) for p in db.scalars(st.order_by(ordem).limit(200))]}
+    ordem = PedidoNota.created_at if status in ("credenciar", "recebido") else PedidoNota.created_at.desc()
+    return {"abertos": _abertos(db, ctx.tenant_id, "recebido"), "credenciar": _abertos(db, ctx.tenant_id, "credenciar"),
+            "itens": [_pedido_out(db, p) for p in db.scalars(st.order_by(ordem).limit(200))]}
 
 
-def _abertos(db: Session, tenant_id) -> int:
+def _abertos(db: Session, tenant_id, *status: str) -> int:
     return db.scalar(select(func.count()).select_from(PedidoNota).where(PedidoNota.tenant_id == tenant_id,
-                                                                        PedidoNota.status == "recebido")) or 0
+                                                                        PedidoNota.status.in_(status))) or 0
 
 
 @router.get("/api/pedidos/abertos")
 def contar(ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
-    return {"abertos": _abertos(db, ctx.tenant_id)}
+    return {"abertos": _abertos(db, ctx.tenant_id, "recebido", "credenciar")}
 
 
-def _aberto(db: Session, ctx: Ctx, pid: uuid.UUID) -> PedidoNota:
+def _aberto(db: Session, ctx: Ctx, pid: uuid.UUID, *aceitos: str) -> PedidoNota:
     p = db.scalar(select(PedidoNota).where(PedidoNota.id == pid, PedidoNota.tenant_id == ctx.tenant_id).with_for_update())
     if not p:
         raise HTTPException(404, "Não encontrado")
-    if p.status != "recebido":
-        raise HTTPException(409, "Este pedido já foi " + ("autorizado" if p.status == "autorizado" else "devolvido"))
+    if p.status not in (aceitos or ("recebido",)):
+        raise HTTPException(409, {"credenciar": "O administrador precisa liberar a empresa antes",
+                                  "recebido": "A empresa deste pedido já foi liberada"}.get(p.status, f"Este pedido já foi {p.status}"))
     return p
 
 
@@ -371,11 +436,31 @@ class DevolverIn(BaseModel):
 
 @router.post("/api/pedidos/{pid}/devolver")
 def devolver(pid: uuid.UUID, b: DevolverIn, ctx: Ctx = Depends(tenant_ctx("fiscal")), db: Session = Depends(get_db)):
-    p = _aberto(db, ctx, pid)
+    p = _aberto(db, ctx, pid, "recebido", "credenciar")
+    if p.status == "credenciar" and ctx.role != "admin":
+        raise HTTPException(403, "Só o administrador recusa o pedido de uma empresa não liberada")
     p.motivo_devolucao = b.motivo.strip()
     _decidir(db, ctx, p, "devolvido")
     db.commit()
     return _pedido_out(db, p)
+
+
+@router.post("/api/pedidos/{pid}/liberar")
+def liberar(pid: uuid.UUID, ctx: Ctx = Depends(tenant_ctx("admin")), db: Session = Depends(get_db)):
+    """Libera a empresa para o link e manda para conferência todos os pedidos dela que esperavam. Não emite nada."""
+    p = _aberto(db, ctx, pid, "credenciar")
+    em = _emissor(db, p.emissor_cnpj, ctx.tenant_id)
+    if impede := _impede_liberar(db, p, em):
+        raise HTTPException(409, impede)
+    em.aceita_pedido_link = True
+    esperando = db.scalars(select(PedidoNota).where(PedidoNota.tenant_id == ctx.tenant_id, PedidoNota.emissor_cnpj == em.cnpj,
+                                                    PedidoNota.status == "credenciar").with_for_update()).all()
+    for o in esperando:
+        o.issuer_id, o.status = em.id, "recebido"
+    audit.registrar(db, "pedido.empresa_liberada", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="issuer", entidade_id=em.id,
+                    ip=ctx.ip, detalhes={"pedidos": [o.protocolo for o in esperando]})
+    db.commit()
+    return _pedido_out(db, p) | {"liberados": len(esperando)}
 
 
 # ------------------------------------------------------------------ empresas que aceitam pedido pelo link (administrador)

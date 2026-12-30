@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 from ..fiscal import lista_servicos
 from ..models import Customer, Issuer
 from ..security import cnpj_valido, limpar_documento, tipo_documento
-from . import cnpj_publico
+from . import cnpj_publico, hub
 from .importer import ArquivoInvalido, _cell_str, _simnao, ler_arquivo
 
 TIPOS = ("emissores", "tomadores")
@@ -427,6 +427,9 @@ def validar_emissores(db: Session, tenant_id, registros: list[dict], *, consulta
         try:
             modelo = IssuerIn(**dados)
             res["dados"] = modelo.model_dump(mode="json", exclude=set(_FIXOS_EMISSOR))
+            if not hub.na_base(db, tenant_id, cnpj) and not db.scalar(
+                    select(Issuer.id).where(Issuer.tenant_id == tenant_id, Issuer.cnpj == cnpj)):
+                erros.append(hub.FORA)
         except ValidationError as e:
             _juntar(erros, _erros_pydantic(e))
         res["nome"] = dados.get("razao_social") or res["nome"]
@@ -448,6 +451,8 @@ def confirmar_emissores(db: Session, tenant_id, linhas: list[dict], ignorar_inva
                     setattr(i, k, body[k])
             atualizados += 1
         else:
+            if not hub.na_base(db, tenant_id, body["cnpj"]):
+                raise ArquivoInvalido(f"{body['razao_social']}: {hub.FORA}")
             body.update(ambiente="simulado", emissao_api_confirmada=False)
             i = Issuer(tenant_id=tenant_id, **body)
             db.add(i)

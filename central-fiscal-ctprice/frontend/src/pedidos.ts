@@ -2,6 +2,7 @@ import { cnpjOuCpfCompleto } from './cnpj'
 import { paraDecimal } from './format'
 
 export const SITUACAO_PEDIDO: Record<string, { rotulo: string; classe: string }> = {
+  credenciar: { rotulo: 'Aguardando liberação da empresa', classe: 'st-aviso' },
   recebido: { rotulo: 'Aguardando conferência', classe: 'st-aviso' },
   em_emissao: { rotulo: 'Autorizado, em emissão', classe: 'st-info' },
   emitida: { rotulo: 'Nota emitida', classe: 'st-ok' },
@@ -19,6 +20,7 @@ export function mesesDoServico(hoje: Date, quantos = 6): string[] {
 }
 
 export interface FormPedido {
+  pede_empresa?: boolean; nome_empresa?: string  // empresa não liberada e sem consulta pública do CNPJ
   sem_tomador: boolean; documento: string; nome_cliente: string; pede_nome: boolean; email_cliente: string
   servico: string; competencia: string; valor: string; descricao: string; solicitante: string; contato: string
 }
@@ -26,6 +28,7 @@ export interface FormPedido {
 /** Erros por campo; vazio quando o pedido pode ser enviado. O servidor confere tudo de novo. */
 export function errosDoPedido(f: FormPedido): Record<string, string> {
   const e: Record<string, string> = {}
+  if (f.pede_empresa && (f.nome_empresa || '').trim().length < 2) e.nome_empresa = 'Informe o nome da empresa'
   if (!f.sem_tomador) {
     if (!cnpjOuCpfCompleto(f.documento)) e.documento = 'Informe um CNPJ ou CPF completo'
     else if (f.pede_nome && f.nome_cliente.trim().length < 2) e.nome_cliente = 'Informe o nome do cliente'
