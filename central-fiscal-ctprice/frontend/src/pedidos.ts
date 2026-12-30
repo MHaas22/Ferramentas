@@ -1,6 +1,12 @@
 import { cnpjOuCpfCompleto } from './cnpj'
 import { paraDecimal } from './format'
 
+/** Situações da tela Pedidos recebidos, na ordem das abas; o Painel mostra as mesmas. */
+export const GRUPOS_PEDIDO = [
+  { id: 'recebido', rotulo: 'Aguardando' }, { id: 'credenciar', rotulo: 'Empresas a liberar' },
+  { id: 'autorizado', rotulo: 'Autorizados' }, { id: 'devolvido', rotulo: 'Devolvidos' },
+]
+
 export const SITUACAO_PEDIDO: Record<string, { rotulo: string; classe: string }> = {
   credenciar: { rotulo: 'Aguardando liberação da empresa', classe: 'st-aviso' },
   recebido: { rotulo: 'Aguardando conferência', classe: 'st-aviso' },

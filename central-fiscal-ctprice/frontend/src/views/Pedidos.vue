@@ -8,12 +8,13 @@ import Icon from '../components/Icon.vue'
 import Modal from '../components/Modal.vue'
 import NotasSubnav from '../components/NotasSubnav.vue'
 import { AMBIENTE, brl, competenciaBR, dataHoraBR, documentoBR, paraDecimal } from '../format'
-import { SITUACAO_PEDIDO, mensagemDoLink } from '../pedidos'
+import { GRUPOS_PEDIDO, SITUACAO_PEDIDO, mensagemDoLink } from '../pedidos'
 import { avisar, falha, pode } from '../store'
 
 const route = useRoute(), router = useRouter()
-const GRUPOS = [{ id: 'recebido', rotulo: 'Aguardando' }, { id: 'credenciar', rotulo: 'Empresas a liberar' }, { id: 'autorizado', rotulo: 'Autorizados' }, { id: 'devolvido', rotulo: 'Devolvidos' }]
-const status = ref('recebido'), itens = ref<any[]>([])
+// o Painel abre direto numa situação: /emissoes/pedidos?status=devolvido
+const doLink = GRUPOS_PEDIDO.find(g => g.id === route.query.status)?.id
+const status = ref(doLink || 'recebido'), itens = ref<any[]>([])
 const fila = reactive<Record<string, number>>({ recebido: 0, credenciar: 0 })
 async function carregar() {
   const s = status.value
@@ -117,7 +118,7 @@ async function copiar(texto: string, msg: string) {
   <section class="ct-grid" style="grid-template-columns:minmax(0,1fr)">
     <CtCard titulo="Pedidos recebidos" sub="Pedidos feitos pelo link. Nenhuma nota sai sem a sua autorização." icone="importar">
       <div class="sub-abas mb-4">
-        <button v-for="g in GRUPOS" :key="g.id" class="sub-aba" :aria-selected="status === g.id" @click="status = g.id">{{ g.rotulo }}{{ fila[g.id] ? ` (${fila[g.id]})` : '' }}</button>
+        <button v-for="g in GRUPOS_PEDIDO" :key="g.id" class="sub-aba" :aria-selected="status === g.id" @click="status = g.id">{{ g.rotulo }}{{ fila[g.id] ? ` (${fila[g.id]})` : '' }}</button>
       </div>
       <div class="ct-table-wrap"><table class="ct-table">
         <thead><tr><th>Pedido</th><th>Quem emite</th><th>Para quem</th><th>Serviço</th><th class="n">Valor</th><th>Quem pediu</th><th>Situação</th><th></th></tr></thead>

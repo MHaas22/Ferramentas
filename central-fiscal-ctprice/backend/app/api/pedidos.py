@@ -18,7 +18,7 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -371,6 +371,17 @@ def _abertos(db: Session, tenant_id, *status: str) -> int:
 @router.get("/api/pedidos/abertos")
 def contar(ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
     return {"abertos": _abertos(db, ctx.tenant_id, "recebido", "credenciar")}
+
+
+@router.get("/api/pedidos/resumo")
+def resumo(ctx: Ctx = Depends(tenant_ctx()), db: Session = Depends(get_db)):
+    """Bloco da tela Painel: quantos pedidos há em cada situação e os 5 primeiros (abertos antes, depois os mais novos)."""
+    por_status = dict(db.execute(select(PedidoNota.status, func.count()).where(PedidoNota.tenant_id == ctx.tenant_id)
+                                 .group_by(PedidoNota.status)).all())
+    decidido = case((PedidoNota.status.in_(("recebido", "credenciar")), 0), else_=1)
+    itens = db.scalars(select(PedidoNota).where(PedidoNota.tenant_id == ctx.tenant_id)
+                       .order_by(decidido, PedidoNota.created_at.desc()).limit(5))
+    return {"por_status": por_status, "itens": [_pedido_out(db, p) for p in itens]}
 
 
 def _aberto(db: Session, ctx: Ctx, pid: uuid.UUID, *aceitos: str) -> PedidoNota:

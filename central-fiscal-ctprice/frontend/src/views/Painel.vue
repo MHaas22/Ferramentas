@@ -3,7 +3,8 @@ import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { api, qs } from '../api'
 import Icon from '../components/Icon.vue'
 import Modal from '../components/Modal.vue'
-import { brl, dataBR } from '../format'
+import { brl, competenciaBR, dataBR, dataHoraBR, documentoBR } from '../format'
+import { GRUPOS_PEDIDO, SITUACAO_PEDIDO } from '../pedidos'
 import { falha, liberado, moduloDfe } from '../store'
 import { abaLiberada } from '../router'
 
@@ -15,7 +16,16 @@ let timer: number | undefined
 async function carregar() {
   try { d.value = await api.get('/api/dashboard') } catch (e) { falha(e) }
   carregarDatas()
+  carregarPedidos()
 }
+
+// Pedidos de nota feitos pelo link /pedir-nota: quantos em cada situação e os 5 primeiros (abertos antes)
+const pedidos = ref<any>(null)
+async function carregarPedidos() {
+  if (!liberado('emissoes')) return
+  try { pedidos.value = await api.get('/api/pedidos/resumo') } catch { /* o resto do Painel continua */ }
+}
+const abrirPedido = (p: any) => ['recebido', 'credenciar'].includes(p.status) ? { abrir: p.id } : { status: p.status }
 
 // Datas em que há notas a emitir (deste mês e do próximo), sem calendário
 const previas = ref<any[]>([])
@@ -100,6 +110,31 @@ const problemas = computed(() => n('rejeitado') + n('bloqueado') + n('resultado_
       <span class="rot">Rejeitadas / bloqueadas</span>
       <b class="valor" :class="{ erro: problemas }">{{ problemas }}</b>
     </router-link>
+
+    <!-- Pedidos feitos pelo link -->
+    <article v-if="pedidos" class="tile inteiro">
+      <span class="rot">Pedidos recebidos pelo link</span>
+      <div class="mini">
+        <router-link v-for="g in GRUPOS_PEDIDO" :key="g.id" class="conta" :to="{ path: '/emissoes/pedidos', query: { status: g.id } }">
+          <span>{{ g.rotulo }}</span><b :class="{ aviso: ['recebido', 'credenciar'].includes(g.id) && pedidos.por_status[g.id] }">{{ pedidos.por_status[g.id] || 0 }}</b></router-link>
+      </div>
+      <div v-if="pedidos.itens.length" class="ct-table-wrap"><table class="ct-table">
+        <thead><tr><th>Pedido</th><th>Quem emite</th><th>Para quem</th><th>Serviço</th><th class="n">Valor</th><th>Quem pediu</th><th>Situação</th><th></th></tr></thead>
+        <tbody>
+          <tr v-for="p in pedidos.itens" :key="p.id">
+            <td><b>{{ p.protocolo }}</b><br><small class="fraco">{{ dataHoraBR(p.enviado_em) }}</small></td>
+            <td><b>{{ p.emissor }}</b></td>
+            <td><b>{{ p.tomador }}</b><br><small class="mono fraco">{{ documentoBR(p.tomador_documento) }}</small></td>
+            <td>{{ p.servico_nome || 'Outro serviço' }}<br><small class="fraco">{{ competenciaBR(p.competencia) }}</small></td>
+            <td class="n">{{ brl(p.valor) }}</td>
+            <td>{{ p.solicitante }}<br><small class="fraco" style="overflow-wrap:anywhere">{{ p.contato }}</small></td>
+            <td><span class="ct-chip st" :class="SITUACAO_PEDIDO[p.situacao]?.classe">{{ SITUACAO_PEDIDO[p.situacao]?.rotulo }}</span></td>
+            <td class="acoes"><router-link class="ct-btn sm" :to="{ path: '/emissoes/pedidos', query: abrirPedido(p) }">{{ p.status === 'recebido' ? 'Conferir' : p.status === 'credenciar' ? 'Analisar' : 'Ver' }}</router-link></td>
+          </tr>
+        </tbody>
+      </table></div>
+      <span v-else class="calmo">Nenhum pedido recebido ainda.</span>
+    </article>
 
     <!-- Próximas emissões -->
     <article class="tile largo">
@@ -209,6 +244,10 @@ const problemas = computed(() => n('rejeitado') + n('bloqueado') + n('resultado_
 .mini div { display: grid; gap: 2px }
 .mini span { font-size: 12.5px; color: var(--ct-muted) }
 .mini b { font-size: 18px; font-variant-numeric: tabular-nums }
+.conta { display: grid; gap: 2px; padding: 8px 12px; border: 1px solid var(--ct-line); border-radius: 10px; color: inherit; text-decoration: none }
+.conta:hover { border-color: var(--ct-green-700, #2f7d4f) }
+.conta b.aviso { color: var(--ct-warn) }
+.fraco { color: var(--ct-muted) }
 .alertas { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px }
 .alertas li { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 14px; font-weight: 600;
   padding: 8px 12px; border-radius: 10px }
