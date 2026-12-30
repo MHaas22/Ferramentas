@@ -1,23 +1,23 @@
 <script setup lang="ts">
-// Página pública do link /pedir-nota: a pessoa se identifica com CNPJ + código e pede a nota. Nada é emitido por aqui.
+// Página pública do link /pedir-nota: a pessoa informa o CNPJ da empresa e pede a nota. Nada é emitido por aqui.
 import { nextTick, reactive, ref, watch } from 'vue'
 import { api, ApiError } from '../api'
 import CtCard from '../components/CtCard.vue'
 import Icon from '../components/Icon.vue'
 import { cnpjOuCpfCompleto, somenteCnpj } from '../cnpj'
 import { brl, competenciaBR, dataHoraBR, paraDecimal } from '../format'
-import { SITUACAO_PEDIDO, errosDoPedido, mesesDoServico } from '../pedidos'
+import { SITUACAO_PEDIDO, chavesGuardadas, errosDoPedido, guardarChave, mesesDoServico } from '../pedidos'
 
 const OUTRO = 'outro'
-const acesso = reactive({ cnpj: '', codigo: '' })
-const empresa = ref<any>(null)
+const acesso = reactive({ cnpj: '' })
+const empresa = ref<any>(null), pedidos = ref<any[]>([])
 const ocupado = ref(false), erro = ref('')
 const meses = mesesDoServico(new Date())
 const vazio = () => ({ sem_tomador: false, documento: '', nome_cliente: '', pede_nome: false, email_cliente: '', servico: '',
   competencia: meses[0], valor: '', descricao: '' })
 const f = reactive({ ...vazio(), solicitante: '', contato: '' })
 const erros = ref<Record<string, string>>({})
-const cliente = ref(''), buscando = ref(false)
+const cliente = ref(''), nomeAchado = ref(''), buscando = ref(false)
 const enviado = ref<number | null>(null)
 let chave = novaChave()
 
@@ -32,27 +32,35 @@ const texto = (e: unknown) => (e instanceof ApiError ? e.message.replace(/(?:[\w
 async function entrar() {
   if (ocupado.value) return
   erro.value = ''
-  if (somenteCnpj(acesso.cnpj).length !== 14 || !acesso.codigo.trim()) { erro.value = 'Informe o CNPJ completo e o código da empresa.'; return }
+  if (somenteCnpj(acesso.cnpj).length !== 14) { erro.value = 'Informe o CNPJ completo da empresa.'; return }
   ocupado.value = true
-  try { empresa.value = await api.post('/api/publico/pedidos/empresa', acesso) }
+  try { empresa.value = await api.post('/api/publico/pedidos/empresa', acesso); carregarPedidos() }
   catch (e) { erro.value = texto(e) } finally { ocupado.value = false }
 }
+// só os pedidos feitos neste aparelho
+async function carregarPedidos() {
+  const cnpj = somenteCnpj(acesso.cnpj), chaves = chavesGuardadas(cnpj)
+  if (!chaves.length) { pedidos.value = []; return }
+  const r = await api.post('/api/publico/pedidos/situacao', { cnpj, chaves }).catch(() => null)
+  if (r && cnpj === somenteCnpj(acesso.cnpj)) pedidos.value = r
+}
 function trocarEmpresa() {
-  Object.assign(f, vazio()); Object.assign(acesso, { cnpj: '', codigo: '' })
-  empresa.value = null; enviado.value = null; erros.value = {}; erro.value = ''; cliente.value = ''; chave = novaChave()
+  Object.assign(f, vazio()); acesso.cnpj = ''
+  empresa.value = null; pedidos.value = []; enviado.value = null; erros.value = {}; erro.value = ''; cliente.value = ''; chave = novaChave()
 }
 
 // nome do cliente assim que o CNPJ/CPF fica completo; sem resultado, a pessoa digita
 let vez = 0
 watch(() => somenteCnpj(f.documento), async doc => {
   const n = ++vez
-  cliente.value = ''; f.pede_nome = false; buscando.value = false
+  cliente.value = ''; nomeAchado.value = ''; f.pede_nome = false; buscando.value = false
   if (!cnpjOuCpfCompleto(doc)) return
   buscando.value = true
   try {
     const r = await api.post('/api/publico/pedidos/tomador', { ...acesso, documento: doc })
     if (n !== vez) return
     cliente.value = [r.razao_social, [r.municipio_nome, r.uf].filter(Boolean).join('/')].filter(Boolean).join(' · ')
+    nomeAchado.value = r.razao_social || ''
     f.pede_nome = !r.razao_social
   } catch (e) { if (n === vez) erros.value = { ...erros.value, documento: texto(e) } } finally { if (n === vez) buscando.value = false }
 })
@@ -69,33 +77,29 @@ async function enviar() {
   ocupado.value = true
   try {
     const r = await api.post('/api/publico/pedidos', { ...acesso, chave_envio: chave, sem_tomador: f.sem_tomador,
-      documento: f.sem_tomador ? null : f.documento, nome_cliente: f.pede_nome ? f.nome_cliente : null,
+      documento: f.sem_tomador ? null : f.documento, nome_cliente: f.sem_tomador ? null : f.pede_nome ? f.nome_cliente : nomeAchado.value || null,
       email_cliente: f.sem_tomador ? null : f.email_cliente || null, service_profile_id: f.servico === OUTRO ? null : f.servico,
       competencia: f.competencia + '-01', valor: paraDecimal(f.valor), descricao: f.descricao,
       solicitante: f.solicitante, contato: f.contato })
     enviado.value = r.protocolo
+    guardarChave(somenteCnpj(acesso.cnpj), chave)
     chave = novaChave()
     Object.assign(f, vazio())
     window.scrollTo({ top: 0 })
-    empresa.value = await api.post('/api/publico/pedidos/empresa', acesso).catch(() => empresa.value)
+    carregarPedidos()
   } catch (e) { erro.value = texto(e) } finally { ocupado.value = false }
 }
 </script>
 
 <template>
   <section class="ct-grid pedir">
-    <CtCard v-if="!empresa" titulo="Pedir nota fiscal" sub="Entre com o CNPJ da empresa que vai emitir a nota e o código que a CT Price passou." icone="emissao">
+    <CtCard v-if="!empresa" titulo="Pedir nota fiscal" sub="Informe o CNPJ da empresa que vai emitir a nota." icone="emissao">
       <form novalidate @submit.prevent="entrar">
-        <div class="ct-fields">
-          <div class="ct-field"><label for="p-cnpj">CNPJ da empresa</label>
-            <input id="p-cnpj" v-model="acesso.cnpj" class="ct-input" autocomplete="off" maxlength="18" placeholder="00.000.000/0000-00"></div>
-          <div class="ct-field"><label for="p-codigo">Código da empresa</label>
-            <input id="p-codigo" v-model="acesso.codigo" class="ct-input" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" placeholder="XXXX-XXXX"></div>
-        </div>
+        <div class="ct-field mb-4"><label for="p-cnpj">CNPJ da empresa</label>
+          <input id="p-cnpj" v-model="acesso.cnpj" class="ct-input" autocomplete="off" maxlength="18" placeholder="00.000.000/0000-00"></div>
         <div aria-live="polite"><div v-if="erro" class="ct-alert mb-4">{{ erro }}</div></div>
         <div class="ct-actions"><button class="ct-btn ct-btn--primary" :disabled="ocupado">{{ ocupado ? 'Entrando…' : 'Continuar' }}</button></div>
       </form>
-      <p class="mt-4 text-sm" style="color:var(--ct-muted)">Não tem o código? Peça à CT Price.</p>
     </CtCard>
 
     <template v-else>
@@ -106,7 +110,7 @@ async function enviar() {
 
         <div v-if="enviado" class="recebido" role="status">
           <Icon nome="check" />
-          <div><b>Pedido {{ enviado }} enviado.</b><p>Acompanhe a situação em Últimos pedidos, nesta página.</p></div>
+          <div><b>Pedido {{ enviado }} enviado.</b><p>Acompanhe a situação abaixo, nesta página, sempre por este aparelho.</p></div>
         </div>
         <div v-if="enviado" class="ct-actions mt-4"><button class="ct-btn ct-btn--primary" type="button" @click="enviado = null">Fazer outro pedido</button></div>
 
@@ -160,10 +164,9 @@ async function enviar() {
         </form>
       </CtCard>
 
-      <CtCard titulo="Últimos pedidos" sub="Os 10 pedidos mais recentes desta empresa." icone="fila">
-        <p v-if="!empresa.pedidos.length" class="vazio">Nenhum pedido ainda.</p>
-        <ul v-else class="pedidos">
-          <li v-for="p in empresa.pedidos" :key="p.protocolo">
+      <CtCard v-if="pedidos.length" titulo="Seus pedidos" sub="Os 10 mais recentes que você fez por este aparelho." icone="fila">
+        <ul class="pedidos">
+          <li v-for="p in pedidos" :key="p.protocolo">
             <div class="linha"><b>{{ p.cliente || 'Cliente não identificado' }}</b><b class="valor">{{ brl(p.valor) }}</b></div>
             <div class="linha"><small>Pedido {{ p.protocolo }} · {{ dataHoraBR(p.enviado_em) }} · serviço de {{ competenciaBR(p.competencia) }}</small>
               <span class="ct-chip st" :class="SITUACAO_PEDIDO[p.situacao]?.classe">{{ SITUACAO_PEDIDO[p.situacao]?.rotulo || p.situacao }}</span></div>

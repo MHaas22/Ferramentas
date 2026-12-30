@@ -137,6 +137,7 @@ class Issuer(TimestampMixin, Base):
     complemento: Mapped[str | None] = mapped_column(String(80))
     bairro: Mapped[str | None] = mapped_column(String(80))
     telefone: Mapped[str | None] = mapped_column(String(20))
+    aceita_pedido_link: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"), nullable=False)  # /pedir-nota
     email: Mapped[str | None] = mapped_column(String(254))
     # Regime — códigos conforme leiaute DPS (opSimpNac, regApTribSN, regEspTrib). Informados, nunca inferidos.
     op_simples_nacional: Mapped[str] = mapped_column(String(1), nullable=False, default="1")
@@ -691,22 +692,6 @@ class PainelNota(TimestampMixin, Base):
 # --------------------------------------------------------------------------------------
 # Pedido de nota pelo link (/pedir-nota)
 # --------------------------------------------------------------------------------------
-class PedidoAcesso(TimestampMixin, Base):
-    """Código que a empresa usa no link de pedidos. Cifrado, e não em hash: o administrador precisa vê-lo para reenviar."""
-    __tablename__ = "pedido_acessos"
-    __table_args__ = (
-        UniqueConstraint("tenant_id", "issuer_id", name="uq_pedido_acesso_emissor"),
-        ForeignKeyConstraint(["tenant_id", "issuer_id"], ["issuers.tenant_id", "issuers.id"], ondelete="RESTRICT"),
-    )
-    id: Mapped[uuid.UUID] = PK()
-    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
-    issuer_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
-    codigo_cifrado: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    ativo: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"), nullable=False)
-    criado_por: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
-    ultimo_uso_em: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
-
-
 class PedidoNota(TimestampMixin, Base):
     """Pedido preenchido no link. Não tem efeito fiscal: a nota só nasce (job_id) quando alguém autoriza na Central."""
     __tablename__ = "pedidos_nota"
