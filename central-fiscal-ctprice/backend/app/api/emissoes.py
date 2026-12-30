@@ -422,9 +422,10 @@ def notificacoes(desde: dt.datetime, ctx: Ctx = Depends(tenant_ctx()), db: Sessi
         itens.append({"tipo": "cancelada" if ev.status == "registrado" else "cancelamento_recusado", "quando": ev.updated_at,
                       "job_id": d.job_id, "numero": d.numero_nfse, "tomador": d.tomador_nome, "valor": d.valor_servico,
                       "ambiente": d.ambiente, "mensagem": None if ev.status == "registrado" else (texto or "")[:300]})
-    for p in db.scalars(select(PedidoNota).where(PedidoNota.tenant_id == ctx.tenant_id, PedidoNota.status == "recebido",
+    for p in db.scalars(select(PedidoNota).where(PedidoNota.tenant_id == ctx.tenant_id, PedidoNota.status.in_(("credenciar", "recebido")),
                                                  PedidoNota.created_at > desde).limit(30)):
         itens.append({"tipo": "pedido", "quando": p.created_at, "job_id": str(p.id), "numero": str(p.protocolo),
-                      "tomador": db.get(Issuer, p.issuer_id).razao_social, "valor": p.valor, "ambiente": "producao"})
+                      "tomador": p.emissor_nome, "valor": p.valor, "ambiente": "producao",
+                      "mensagem": "Empresa aguardando liberação" if p.status == "credenciar" else None})
     itens.sort(key=lambda i: i["quando"])
     return {"agora": utcnow(), "itens": itens[-30:]}

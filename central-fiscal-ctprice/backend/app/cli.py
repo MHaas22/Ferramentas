@@ -10,6 +10,7 @@ python -m app.cli catalogo               → sincroniza a matriz de capacidades
 python -m app.cli saude                  → healthcheck do worker (código de saída)
 python -m app.cli painel-notas ARQ.json  → revisão diária do painel de Notas Fiscais (retrato, alertas e cadastro
                                            automático de emissor e tomador; --sem-cadastro só grava o retrato)
+python -m app.cli hub-empresas ARQ     → base do HUB (coleção "empresas" do painel): só empresa dela pode ser emissora
 python -m app.cli painel-execucao ARQ.json → fila de execuções do painel #9_0 (tela Notas): emite as notas marcadas
                                            e devolve os pedidos que mudaram, para gravar de volta no painel
 python -m app.cli teste-prefeitura-cg CNPJ → monta e confere uma DPS de R$ 10 para a HOMOLOGAÇÃO da prefeitura de
@@ -200,6 +201,24 @@ def painel_notas():
     print(json.dumps(r, ensure_ascii=False, indent=1, default=str))
 
 
+def hub_empresas():
+    from .services import audit, hub
+    from .services import painel_notas as pn
+    if len(sys.argv) < 3:
+        sys.exit("uso: python -m app.cli hub-empresas <arquivo com a coleção empresas do painel>")
+    with open(sys.argv[2], encoding="utf-8-sig") as f:
+        texto = f.read()
+    with session_scope() as db:
+        try:
+            ctx = pn.contexto_automacao(db)
+            r = hub.carregar(db, ctx.tenant_id, hub.ler(texto))
+        except (hub.ListaRecusada, pn.RevisaoRecusada) as e:
+            sys.exit(f"Base do HUB recusada: {e}")
+        audit.registrar(db, "hub.base_atualizada", tenant_id=ctx.tenant_id, user_id=ctx.user.id, entidade="tenant",
+                        entidade_id=ctx.tenant_id, detalhes=r)
+    print(r)
+
+
 def painel_execucao():
     """Fila de execuções do painel #9_0 (config/automacoesExec): emite as notas marcadas pelo analista e devolve,
     em JSON, só os pedidos de notas que mudaram, já no formato do painel (a rotina grava de volta)."""
@@ -321,6 +340,7 @@ def conferir_guarulhos():
 if __name__ == "__main__":
     cmds = {"gerar-chave": gerar_chave, "bootstrap": bootstrap, "demo": demo, "ciclo": ciclo, "saude": saude, "verificar-hashes": verificar_hashes,
             "registrar-xsd": registrar_xsd, "catalogo": sincronizar_catalogo, "painel-notas": painel_notas,
+            "hub-empresas": hub_empresas,
             "painel-execucao": painel_execucao, "teste-prefeitura-cg": teste_prefeitura_cg,
             "conferir-guarulhos": conferir_guarulhos}
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:

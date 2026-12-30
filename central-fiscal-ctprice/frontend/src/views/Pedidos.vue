@@ -12,13 +12,14 @@ import { SITUACAO_PEDIDO, mensagemDoLink } from '../pedidos'
 import { avisar, falha, pode } from '../store'
 
 const route = useRoute(), router = useRouter()
-const GRUPOS = [{ id: 'recebido', rotulo: 'Aguardando' }, { id: 'autorizado', rotulo: 'Autorizados' }, { id: 'devolvido', rotulo: 'Devolvidos' }]
-const status = ref('recebido'), itens = ref<any[]>([]), abertos = ref(0)
+const GRUPOS = [{ id: 'recebido', rotulo: 'Aguardando' }, { id: 'credenciar', rotulo: 'Empresas a liberar' }, { id: 'autorizado', rotulo: 'Autorizados' }, { id: 'devolvido', rotulo: 'Devolvidos' }]
+const status = ref('recebido'), itens = ref<any[]>([])
+const fila = reactive<Record<string, number>>({ recebido: 0, credenciar: 0 })
 async function carregar() {
   const s = status.value
   try {
     const r = await api.get('/api/pedidos' + qs({ status: s }))
-    if (s === status.value) { itens.value = r.itens; abertos.value = r.abertos }
+    if (s === status.value) { itens.value = r.itens; Object.assign(fila, { recebido: r.abertos, credenciar: r.credenciar }) }
   } catch (e) { falha(e) }
 }
 watch(status, carregar, { immediate: true })
@@ -51,9 +52,13 @@ const repetida = computed(() => /^Já existe nota|também está aberto/m.test((d
 // aviso "Abrir o pedido" (qualquer tela): /emissoes/pedidos?abrir=<pedido>
 watch(() => route.query.abrir, async id => {
   if (typeof id !== 'string' || !id) return
-  status.value = 'recebido'
-  await carregar()
-  const p = itens.value.find(i => i.id === id)
+  let p: any
+  for (const s of ['recebido', 'credenciar']) {
+    status.value = s
+    await carregar()
+    if ((p = itens.value.find(i => i.id === id))) break
+  }
+  if (!p) status.value = 'recebido'
   p ? abrir(p) : avisar('Este pedido já foi autorizado ou devolvido.', 'info')
   router.replace({ query: { ...route.query, abrir: undefined } })
 }, { immediate: true })
@@ -70,9 +75,21 @@ function autorizar() {
   if (!f.competencia) { erro.value = 'Escolha a competência.'; return }
   decidir('autorizar', { ...f, valor: valorFinal.value, competencia: f.competencia + '-01' }, 'Autorizado. A nota está em emissão.')
 }
+// empresa que pediu a liberação: libera todos os pedidos dela que esperavam e abre este para conferir
+async function liberar() {
+  if (ocupado.value) return
+  ocupado.value = true; erro.value = ''
+  try {
+    const r = await api.post(`/api/pedidos/${det.value.id}/liberar`)
+    avisar(`Empresa liberada. ${r.liberados === 1 ? 'O pedido está pronto' : `${r.liberados} pedidos estão prontos`} para conferir.`)
+    det.value = null; status.value = 'recebido'
+    if (pode.admin()) carregarAcessos()
+    abrir(r)
+  } catch (e) { erro.value = e instanceof Error ? e.message : String(e) } finally { ocupado.value = false }
+}
 function devolver() {
-  if (dev.motivo.trim().length < 5) { erro.value = 'Escreva o motivo da devolução.'; return }
-  decidir('devolver', { motivo: dev.motivo }, 'Pedido devolvido.')
+  if (dev.motivo.trim().length < 5) { erro.value = 'Escreva o motivo.'; return }
+  decidir('devolver', { motivo: dev.motivo }, det.value.status === 'credenciar' ? 'Pedido recusado.' : 'Pedido devolvido.')
 }
 
 // ------------------------------------------------------------------ link e empresas liberadas (administrador)
@@ -87,7 +104,7 @@ const visiveis = computed(() => {
 async function mudarAcesso(a: any) {
   try {
     a.liberado = (await api.put(`/api/pedidos/acessos/${a.issuer_id}`, { liberado: !a.liberado })).liberado
-    avisar(a.liberado ? 'Empresa liberada para pedir nota pelo link.' : 'Empresa bloqueada: o link não aceita mais o CNPJ dela.')
+    avisar(a.liberado ? 'Empresa liberada para pedir nota pelo link.' : 'Empresa bloqueada: os próximos pedidos dela vão esperar a sua liberação.')
   } catch (e) { falha(e) }
 }
 async function copiar(texto: string, msg: string) {
@@ -96,11 +113,11 @@ async function copiar(texto: string, msg: string) {
 </script>
 
 <template>
-  <NotasSubnav :pedidos="abertos" />
+  <NotasSubnav :pedidos="fila.recebido + fila.credenciar" />
   <section class="ct-grid" style="grid-template-columns:minmax(0,1fr)">
     <CtCard titulo="Pedidos recebidos" sub="Pedidos feitos pelo link. Nenhuma nota sai sem a sua autorização." icone="importar">
       <div class="sub-abas mb-4">
-        <button v-for="g in GRUPOS" :key="g.id" class="sub-aba" :aria-selected="status === g.id" @click="status = g.id">{{ g.rotulo }}{{ g.id === 'recebido' && abertos ? ` (${abertos})` : '' }}</button>
+        <button v-for="g in GRUPOS" :key="g.id" class="sub-aba" :aria-selected="status === g.id" @click="status = g.id">{{ g.rotulo }}{{ fila[g.id] ? ` (${fila[g.id]})` : '' }}</button>
       </div>
       <div class="ct-table-wrap"><table class="ct-table">
         <thead><tr><th>Pedido</th><th>Quem emite</th><th>Para quem</th><th>Serviço</th><th class="n">Valor</th><th>Quem pediu</th><th>Situação</th><th></th></tr></thead>
@@ -114,7 +131,7 @@ async function copiar(texto: string, msg: string) {
             <td>{{ p.solicitante }}<br><small style="color:var(--ct-muted);overflow-wrap:anywhere">{{ p.contato }}</small></td>
             <td><span class="ct-chip st" :class="SITUACAO_PEDIDO[p.situacao]?.classe">{{ SITUACAO_PEDIDO[p.situacao]?.rotulo }}</span>
               <div v-if="p.avisos.length" class="text-xs mt-1" style="color:var(--ct-warn);max-width:240px">{{ p.avisos[0] }}</div></td>
-            <td class="acoes"><button class="ct-btn sm" @click="abrir(p)"><Icon nome="olho" />{{ p.status === 'recebido' ? 'Conferir' : 'Abrir' }}</button></td>
+            <td class="acoes"><button class="ct-btn sm" @click="abrir(p)"><Icon nome="olho" />{{ p.status === 'recebido' ? 'Conferir' : p.status === 'credenciar' ? 'Analisar' : 'Abrir' }}</button></td>
           </tr>
           <tr v-if="!itens.length"><td colspan="8" class="vazio">Nenhum pedido aqui.</td></tr>
         </tbody>
@@ -144,10 +161,10 @@ async function copiar(texto: string, msg: string) {
 
   <Modal v-if="det" :titulo="`Pedido ${det.protocolo}`" largo @fechar="det = null">
     <ul v-if="det.avisos.length" class="grid gap-2 mb-3"><li v-for="a in det.avisos" :key="a" class="ct-warn">{{ a }}</li></ul>
-    <p><b>Quem emite:</b> {{ det.emissor }} ({{ documentoBR(det.emissor_cnpj) }}) <span v-if="det.ambiente !== 'producao'" class="selo-amb" :class="det.ambiente">{{ AMBIENTE[det.ambiente] }}</span></p>
+    <p><b>Quem emite:</b> {{ det.emissor }} ({{ documentoBR(det.emissor_cnpj) }}) <span v-if="det.ambiente && det.ambiente !== 'producao'" class="selo-amb" :class="det.ambiente">{{ AMBIENTE[det.ambiente] }}</span></p>
     <p class="mt-1"><b>Para quem:</b> {{ det.tomador }}<template v-if="det.tomador_documento"> ({{ documentoBR(det.tomador_documento) }})</template><template v-if="det.tomador_email"> · {{ det.tomador_email }}</template></p>
     <p class="mt-1"><b>Quem pediu:</b> {{ det.solicitante }} · {{ det.contato }} · {{ dataHoraBR(det.enviado_em) }}</p>
-    <p v-if="det.status === 'recebido'" class="ajuda">O link não confirma quem está pedindo. Na dúvida, fale com a empresa antes de autorizar.</p>
+    <p v-if="['recebido', 'credenciar'].includes(det.status)" class="ajuda">O link não confirma quem está pedindo. Na dúvida, fale com a empresa antes de autorizar.</p>
 
     <template v-if="det.status === 'recebido'">
       <div class="ct-fields mt-4">
@@ -170,17 +187,24 @@ async function copiar(texto: string, msg: string) {
       <div v-if="det.job_id" class="ct-actions mt-4"><router-link class="ct-btn sm" :to="{ path: '/emissoes', query: { status: '', abrir: det.job_id } }">Abrir a nota{{ det.numero_nfse ? ` nº ${det.numero_nfse}` : '' }}</router-link></div>
     </template>
 
-    <div v-if="dev.aberto" class="ct-field mt-3"><label for="c-motivo">Motivo da devolução</label>
+    <p v-if="det.status === 'credenciar' && !pode.admin()" class="ct-info mt-3">Só o administrador libera ou recusa uma empresa.</p>
+    <div v-if="dev.aberto" class="ct-field mt-3"><label for="c-motivo">{{ det.status === 'credenciar' ? 'Motivo da recusa' : 'Motivo da devolução' }}</label>
       <textarea id="c-motivo" v-model="dev.motivo" class="ct-input" rows="2" maxlength="500"></textarea>
       <span class="ajuda">Quem pediu vê este texto na página do link, no aparelho em que fez o pedido. A Central não manda mensagem.</span></div>
     <div aria-live="polite"><div v-if="erro" class="ct-alert mt-3">{{ erro }}</div></div>
-    <div v-if="det.status === 'recebido' && pode.editar()" class="ct-actions mt-4">
-      <template v-if="!dev.aberto">
+    <div v-if="(det.status === 'recebido' && pode.editar()) || (det.status === 'credenciar' && pode.admin())" class="ct-actions mt-4">
+      <template v-if="!dev.aberto && det.status === 'credenciar'">
+        <button v-if="det.pode_liberar" class="ct-btn ct-btn--primary" :disabled="ocupado" @click="liberar"><Icon nome="check" />{{ ocupado ? 'Liberando…' : 'Liberar empresa' }}</button>
+        <router-link v-else-if="det.pode_cadastrar" class="ct-btn ct-btn--primary" :to="{ path: '/cadastros/emissores', query: { novo: det.emissor_cnpj } }">Cadastrar empresa</router-link>
+        <router-link v-else-if="det.issuer_id" class="ct-btn" to="/cadastros/emissores">Abrir emissores</router-link>
+        <button class="ct-btn" :disabled="ocupado" @click="dev.aberto = true; erro = ''">Recusar</button>
+      </template>
+      <template v-else-if="!dev.aberto">
         <button v-if="pode.aprovar()" class="ct-btn ct-btn--primary" :disabled="ocupado || (repetida && !f.confirmar_repetida)" @click="autorizar"><Icon nome="check" />{{ ocupado ? 'Autorizando…' : `Autorizar emissão${valorFinal ? ` de ${brl(valorFinal)}` : ''}` }}</button>
         <button class="ct-btn" :disabled="ocupado" @click="dev.aberto = true; erro = ''">Devolver</button>
       </template>
       <template v-else>
-        <button class="ct-btn perigo" :disabled="ocupado" @click="devolver">Devolver pedido</button>
+        <button class="ct-btn perigo" :disabled="ocupado" @click="devolver">{{ det.status === 'credenciar' ? 'Recusar pedido' : 'Devolver pedido' }}</button>
         <button class="ct-btn" @click="dev.aberto = false; erro = ''">Voltar</button>
       </template>
     </div>

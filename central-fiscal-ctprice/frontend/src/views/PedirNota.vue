@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Página pública do link /pedir-nota: a pessoa informa o CNPJ da empresa e pede a nota. Nada é emitido por aqui.
-import { nextTick, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { api, ApiError } from '../api'
 import CtCard from '../components/CtCard.vue'
 import Icon from '../components/Icon.vue'
@@ -17,8 +17,11 @@ const vazio = () => ({ sem_tomador: false, documento: '', nome_cliente: '', pede
   competencia: meses[0], valor: '', descricao: '' })
 const f = reactive({ ...vazio(), solicitante: '', contato: '' })
 const erros = ref<Record<string, string>>({})
+// empresa ainda não liberada: a pessoa confirma que quer pedir a liberação e já deixa os dados da nota
+const solicitou = ref(false), nomeEmpresa = ref('')
+const semLiberacao = computed(() => !!empresa.value && !empresa.value.liberada)
 const cliente = ref(''), nomeAchado = ref(''), buscando = ref(false)
-const enviado = ref<number | null>(null)
+const enviado = ref<{ protocolo: number; aguarda_liberacao: boolean } | null>(null)
 let chave = novaChave()
 
 function novaChave(): string {
@@ -46,7 +49,7 @@ async function carregarPedidos() {
 }
 function trocarEmpresa() {
   Object.assign(f, vazio()); acesso.cnpj = ''
-  empresa.value = null; pedidos.value = []; enviado.value = null; erros.value = {}; erro.value = ''; cliente.value = ''; chave = novaChave()
+  empresa.value = null; pedidos.value = []; solicitou.value = false; nomeEmpresa.value = ''; enviado.value = null; erros.value = {}; erro.value = ''; cliente.value = ''; chave = novaChave()
 }
 
 // nome do cliente assim que o CNPJ/CPF fica completo; sem resultado, a pessoa digita
@@ -71,17 +74,19 @@ for (const k of ['documento', 'nome_cliente', 'email_cliente', 'servico', 'compe
 async function enviar() {
   if (ocupado.value || buscando.value) return
   erro.value = ''
-  erros.value = errosDoPedido(f)
+  erros.value = errosDoPedido({ ...f, servico: semLiberacao.value ? OUTRO : f.servico,
+    pede_empresa: semLiberacao.value && !empresa.value.empresa, nome_empresa: nomeEmpresa.value })
   const primeiro = Object.keys(erros.value)[0]
   if (primeiro) { await nextTick(); document.getElementById('p-' + primeiro)?.focus(); return }
   ocupado.value = true
   try {
     const r = await api.post('/api/publico/pedidos', { ...acesso, chave_envio: chave, sem_tomador: f.sem_tomador,
       documento: f.sem_tomador ? null : f.documento, nome_cliente: f.sem_tomador ? null : f.pede_nome ? f.nome_cliente : nomeAchado.value || null,
-      email_cliente: f.sem_tomador ? null : f.email_cliente || null, service_profile_id: f.servico === OUTRO ? null : f.servico,
+      email_cliente: f.sem_tomador ? null : f.email_cliente || null, service_profile_id: semLiberacao.value || f.servico === OUTRO ? null : f.servico,
+      nome_empresa: semLiberacao.value ? empresa.value.empresa || nomeEmpresa.value : null,
       competencia: f.competencia + '-01', valor: paraDecimal(f.valor), descricao: f.descricao,
       solicitante: f.solicitante, contato: f.contato })
-    enviado.value = r.protocolo
+    enviado.value = r
     guardarChave(somenteCnpj(acesso.cnpj), chave)
     chave = novaChave()
     Object.assign(f, vazio())
@@ -104,17 +109,30 @@ async function enviar() {
 
     <template v-else>
       <CtCard titulo="Pedir nota fiscal" sub="A nota só é emitida depois da conferência da CT Price." icone="emissao">
-        <div class="empresa"><div class="grid"><small>Quem emite</small><b>{{ empresa.empresa }}</b>
+        <div class="empresa"><div class="grid"><small>Quem emite</small><b>{{ empresa.empresa || acesso.cnpj }}</b>
           <span v-if="empresa.municipio">{{ empresa.municipio }}/{{ empresa.uf }}</span></div>
           <button class="ct-btn sm" type="button" @click="trocarEmpresa">Trocar empresa</button></div>
 
-        <div v-if="enviado" class="recebido" role="status">
+        <div v-if="semLiberacao && !solicitou" class="mt-4">
+          <div class="ct-warn" role="status"><div><b>Esta empresa ainda não está liberada para emitir nota pela CT Price.</b>
+            <p class="mt-1">Você pode solicitar a liberação e já preencher os dados da nota. O pedido fica salvo, mas a nota depende da liberação do administrador.</p></div></div>
+          <div class="ct-actions mt-4"><button class="ct-btn ct-btn--primary" type="button" @click="solicitou = true">Solicitar liberação</button>
+            <button class="ct-btn" type="button" @click="trocarEmpresa">Corrigir o CNPJ</button></div>
+        </div>
+
+        <div v-else-if="enviado" class="recebido" role="status">
           <Icon nome="check" />
-          <div><b>Pedido {{ enviado }} enviado.</b><p>Acompanhe a situação abaixo, nesta página, sempre por este aparelho.</p></div>
+          <div><b>Pedido {{ enviado.protocolo }} {{ enviado.aguarda_liberacao ? 'salvo' : 'enviado' }}.</b>
+            <p v-if="enviado.aguarda_liberacao">A nota depende da liberação da empresa pelo administrador da CT Price. Depois disso o pedido segue para conferência, sem preencher de novo.</p>
+            <p>Acompanhe a situação abaixo, nesta página, sempre por este aparelho.</p></div>
         </div>
         <div v-if="enviado" class="ct-actions mt-4"><button class="ct-btn ct-btn--primary" type="button" @click="enviado = null">Fazer outro pedido</button></div>
 
-        <form v-else novalidate @submit.prevent="enviar">
+        <form v-if="!enviado && (!semLiberacao || solicitou)" novalidate @submit.prevent="enviar">
+          <div v-if="semLiberacao" class="ct-warn mt-4">O pedido fica salvo, mas a nota só é emitida depois que o administrador da CT Price liberar esta empresa.</div>
+          <div v-if="semLiberacao && !empresa.empresa" class="ct-field mt-4"><label for="p-nome_empresa">Nome da empresa que vai emitir</label>
+            <input id="p-nome_empresa" v-model="nomeEmpresa" class="ct-input" autocomplete="organization" maxlength="200" :aria-invalid="!!erros.nome_empresa">
+            <span v-if="erros.nome_empresa" class="erro-campo">{{ erros.nome_empresa }}</span></div>
           <h3>Para quem é a nota</h3>
           <label class="ct-check"><input v-model="f.sem_tomador" type="checkbox"> O cliente não quer se identificar</label>
           <div v-if="!f.sem_tomador" class="ct-fields">
@@ -133,7 +151,7 @@ async function enviar() {
 
           <h3>Dados da nota</h3>
           <div class="ct-fields">
-            <div class="ct-field"><label for="p-servico">Serviço</label>
+            <div v-if="!semLiberacao" class="ct-field"><label for="p-servico">Serviço</label>
               <select id="p-servico" v-model="f.servico" class="ct-select" :aria-invalid="!!erros.servico"><option value="">Selecione…</option>
                 <option v-for="s in empresa.servicos" :key="s.id" :value="s.id">{{ s.nome }}</option>
                 <option :value="OUTRO">Outro serviço</option></select>
@@ -160,7 +178,7 @@ async function enviar() {
               <span v-if="erros.contato" class="erro-campo">{{ erros.contato }}</span></div>
           </div>
           <div aria-live="polite"><div v-if="erro" class="ct-alert mb-4">{{ erro }}</div></div>
-          <div class="ct-actions"><button class="ct-btn ct-btn--primary" :disabled="ocupado">{{ ocupado ? 'Enviando…' : 'Enviar pedido' }}</button></div>
+          <div class="ct-actions"><button class="ct-btn ct-btn--primary" :disabled="ocupado">{{ ocupado ? 'Enviando…' : semLiberacao ? 'Salvar e solicitar liberação' : 'Enviar pedido' }}</button></div>
         </form>
       </CtCard>
 

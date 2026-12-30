@@ -179,6 +179,12 @@ async function producao(autorizar: boolean) {
 
 // Link "Corrigir em Cadastros" vindo da fila de emissão: abre o registro para edição
 const rota = useRoute(), roteador = useRouter()
+// vindo de um pedido de nota: /cadastros/emissores?novo=<cnpj> abre o cadastro já com o cartão CNPJ
+watch(() => rota.query.novo, novo => {
+  if (typeof novo !== 'string' || !novo || !pode.admin()) return
+  editar(); form.cnpj = novo; consultarCnpj()
+  roteador.replace({ query: { ...rota.query, novo: undefined } })
+}, { immediate: true })
 watch([emissores, () => rota.query.editar, () => rota.query.certificado], () => {
   const id = rota.query.editar
   const alvo = id && emissores.value.find((x: any) => x.id === id)

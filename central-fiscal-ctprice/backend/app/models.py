@@ -692,18 +692,30 @@ class PainelNota(TimestampMixin, Base):
 # --------------------------------------------------------------------------------------
 # Pedido de nota pelo link (/pedir-nota)
 # --------------------------------------------------------------------------------------
+class HubEmpresa(TimestampMixin, Base):
+    """Empresas da base do HUB do escritório. Só elas podem ser cadastradas como emissoras (services/hub.py)."""
+    __tablename__ = "hub_empresas"
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), primary_key=True)
+    cnpj: Mapped[str] = mapped_column(String(14), primary_key=True)
+    razao: Mapped[str] = mapped_column(String(200), nullable=False)
+    ativa: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"), nullable=False)
+
+
 class PedidoNota(TimestampMixin, Base):
     """Pedido preenchido no link. Não tem efeito fiscal: a nota só nasce (job_id) quando alguém autoriza na Central."""
     __tablename__ = "pedidos_nota"
     __table_args__ = (
         ForeignKeyConstraint(["tenant_id", "issuer_id"], ["issuers.tenant_id", "issuers.id"], ondelete="RESTRICT"),
-        CheckConstraint(_in("status", ("recebido", "autorizado", "devolvido")), name="ck_pedido_status"),
+        CheckConstraint(_in("status", ("credenciar", "recebido", "autorizado", "devolvido")), name="ck_pedido_status"),
+        CheckConstraint("issuer_id is not null or status in ('credenciar','devolvido')", name="ck_pedido_emissor"),
         CheckConstraint("extract(day from competencia) = 1", name="ck_pedido_competencia"),
         Index("ix_pedidos_fila", "tenant_id", "status", "created_at"),
     )
     id: Mapped[uuid.UUID] = PK()
     tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
-    issuer_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    issuer_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))  # vazio até o administrador liberar a empresa
+    emissor_cnpj: Mapped[str] = mapped_column(String(14), nullable=False)
+    emissor_nome: Mapped[str] = mapped_column(String(200), nullable=False)
     protocolo: Mapped[int] = mapped_column(Integer, Identity(), unique=True, nullable=False)
     chave_envio: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), unique=True, nullable=False)
     status: Mapped[str] = mapped_column(String(12), default="recebido", server_default="recebido", nullable=False)

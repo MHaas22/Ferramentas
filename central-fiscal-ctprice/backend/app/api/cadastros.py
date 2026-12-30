@@ -18,7 +18,7 @@ from ..deps import Ctx, tenant_ctx
 from ..models import (Certificate, Customer, EmissionJob, FiscalDocument, Holiday, Issuer, RecurrenceRule, ServiceProfile,
                       utcnow)
 from ..security import cnpj_valido, encrypt, limpar_documento, limpar_telefone, tipo_documento
-from ..services import audit
+from ..services import audit, hub
 from ..services.certs import CertificadoInvalido, carregar_pfx
 from .common import apply, owned, to_dict
 
@@ -113,6 +113,8 @@ def criar_emissor(body: IssuerIn, ctx: Ctx = Depends(tenant_ctx("admin")), db: S
             raise HTTPException(409, "Produção está bloqueada neste servidor (APP_ENV/NFSE_PRODUCAO_HABILITADA)")
         if not body.emissao_api_confirmada:
             raise HTTPException(409, "Para cadastrar em produção, confirme a emissão via API do Emissor Nacional no município")
+    if not hub.na_base(db, ctx.tenant_id, body.cnpj):
+        raise HTTPException(409, hub.FORA)
     i = Issuer(tenant_id=ctx.tenant_id, **dados)
     if prod:
         i.producao_autorizada, i.producao_autorizada_por, i.producao_autorizada_em = True, ctx.user.id, utcnow()
@@ -178,6 +180,8 @@ def habilitar_modelos(db: Session, ctx: Ctx, i: Issuer, modelos: list[str]) -> t
 @router.put("/emissores/{iid}")
 def editar_emissor(iid: uuid.UUID, body: IssuerIn, ctx: Ctx = Depends(tenant_ctx("admin")), db: Session = Depends(get_db)):
     i = owned(db, Issuer, iid, ctx.tenant_id)
+    if body.cnpj != i.cnpj and not hub.na_base(db, ctx.tenant_id, body.cnpj):
+        raise HTTPException(409, hub.FORA)
     antes = i.ambiente
     if body.ambiente == "producao" and not i.producao_autorizada:
         raise HTTPException(409, "Produção só pode ser habilitada pela autorização administrativa do emissor")
