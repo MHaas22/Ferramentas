@@ -17,7 +17,7 @@ from decimal import Decimal
 
 from sqlalchemy import (
     JSON, Boolean, CheckConstraint, Date, DateTime, ForeignKey, ForeignKeyConstraint,
-    Index, Integer, LargeBinary, Numeric, String, Text, Time, UniqueConstraint, func, text,
+    Identity, Index, Integer, LargeBinary, Numeric, String, Text, Time, UniqueConstraint, func, text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -391,7 +391,7 @@ class EmissionJob(TimestampMixin, Base):
     customer_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     # NFSE: document_id aponta para fiscal_documents; demais modelos: para dfe_documents
     modelo: Mapped[str] = mapped_column(String(5), nullable=False, default="NFSE", server_default="NFSE")
-    origem: Mapped[str] = mapped_column(String(12), nullable=False, default="recorrente")  # recorrente|avulsa|lote
+    origem: Mapped[str] = mapped_column(String(12), nullable=False, default="recorrente")  # recorrente|avulsa|lote|painel|pedido
     competencia: Mapped[dt.date] = mapped_column(Date, nullable=False)
     ambiente: Mapped[str] = mapped_column(String(12), nullable=False)
     status: Mapped[str] = mapped_column(String(22), nullable=False)
@@ -686,6 +686,56 @@ class PainelNota(TimestampMixin, Base):
     # novidade (inclusão ou remoção) conferida na tela; zera quando a nota muda de situação de novo
     revisada_em: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     revisada_por: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+
+# --------------------------------------------------------------------------------------
+# Pedido de nota pelo link (/pedir-nota)
+# --------------------------------------------------------------------------------------
+class PedidoAcesso(TimestampMixin, Base):
+    """Código que a empresa usa no link de pedidos. Cifrado, e não em hash: o administrador precisa vê-lo para reenviar."""
+    __tablename__ = "pedido_acessos"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "issuer_id", name="uq_pedido_acesso_emissor"),
+        ForeignKeyConstraint(["tenant_id", "issuer_id"], ["issuers.tenant_id", "issuers.id"], ondelete="RESTRICT"),
+    )
+    id: Mapped[uuid.UUID] = PK()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
+    issuer_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    codigo_cifrado: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    ativo: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"), nullable=False)
+    criado_por: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    ultimo_uso_em: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PedidoNota(TimestampMixin, Base):
+    """Pedido preenchido no link. Não tem efeito fiscal: a nota só nasce (job_id) quando alguém autoriza na Central."""
+    __tablename__ = "pedidos_nota"
+    __table_args__ = (
+        ForeignKeyConstraint(["tenant_id", "issuer_id"], ["issuers.tenant_id", "issuers.id"], ondelete="RESTRICT"),
+        CheckConstraint(_in("status", ("recebido", "autorizado", "devolvido")), name="ck_pedido_status"),
+        CheckConstraint("extract(day from competencia) = 1", name="ck_pedido_competencia"),
+        Index("ix_pedidos_fila", "tenant_id", "status", "created_at"),
+    )
+    id: Mapped[uuid.UUID] = PK()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
+    issuer_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    protocolo: Mapped[int] = mapped_column(Integer, Identity(), unique=True, nullable=False)
+    chave_envio: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), unique=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(12), default="recebido", server_default="recebido", nullable=False)
+    sem_tomador: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    tomador: Mapped[dict] = mapped_column(JSONType, default=dict, server_default=text("'{}'"), nullable=False)
+    service_profile_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    servico_nome: Mapped[str | None] = mapped_column(String(120))   # vazio: a pessoa não achou o serviço na lista
+    competencia: Mapped[dt.date] = mapped_column(Date, nullable=False)
+    valor: Mapped[Decimal] = mapped_column(Numeric(15, 2), nullable=False)
+    descricao: Mapped[str] = mapped_column(String(1000), nullable=False)
+    solicitante: Mapped[str] = mapped_column(String(120), nullable=False)
+    contato: Mapped[str] = mapped_column(String(160), nullable=False)
+    ip: Mapped[str | None] = mapped_column(String(64))
+    motivo_devolucao: Mapped[str | None] = mapped_column(String(500))
+    decidido_por: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    decidido_em: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    job_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("emission_jobs.id"))
 
 
 # % aproximado dos tributos do Simples (pTotTribSN): ME/EPP sem o percentual recebe o da atividade ao ser gravado

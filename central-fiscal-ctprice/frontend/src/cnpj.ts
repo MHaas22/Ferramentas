@@ -33,3 +33,6 @@ export function mensagemCampoInvalido(el: HTMLInputElement | HTMLSelectElement |
   else if (v.patternMismatch) motivo = el.title || 'formato inválido'
   return `${rotulo}: ${motivo}`
 }
+
+/** 14 posições de CNPJ (com letras, no formato novo) ou 11 números de CPF. */
+export const cnpjOuCpfCompleto = (v: string) => /^([0-9A-Z]{12}\d{2}|\d{11})$/.test(somenteCnpj(v))

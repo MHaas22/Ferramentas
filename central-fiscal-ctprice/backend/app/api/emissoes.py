@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..deps import Ctx, tenant_ctx
-from ..models import Customer, EmailJob, EmissionJob, FiscalDocument, FiscalEvent, Issuer, ServiceProfile, Tenant, utcnow
+from ..models import Customer, EmailJob, EmissionJob, FiscalDocument, FiscalEvent, Issuer, PedidoNota, ServiceProfile, Tenant, utcnow
 from ..services import audit, fila_emissao_pdf, programacao_dfe, storage, venda_painel
 from ..services.dps import DpsInvalida, montar_dps, serializar, validar_para
 from ..services.emission import (
@@ -422,5 +422,9 @@ def notificacoes(desde: dt.datetime, ctx: Ctx = Depends(tenant_ctx()), db: Sessi
         itens.append({"tipo": "cancelada" if ev.status == "registrado" else "cancelamento_recusado", "quando": ev.updated_at,
                       "job_id": d.job_id, "numero": d.numero_nfse, "tomador": d.tomador_nome, "valor": d.valor_servico,
                       "ambiente": d.ambiente, "mensagem": None if ev.status == "registrado" else (texto or "")[:300]})
+    for p in db.scalars(select(PedidoNota).where(PedidoNota.tenant_id == ctx.tenant_id, PedidoNota.status == "recebido",
+                                                 PedidoNota.created_at > desde).limit(30)):
+        itens.append({"tipo": "pedido", "quando": p.created_at, "job_id": str(p.id), "numero": str(p.protocolo),
+                      "tomador": db.get(Issuer, p.issuer_id).razao_social, "valor": p.valor, "ambiente": "producao"})
     itens.sort(key=lambda i: i["quando"])
     return {"agora": utcnow(), "itens": itens[-30:]}
