@@ -107,6 +107,52 @@ def test_rejeicao_da_prefeitura_volta_para_aprovacao_com_o_motivo(db):
     assert ep.processar_pedido(db, ctx, _pedido())["pd-nf-teste1"]["st"] == "aprovacao"
 
 
+def _nota_do_link(db, cen, comp, valor, status="autorizado"):
+    j = EmissionJob(tenant_id=cen["tenant"].id, issuer_id=cen["issuer"].id, customer_id=cen["customer"].id, origem="pedido",
+                    competencia=dt.date.fromisoformat(comp + "-01"), ambiente="simulado", status=status,
+                    agendado_para=utcnow(), snapshot={"service": {"id": "outro"}, "descricao_extra": "texto do link"},
+                    valor=Decimal(valor))
+    db.add(j)
+    db.commit()
+    return j
+
+
+def test_nota_do_link_nao_substitui_a_mensal_do_painel(db):
+    cen = criar_cenario(db, "Empresa A", EMISSOR)
+    ctx = _ctx(db, cen)
+    _emitir_mes_anterior(db, ctx)
+    link = _nota_do_link(db, cen, _comp(), 800)
+    antes = ep.consultar_pedido(db, ctx, _pedido())["pd-nf-teste1"]
+    assert antes["st"] == "pendente" and "não recebeu" in antes["motivo"]  # consultar também não confunde as duas
+    r = ep.processar_pedido(db, ctx, _pedido())["pd-nf-teste1"]
+    assert r["st"] == "emitindo" and r["job"] != str(link.id)
+    j = db.get(EmissionJob, r["job"])
+    assert j.origem == "painel" and j.valor == 1500 and j.status == "pendente" and "aviso" not in j.snapshot["painel"]
+    db.refresh(link)
+    assert link.status == "autorizado" and link.valor == 800
+
+
+def test_nota_do_link_com_o_mesmo_valor_espera_aprovacao(db):
+    cen = criar_cenario(db, "Empresa A", EMISSOR)
+    ctx = _ctx(db, cen)
+    link = _nota_do_link(db, cen, _comp(), 1500, "pendente")
+    r = ep.processar_pedido(db, ctx, _pedido())["pd-nf-teste1"]
+    assert r["st"] == "aprovacao" and "pedida pelo link" in r["motivo"] and r["job"] != str(link.id)
+    ep.processar_pedido(db, ctx, _pedido())  # reler o pedido não cria outra
+    assert db.scalar(select(func.count()).select_from(EmissionJob)) == 2
+
+
+def test_nota_do_link_cancelada_ou_do_mes_anterior_nao_conta(db):
+    cen = criar_cenario(db, "Empresa A", EMISSOR)
+    ctx = _ctx(db, cen)
+    _emitir_mes_anterior(db, ctx)
+    _nota_do_link(db, cen, _comp(1), 800)  # mais recente que a mensal: não vira referência de valor, serviço nem texto
+    _nota_do_link(db, cen, _comp(), 1500, "cancelado")
+    r = ep.processar_pedido(db, ctx, _pedido())["pd-nf-teste1"]
+    assert r["st"] == "emitindo"
+    assert db.get(EmissionJob, r["job"]).snapshot.get("descricao_extra") != "texto do link"
+
+
 def test_varios_servicos_sem_indicacao_pede_escolha_e_trocar_servico_libera(db):
     cen = criar_cenario(db, "Empresa A", EMISSOR)
     ctx = _ctx(db, cen)

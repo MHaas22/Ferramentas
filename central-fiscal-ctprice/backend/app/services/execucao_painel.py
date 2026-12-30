@@ -46,6 +46,7 @@ from .emission import (
 from .numeros import NumeroAmbiguo, ler_numero
 
 ORIGEM = "painel"
+DO_LINK = "pedido"  # nota pedida em /pedir-nota: é outra nota, nunca a mensal do painel
 ACOMPANHA = "painel.acompanha"  # auditoria: pedido do painel que acompanha nota criada por outro caminho
 EMITINDO = {"pendente", "transmitindo", "resultado_incerto", "processando"}
 NA_APROVACAO = {"aguardando_aprovacao", "rascunho", "bloqueado", "rejeitado"}
@@ -161,12 +162,13 @@ def _acompanhar_outro(db: Session, ctx, job: EmissionJob, nota_id: str, comp: dt
 
 
 def _outro_job(db: Session, issuer: Issuer, cust: Customer, comp: dt.date) -> EmissionJob | None:
-    """Nota do mesmo emissor e tomador na competência, criada por outro caminho (avulsa, programação)."""
+    """Nota do mesmo emissor e tomador na competência, criada por outro caminho (avulsa, programação; não a do link)."""
     return db.scalar(select(EmissionJob).where(EmissionJob.tenant_id == issuer.tenant_id,
                                                EmissionJob.issuer_id == issuer.id, EmissionJob.customer_id == cust.id,
                                                EmissionJob.modelo == "NFSE", EmissionJob.competencia == comp,
                                                EmissionJob.ambiente == issuer.ambiente,
-                                               EmissionJob.origem != ORIGEM, EmissionJob.status != "cancelado")
+                                               EmissionJob.origem.not_in((ORIGEM, DO_LINK)),
+                                               EmissionJob.status != "cancelado")
                      .order_by(EmissionJob.created_at.desc()).limit(1))
 
 
@@ -176,10 +178,26 @@ def _cancelada_outro_caminho(db: Session, issuer: Issuer, cust: Customer, comp: 
                                                 EmissionJob.issuer_id == issuer.id, EmissionJob.customer_id == cust.id,
                                                 EmissionJob.modelo == "NFSE", EmissionJob.competencia == comp,
                                                 EmissionJob.ambiente == issuer.ambiente,
-                                                EmissionJob.origem != ORIGEM, EmissionJob.status == "cancelado",
+                                                EmissionJob.origem.not_in((ORIGEM, DO_LINK)),
+                                                EmissionJob.status == "cancelado",
                                                 EmissionJob.document_id.is_not(None))
                       .order_by(EmissionJob.created_at.desc()))
     return next((j for j in jobs if not _descartada(j)), None)
+
+
+def _aviso_do_link(db: Session, issuer: Issuer, cust: Customer, comp: dt.date, valor: Decimal) -> str | None:
+    """A nota do link não substitui a do painel; só a de mesmo valor pede conferência, para não sair em dobro."""
+    job = db.scalar(select(EmissionJob).where(EmissionJob.tenant_id == issuer.tenant_id,
+                                              EmissionJob.issuer_id == issuer.id, EmissionJob.customer_id == cust.id,
+                                              EmissionJob.modelo == "NFSE", EmissionJob.competencia == comp,
+                                              EmissionJob.ambiente == issuer.ambiente, EmissionJob.origem == DO_LINK,
+                                              EmissionJob.valor == valor, EmissionJob.status != "cancelado")
+                    .order_by(EmissionJob.created_at.desc()).limit(1))
+    if job is None:
+        return None
+    numero, _ = _numero_chave(db, job)
+    return ("ATENÇÃO: já existe nota pedida pelo link para este tomador, no mesmo mês e valor"
+            + (f" (NFS-e nº {numero})" if numero else "") + "; aprovar gera uma SEGUNDA nota")
 
 
 def _numero_chave(db: Session, job: EmissionJob) -> tuple[str | None, str | None]:
@@ -205,7 +223,7 @@ def _ultima_autorizada(db: Session, issuer: Issuer, cust: Customer, comp: dt.dat
     return db.scalar(select(EmissionJob).where(EmissionJob.tenant_id == issuer.tenant_id,
                                                EmissionJob.issuer_id == issuer.id, EmissionJob.customer_id == cust.id,
                                                EmissionJob.modelo == "NFSE", EmissionJob.status == "autorizado",
-                                               EmissionJob.competencia < comp)
+                                               EmissionJob.origem != DO_LINK, EmissionJob.competencia < comp)
                      .order_by(EmissionJob.competencia.desc(), EmissionJob.created_at.desc()).limit(1))
 
 
@@ -306,6 +324,9 @@ def _criar(db: Session, ctx, pedido: dict, n: dict, comp: dt.date, issuer: Issue
     if anterior is not None:
         snap["painel"]["aviso"] = _aviso_repetida(db, anterior)  # no snapshot: continua à vista se o serviço for trocado
         motivos.append(snap["painel"]["aviso"])
+    elif do_link := _aviso_do_link(db, issuer, cust, comp, valor):
+        snap["painel"]["aviso"] = do_link
+        motivos.append(do_link)
     if aviso:
         motivos.append(aviso)
     if ultima is not None and Decimal(ultima.valor) != valor:
